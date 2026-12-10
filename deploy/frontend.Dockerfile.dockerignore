@@ -1,0 +1,10 @@
+**
+!website/
+!website/frontend/
+!website/frontend/**
+website/frontend/node_modules/
+website/frontend/dist/
+website/frontend/.env
+website/frontend/.env.*
+!deploy/
+!deploy/nginx-eam.conf

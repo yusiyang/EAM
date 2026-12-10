@@ -1,0 +1,32 @@
+# EAM 企业架构资产管理平台
+
+EAM 用于统一管理业务与 IT 架构资产，支撑建模、变更评审、影响仿真、基线发布和持续治理。功能范围见产品设计 V0.2 与技术设计 V0.1，分别在 `docs/需求/` 下。
+
+## 代码结构
+
+| 路径 | 说明 |
+|---|---|
+| `website/frontend` | Vue 3、TypeScript、Vite、Element Plus。九模块页面、拓扑画布和通用台账/表单组件 |
+| `website/backend` | Spring Boot 3.5、Java 21。会话鉴权、资产与关系、草稿、评审、基线发布、仿真、报表、附件、项目及专项治理 |
+| `deploy` | Docker Compose、后端/前端镜像、Nginx 反向代理、宝塔站点代理、备份、接口与浏览器验收脚本 |
+
+## 快速开始
+
+环境要求和完整命令见 [本地安装与宝塔部署](本地安装与宝塔部署.md)。本地最短路径：
+
+```bash
+python deploy/init-local-env.py
+docker compose --env-file deploy/.env -f deploy/compose.yml up -d --build --wait
+```
+
+访问 `http://127.0.0.1:18080/`，演示账号由本地 `deploy/.env` 提供。
+
+## 测试
+
+```bash
+mvn -B -f website/backend/pom.xml test
+npm --prefix website/frontend run build
+node --env-file=deploy/.env deploy/smoke-test.mjs
+```
+
+浏览器验收使用 `deploy/browser-smoke.cjs`，需先安装 Playwright 并启用本地演示模式。

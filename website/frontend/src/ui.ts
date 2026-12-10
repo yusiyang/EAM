@@ -1,0 +1,62 @@
+import { ref, shallowRef } from 'vue'
+import { errorText, isData, type Data } from './api'
+
+export const domainLabels = { BUSINESS: '业务架构', APPLICATION: '应用架构', DATA: '数据架构', TECHNOLOGY: '技术架构', INTEGRATION: '集成架构' }
+export const typeLabels: Record<string, string> = {
+  DOMAIN: '领域', PROCESS: '流程', ENTITY: '实体', PRODUCT: '产品', MARKET: '市场', CAPABILITY: '能力',
+  SYSTEM: '应用系统', APPLICATION: '应用系统', SERVICE: '微服务', COMPONENT: '组件', REQUIREMENT: '需求',
+  CONCEPT: '业务概念', LOGICAL_MODEL: '逻辑模型', TABLE: '物理表', SCHEMA: '模式', FIELD: '字段', VIEW: '视图', DATASET: '数据集', METRIC: '指标',
+  SERVER: '服务器', MIDDLEWARE: '中间件', NETWORK: '网络', STORAGE: '存储', DATABASE: '数据库', RACK: '机柜',
+  INTERFACE: '接口', MESSAGE: '报文', INTEGRATION_FLOW: '集成流程', API: '接口',
+  CALLS: '调用', PROVIDES: '提供', WRITES: '写入', READS: '读取', SUPPORTS: '支撑', DEPENDS_ON: '依赖', HOSTS: '承载', RELATES_TO: '关联', PART_OF: '隶属', FLOWS_TO: '流向', MAPS_TO: '映射', SEQUENCE: '顺序流', PARALLEL: '并行流', EXCLUSIVE: '排他流',
+}
+const statuses: Record<string, string> = {
+  ACTIVE: '有效', INACTIVE: '停用', DRAFT: '草稿', EDITABLE: '可编辑', SUBMITTED: '已提交', FROZEN: '已冻结', VALIDATING: '校验中', PENDING_REVIEW: '待评审', IN_REVIEW: '评审中', PENDING: '待处理', RETURNED: '已退回', WITHDRAWN: '已撤回', PENDING_RELEASE: '待发布', RELEASING: '发布中', RELEASED: '已发布', PUBLISHED: '已发布', RELEASE_FAILED: '发布失败', RESUBMISSION_REQUIRED: '需重新提交', REBASE_REQUIRED: '需重新提交', CURRENT: '当前生效', SUPERSEDED: '历史', HISTORICAL: '历史', HISTORY: '历史', ARCHIVED: '已归档', RETIRED: '已退役', QUEUED: '排队中', RUNNING: '运行中', SUCCEEDED: '成功', SUCCESS: '成功', COMPLETED: '已完成', FAILED: '失败', PARTIAL_FAILED: '部分失败', OPEN: '待处理', IN_PROGRESS: '进行中', PAUSED: '已暂停', CLOSED: '已关闭', CANCELED: '已取消', CANCELLED: '已取消', TERMINATED: '已终止', APPROVED: '已通过', REJECTED: '未通过', ENABLED: '已启用', DISABLED: '已停用', HIGH: '高', MEDIUM: '中', LOW: '低', CRITICAL: '重大', MAJOR: '较大', NORMAL: '一般', PENDING_REMEDIATION: '待整改', REMEDIATING: '整改中', PENDING_VERIFICATION: '待复核', VERIFIED: '已销项', PASS: '通过', WARNING: '警告', BLOCKED: '阻断', APPROVE: '通过', RETURN: '退回',
+}
+export const label = (value: unknown) => value == null || value === '' ? '—' : statuses[String(value)] || typeLabels[String(value)] || domainLabels[String(value) as keyof typeof domainLabels] || String(value)
+export const tone = (value: unknown) => {
+  const status = String(value)
+  if (/FAIL|REJECT|HIGH|CRITICAL|BLOCKED|RESUBMISSION|REBASE/.test(status)) return 'danger'
+  if (/RETURN|PAUSE|MEDIUM|WARNING|PENDING/.test(status)) return 'warning'
+  if (/ACTIVE|SUCCESS|SUCCEEDED|RELEASED|PUBLISHED|CURRENT|APPROVED|COMPLETED|PASS|VERIFIED/.test(status) && status !== 'INACTIVE') return 'success'
+  if (/RUNNING|IN_REVIEW|VALIDATING|RELEASING|IN_PROGRESS/.test(status)) return 'info'
+  return 'neutral'
+}
+export const roleLabel = (role: string) => ({ ADMIN: '系统管理员', MODELER: '架构建模人', AUTHOR: '建模申请人', REVIEWER: '评审人', APPROVER: '审批人', AUDITOR: '审计人员', GOVERNANCE: '架构管理员', VIEWER: '查看者' })[role.toUpperCase()] || role
+export const time = (value: unknown) => {
+  if (value == null || value === '') return '—'
+  const date = new Date(String(value))
+  return Number.isNaN(+date) ? String(value) : new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short', hourCycle: 'h23' }).format(date)
+}
+export const text = (value: unknown): string => {
+  if (value == null || value === '') return '—'
+  if (Array.isArray(value)) return value.length ? value.map(text).join('、') : '—'
+  if (isData(value)) return Object.entries(value).map(([key, item]) => `${key}：${text(item)}`).join('\n') || '—'
+  if (typeof value === 'boolean') return value ? '是' : '否'
+  return String(value)
+}
+export const matches = (values: unknown[], query: string) => !query.trim() || values.some(value => text(value).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
+export function useResource<T>(initial: T) {
+  const data = shallowRef<T>(initial)
+  const busy = ref(false)
+  const error = ref('')
+  let generation = 0
+  async function load(fetcher: () => Promise<T>) {
+    const attempt = ++generation
+    busy.value = true
+    error.value = ''
+    try { const result = await fetcher(); if (attempt === generation) data.value = result }
+    catch (failure) { if (attempt === generation) error.value = errorText(failure) }
+    finally { if (attempt === generation) busy.value = false }
+  }
+  function clear() { generation++; data.value = initial; error.value = ''; busy.value = false }
+  return { data, busy, error, load, clear }
+}
+export function differences(before: Data, after: Data) {
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(key => canonical(before[key]) !== canonical(after[key])).map(key => ({ key, before: before[key], after: after[key] }))
+}
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`
+  if (isData(value)) return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}`
+  return JSON.stringify(value) ?? ''
+}

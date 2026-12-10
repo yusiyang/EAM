@@ -1,0 +1,104 @@
+import { ref } from 'vue'
+
+export type Data = Record<string, unknown>
+export type Id = string | number
+export type Domain = 'BUSINESS' | 'APPLICATION' | 'DATA' | 'TECHNOLOGY' | 'INTEGRATION'
+export interface User { id: Id; username: string; displayName: string; role: string; orgId: Id; permissions?: string[] }
+export interface Asset extends Data { id: Id; code: string; name: string; domain: Domain; type: string; status: string; version: Id; orgId: Id; attributes: Data }
+export interface Edge { id: Id; sourceId: Id; targetId: Id; type: string }
+export interface GraphData { nodes: Asset[]; edges: Edge[] }
+export interface Draft extends Data { id: Id; assetId?: Id; revision: number; domain: Domain; type: string; code: string; name: string; attributes: Data; status: string; relations?: Edge[] }
+export interface RecordRow extends Data { id: Id; code?: string; name?: string; status?: string; description?: string; data?: Data; revision?: number; updatedAt?: string }
+export interface Overview { assetCount: number; pendingCount: number; baselineCount: number; riskCount: number; counts?: Data; recent?: RecordRow[]; asOf?: string }
+
+export const user = ref<User | null>(null)
+let token = sessionStorage.getItem('eam.session') || ''
+let expired: (() => void) | undefined
+export function onSessionExpired(callback: () => void) { expired = callback }
+export function clearSession() {
+  token = ''
+  user.value = null
+  sessionStorage.removeItem('eam.session')
+}
+
+export class ApiError extends Error {
+  constructor(public status: number, public payload: Data, message: string) { super(message) }
+}
+const errorMessages: Record<number, string> = {
+  400: '请求参数有误，请检查输入。', 401: '登录状态已失效，请重新登录。', 403: '当前账号没有执行此操作的权限。',
+  404: '记录不存在或当前账号无法访问。', 409: '记录状态或版本已变化，请刷新后重试。',
+  412: '草稿修订已变化，请查看服务端最新版本。', 422: '校验未通过，请检查提交内容。', 429: '请求过于频繁，请稍后重试。',
+}
+export const BASE = '/api/v1'
+export async function api<T>(path: string, options: { method?: string; body?: unknown; revision?: number; idempotencyKey?: string; file?: boolean } = {}): Promise<T> {
+  const headers = new Headers({ Accept: options.file ? '*/*' : 'application/json' })
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  if (options.body !== undefined) headers.set('Content-Type', 'application/json')
+  if (options.revision !== undefined) headers.set('If-Match', `"${options.revision}"`)
+  if (options.idempotencyKey) headers.set('Idempotency-Key', options.idempotencyKey)
+  const requestToken = token
+  let response: Response
+  try {
+    response = await fetch(`${BASE}${path}`, { method: options.method, headers, body: options.body === undefined ? undefined : JSON.stringify(options.body), signal: AbortSignal.timeout(20000) })
+  } catch (error) {
+    throw new Error(error instanceof DOMException && error.name === 'TimeoutError' ? '请求超时，请重试或刷新确认服务端状态。' : '无法连接服务，请检查网络后重试。')
+  }
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({})) as Data
+    if (response.status === 401 && path !== '/session/login' && requestToken === token) { clearSession(); expired?.() }
+    const fallback = path === '/session/login' && response.status === 401 ? '用户名或密码错误。' : errorMessages[response.status]
+    throw new ApiError(response.status, payload, typeof payload.message === 'string' && response.status !== 403 && response.status !== 404 ? payload.message : fallback || `服务请求失败（${response.status}），请稍后重试。`)
+  }
+  if (response.status === 204) return undefined as T
+  if (options.file) return { blob: await response.blob(), disposition: response.headers.get('content-disposition') } as T
+  if (!response.headers.get('content-type')?.includes('json')) throw new Error('服务返回了无法读取的响应，请检查 API 连接。')
+  return response.json() as Promise<T>
+}
+export const segment = (value: Id) => encodeURIComponent(String(value))
+export const sameId = (a: unknown, b: unknown) => a != null && b != null && String(a) === String(b)
+export function list<T>(value: T[] | { items: T[] } | undefined): T[] { return Array.isArray(value) ? value : value?.items ?? [] }
+export async function getList<T>(path: string) { return list(await api<T[] | { items: T[] }>(path)) }
+export function isData(value: unknown): value is Data { return !!value && typeof value === 'object' && !Array.isArray(value) }
+export function errorText(error: unknown) {
+  if (error instanceof ApiError) {
+    const details = Array.isArray(error.payload.details) ? error.payload.details : []
+    const notes = details.map(detail => isData(detail) ? [detail.fieldPath, detail.message ?? detail.reason].filter(Boolean).join(' · ') : String(detail)).filter(Boolean)
+    return [error.message, ...notes, error.payload.traceId ? `追踪号 ${error.payload.traceId}` : ''].filter(Boolean).join('；')
+  }
+  return error instanceof Error ? error.message : '操作失败，请重试。'
+}
+let restoreRequest: Promise<void> | undefined
+export async function restoreSession() {
+  if (!token || user.value) return
+  const current = token
+  restoreRequest ??= api<User | { user: User }>('/session/me').then(result => {
+    if (current === token) user.value = 'user' in result ? result.user : result
+  }).finally(() => { restoreRequest = undefined })
+  await restoreRequest
+}
+export async function login(username: string, password: string) {
+  const result = await api<{ token: string; user: User }>('/session/login', { method: 'POST', body: { username, password } })
+  token = result.token
+  user.value = result.user
+  sessionStorage.setItem('eam.session', token)
+}
+export async function logout() { try { await api('/session/logout', { method: 'POST' }) } finally { clearSession() } }
+export async function exportReport(kind: string) {
+  const { blob, disposition } = await api<{ blob: Blob; disposition: string | null }>(`/reporting/exports?kind=${segment(kind)}`, { file: true })
+  if (blob.type.includes('json')) {
+    const result: unknown = JSON.parse(await blob.text())
+    if (isData(result) && result.status && (result.jobId || result.id) && !result.items) return `导出任务 ${result.jobId ?? result.id} · ${result.status}`
+  }
+  const encoded = disposition?.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
+  const plain = disposition?.match(/filename="?([^";]+)"?/i)?.[1]
+  download(blob, encoded ? decodeURIComponent(encoded) : plain || `eam-${kind}.${blob.type.includes('json') ? 'json' : 'csv'}`)
+  return '文件已下载。'
+}
+export function download(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = name
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}

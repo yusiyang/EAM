@@ -1,0 +1,235 @@
+package com.eam.core;
+
+import com.eam.security.Access.CurrentUser;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.UUID;
+import org.springframework.dao.DataAccessException;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+import org.springframework.web.server.ResponseStatusException;
+
+@Component
+class CoreData {
+    static final List<String> DOMAINS = List.of("BUSINESS", "APPLICATION", "DATA", "TECHNOLOGY", "INTEGRATION");
+    final JdbcTemplate jdbc;
+    final ObjectMapper json;
+
+    CoreData(JdbcTemplate jdbc, ObjectMapper json) {
+        this.jdbc = jdbc;
+        this.json = json;
+    }
+
+    record Asset(String id, String code, String name, String domain, String type, String status,
+                 int version, String orgId, JsonNode attributes) {}
+    record Edge(String id, String sourceId, String targetId, String type) {}
+    record Relation(String targetId, String type) {}
+    record Graph(List<Asset> nodes, List<Edge> edges) {}
+    record Version(Asset asset, List<Relation> relations) {}
+    record Audit(String id, String action, String entityType, String entityId, String actor, String actorId,
+                 OffsetDateTime createdAt, JsonNode details) {}
+
+    List<Asset> assets(String org, String baseline, String domain) {
+        return jdbc.query("""
+                SELECT a.id, a.org_id, a.code, a.domain, a.asset_type, v.asset_name, v.status, v.version_number, v.attributes_json
+                FROM eam_baseline_member m
+                JOIN eam_asset a ON a.org_id = m.org_id AND a.id = m.asset_id
+                JOIN eam_asset_version v ON v.org_id = m.org_id AND v.asset_id = m.asset_id
+                    AND v.version_number = m.version_number
+                WHERE m.org_id = ? AND m.baseline_id = ? AND (? = '' OR a.domain = ?)
+                ORDER BY a.domain, a.code, a.id
+                """, this::assetRow,
+                org, baseline, domain, domain);
+    }
+
+    Asset currentAsset(String org, String assetId) {
+        return one(jdbc.query("""
+                SELECT a.id, a.org_id, a.code, a.domain, a.asset_type, v.asset_name, v.status, v.version_number, v.attributes_json
+                FROM eam_asset a JOIN eam_asset_version v ON v.org_id = a.org_id AND v.asset_id = a.id
+                    AND v.version_number = a.current_version
+                WHERE a.org_id = ? AND a.id = ?
+                """, this::assetRow, org, assetId), "Asset");
+    }
+
+    Version version(String org, String assetId, int number) {
+        Asset asset = one(jdbc.query("""
+                SELECT a.id, a.org_id, a.code, a.domain, a.asset_type, v.asset_name, v.status, v.version_number, v.attributes_json
+                FROM eam_asset a JOIN eam_asset_version v ON v.org_id = a.org_id AND v.asset_id = a.id
+                WHERE a.org_id = ? AND a.id = ? AND v.version_number = ?
+                """, this::assetRow, org, assetId, number), "Asset version");
+        return new Version(asset, relations(org, assetId, number));
+    }
+
+    private Asset assetRow(ResultSet rs, int row) throws SQLException {
+        return new Asset(rs.getString("id"), rs.getString("code"), rs.getString("asset_name"), rs.getString("domain"),
+                rs.getString("asset_type"), rs.getString("status"), rs.getInt("version_number"), rs.getString("org_id"),
+                node(rs.getString("attributes_json")));
+    }
+
+    List<Relation> relations(String org, String source, int version) {
+        return jdbc.query("""
+                SELECT target_id, relation_type FROM eam_relation_version
+                WHERE org_id = ? AND source_id = ? AND source_version = ? ORDER BY target_id, relation_type
+                """, (rs, row) -> new Relation(rs.getString("target_id"), rs.getString("relation_type")), org, source, version);
+    }
+
+    Graph graph(String org, String baseline) {
+        var nodes = assets(org, baseline, "");
+        var edges = jdbc.query("""
+                SELECT r.id, r.source_id, r.target_id, r.relation_type FROM eam_baseline_member m
+                JOIN eam_relation_version r ON r.org_id = m.org_id AND r.source_id = m.asset_id
+                    AND r.source_version = m.version_number
+                JOIN eam_baseline_member t ON t.org_id = r.org_id AND t.baseline_id = m.baseline_id
+                    AND t.asset_id = r.target_id
+                WHERE m.org_id = ? AND m.baseline_id = ? ORDER BY r.source_id, r.target_id, r.relation_type
+                """, (rs, row) -> new Edge(rs.getString("id"), rs.getString("source_id"), rs.getString("target_id"),
+                rs.getString("relation_type")), org, baseline);
+        return new Graph(nodes, edges);
+    }
+
+    String baseline(String org, boolean lock) {
+        return jdbc.queryForObject("SELECT current_baseline_id FROM eam_org_scope WHERE org_id = ?"
+                + (lock ? " FOR UPDATE" : ""), String.class, org);
+    }
+
+    void audit(CurrentUser actor, String action, String type, String entity, Object details) {
+        jdbc.update("""
+                INSERT INTO eam_audit (id, org_id, actor_id, action, entity_type, entity_id, occurred_at, details_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, id(), actor.orgId(), actor.id(), action, type, entity, now(), encode(details));
+    }
+
+    List<Audit> audit(CurrentUser actor, boolean adminView) {
+        return jdbc.query("""
+                SELECT a.*, u.display_name FROM eam_audit a JOIN eam_user u ON u.id = a.actor_id
+                LEFT JOIN eam_change c ON c.org_id = a.org_id AND c.id = a.entity_id AND a.entity_type = 'CHANGE'
+                WHERE a.org_id = ? AND (? = TRUE OR a.entity_type = 'BASELINE'
+                    OR (a.entity_type = 'CHANGE' AND (? = TRUE OR c.author_id = ?)))
+                ORDER BY a.occurred_at DESC, a.id LIMIT 500
+                """, (rs, row) -> new Audit(rs.getString("id"), rs.getString("action"), rs.getString("entity_type"),
+                rs.getString("entity_id"), rs.getString("display_name"), rs.getString("actor_id"),
+                rs.getObject("occurred_at", OffsetDateTime.class), node(rs.getString("details_json"))),
+                actor.orgId(), adminView, Governance.canReadAll(actor), actor.id());
+    }
+
+    void outbox(String org, String type, String aggregate, int round, Object payload) {
+        jdbc.update("""
+                INSERT INTO eam_outbox (id, org_id, event_type, aggregate_id, aggregate_revision, payload_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """, id(), org, type, aggregate, round, encode(payload), now());
+    }
+
+    String projectStatus(String org, String projectId) {
+        if (projectId == null) {
+            return null;
+        }
+        try {
+            return one(jdbc.query("SELECT status FROM eam_project WHERE org_id = ? AND id = ?",
+                    (rs, row) -> rs.getString("status"), org, projectId), "Project");
+        } catch (DataAccessException ex) {
+            // The project table belongs to the independently migrated operations module.
+            Throwable cause = ex.getMostSpecificCause();
+            if (cause instanceof java.sql.SQLException sql && Set.of("42P01", "42S02").contains(sql.getSQLState())) {
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Project registry is unavailable");
+            }
+            throw ex;
+        }
+    }
+
+    void requireRelationTargets(String org, String source, List<Relation> relations) {
+        for (Relation relation : relations) {
+            if (source.equals(relation.targetId())) {
+                throw error(HttpStatus.UNPROCESSABLE_ENTITY, "A relation cannot target its own asset");
+            }
+            if (!Boolean.TRUE.equals(jdbc.queryForObject(
+                    "SELECT EXISTS (SELECT 1 FROM eam_asset WHERE org_id = ? AND id = ?)",
+                    Boolean.class, org, relation.targetId()))) {
+                throw error(HttpStatus.UNPROCESSABLE_ENTITY, "Relation target is unavailable");
+            }
+        }
+    }
+
+    JsonNode attributes(JsonNode value) {
+        if (value == null) {
+            return json.createObjectNode();
+        }
+        if (!value.isObject() || encode(value).length() > 65_536) {
+            throw error(HttpStatus.BAD_REQUEST, "Attributes must be a JSON object of at most 65536 characters");
+        }
+        return value;
+    }
+
+    JsonNode node(String value) {
+        return value == null ? null : decode(value, JsonNode.class);
+    }
+
+    <T> T decode(String value, Class<T> type) {
+        try {
+            return json.readValue(value, type);
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("Invalid stored " + type.getSimpleName(), ex);
+        }
+    }
+
+    String encode(Object value) {
+        try {
+            return json.writeValueAsString(value);
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("Could not serialize stored data", ex);
+        }
+    }
+
+    static String domain(String value) {
+        if (!DOMAINS.contains(value == null ? "" : value)) {
+            throw error(HttpStatus.BAD_REQUEST, "Invalid architecture domain");
+        }
+        return value;
+    }
+
+    static String code(String value) {
+        String normalized = text(value, "code", 64).toUpperCase(Locale.ROOT);
+        if (!normalized.matches("[A-Z0-9][A-Z0-9._-]{0,63}")) {
+            throw error(HttpStatus.BAD_REQUEST, "Invalid asset code");
+        }
+        return normalized;
+    }
+
+    static String resourceId(String value, String field) {
+        if (value == null || !value.matches("[a-zA-Z0-9][a-zA-Z0-9_-]{0,35}")) {
+            throw error(HttpStatus.BAD_REQUEST, "Invalid " + field);
+        }
+        return value;
+    }
+
+    static String text(String value, String field, int max) {
+        if (value == null || value.isBlank() || value.length() > max || value.indexOf('\0') >= 0) {
+            throw error(HttpStatus.BAD_REQUEST, field + " must be non-blank and at most " + max + " characters");
+        }
+        return value.strip();
+    }
+
+    static <T> T one(List<T> values, String label) {
+        return values.stream().findFirst().orElseThrow(() -> error(HttpStatus.NOT_FOUND, label + " not found"));
+    }
+
+    static ResponseStatusException error(HttpStatus status, String reason) {
+        return new ResponseStatusException(status, reason);
+    }
+
+    static OffsetDateTime now() {
+        return OffsetDateTime.now(ZoneOffset.UTC);
+    }
+
+    static String id() {
+        return UUID.randomUUID().toString();
+    }
+}

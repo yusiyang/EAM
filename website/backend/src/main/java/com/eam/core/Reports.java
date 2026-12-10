@@ -1,0 +1,124 @@
+package com.eam.core;
+
+import static com.eam.core.CoreData.*;
+
+import com.eam.security.Access.CurrentUser;
+import java.time.OffsetDateTime;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+class Reports {
+    private final CoreData data;
+    private final Governance governance;
+    private final Releases releases;
+
+    Reports(CoreData data, Governance governance, Releases releases) {
+        this.data = data;
+        this.governance = governance;
+        this.releases = releases;
+    }
+
+    record Overview(int assetCount, long pendingCount, int baselineCount, long riskCount, Map<String, Object> counts,
+                    List<Governance.Change> recent, String baselineId, String orgId, OffsetDateTime asOf) {}
+    record Export(String kind, String csv) {}
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Overview overview(CurrentUser actor) {
+        String org = actor.orgId();
+        String baseline = data.baseline(org, false);
+        var assets = data.assets(org, baseline, "");
+        var changes = governance.changes(actor);
+        var domains = new LinkedHashMap<String, Long>();
+        for (String domain : DOMAINS) {
+            domains.put(domain, 0L);
+        }
+        assets.forEach(asset -> domains.merge(asset.domain(), 1L, Long::sum));
+        var statuses = new LinkedHashMap<String, Long>();
+        changes.forEach(change -> statuses.merge(change.status(), 1L, Long::sum));
+        long pending = statuses.getOrDefault(Governance.PENDING_REVIEW, 0L);
+        return new Overview(assets.size(), pending, releases.baselines(org).size(), riskCount(org),
+                Map.of("assetsByDomain", domains, "changesByStatus", statuses), changes.stream().limit(8).toList(),
+                baseline, org, now());
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Export export(CurrentUser actor, String requestedKind) {
+        String kind = requestedKind.strip().toLowerCase(Locale.ROOT);
+        String org = actor.orgId();
+        var csv = new StringBuilder();
+        switch (kind) {
+            case "assets", "asset_inventory" -> {
+                row(csv, "id", "code", "name", "domain", "type", "status", "version");
+                data.assets(org, data.baseline(org, false), "").forEach(asset -> row(csv, asset.id(), asset.code(), asset.name(),
+                        asset.domain(), asset.type(), asset.status(), asset.version()));
+            }
+            case "changes", "change_summary" -> {
+                row(csv, "id", "name", "status", "round", "reason", "author", "createdAt", "baselineId");
+                governance.changes(actor).forEach(change -> row(csv, change.id(), change.name(), change.status(), change.round(),
+                        change.reason(), change.author(), change.createdAt(), change.baselineId()));
+            }
+            case "baselines" -> {
+                row(csv, "id", "code", "status", "version", "previousId", "changeId", "assetCount", "publishedAt");
+                releases.baselines(org).forEach(baseline -> row(csv, baseline.id(), baseline.code(), baseline.status(),
+                        baseline.version(), baseline.previousId(), baseline.changeId(), baseline.assetCount(), baseline.publishedAt()));
+            }
+            case "risks", "risk_register" -> {
+                row(csv, "id", "code", "name", "status", "severity", "projectId", "updatedAt");
+                if (operationsInstalled()) {
+                    data.jdbc.query("""
+                            SELECT id, code, name, status, risk_severity, project_id, updated_at FROM eam_operation
+                            WHERE org_id = ? AND collection = 'risks' ORDER BY code, id
+                            """, rs -> {
+                        row(csv, rs.getString("id"), rs.getString("code"), rs.getString("name"), rs.getString("status"),
+                                rs.getString("risk_severity"), rs.getString("project_id"), rs.getObject("updated_at"));
+                    }, org);
+                }
+            }
+            case "summary" -> {
+                var summary = overview(actor);
+                row(csv, "orgId", "baselineId", "asOf", "assetCount", "pendingCount", "baselineCount", "riskCount");
+                row(csv, org, summary.baselineId(), summary.asOf(), summary.assetCount(), summary.pendingCount(),
+                        summary.baselineCount(), summary.riskCount());
+            }
+            default -> throw error(HttpStatus.BAD_REQUEST, "Unknown report kind");
+        }
+        return new Export(kind, csv.toString());
+    }
+
+    private long riskCount(String org) {
+        if (!operationsInstalled()) {
+            return 0;
+        }
+        return data.jdbc.queryForObject("SELECT COUNT(*) FROM eam_operation WHERE org_id = ? AND collection = 'risks'",
+                Long.class, org);
+    }
+
+    private boolean operationsInstalled() {
+        return Boolean.TRUE.equals(data.jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = CURRENT_SCHEMA() AND LOWER(table_name) = 'eam_operation')
+                """, Boolean.class));
+    }
+
+    private static void row(StringBuilder csv, Object... cells) {
+        var values = new java.util.StringJoiner(",");
+        for (Object cell : cells) {
+            var value = cell == null ? "" : cell.toString();
+            int first = value.codePoints().filter(ch -> !Character.isWhitespace(ch) && !Character.isSpaceChar(ch)
+                    && ch != 0xFEFF).findFirst().orElse(-1);
+            if (first != -1 && "=+-@＝＋－＠".indexOf(first) >= 0
+                    || value.startsWith("\t") || value.startsWith("\r") || value.startsWith("\n")) {
+                value = "'" + value;
+            }
+            values.add("\"" + value.replace("\"", "\"\"") + "\"");
+        }
+        csv.append(values).append("\r\n");
+    }
+}

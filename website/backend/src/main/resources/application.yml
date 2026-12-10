@@ -1,0 +1,27 @@
+spring:
+  application:
+    name: eam-backend
+  datasource:
+    url: ${EAM_DB_URL:${JDBC_DATABASE_URL:jdbc:h2:mem:eam;MODE=PostgreSQL;DB_CLOSE_DELAY=-1}}
+    username: ${EAM_DB_USERNAME:${JDBC_DATABASE_USERNAME:sa}}
+    password: ${EAM_DB_PASSWORD:${JDBC_DATABASE_PASSWORD:}}
+  flyway:
+    enabled: true
+  mvc:
+    problemdetails:
+      enabled: true
+server:
+  port: ${PORT:8080}
+  error:
+    include-message: never
+eam:
+  auth:
+    token-ttl: ${EAM_TOKEN_TTL:PT8H}
+  demo:
+    enabled: ${EAM_DEMO_MODE:${EAM_DEMO_ENABLED:false}}
+    password: ${EAM_DEMO_PASSWORD:}
+  bootstrap:
+    enabled: ${EAM_BOOTSTRAP_ADMIN_ENABLED:auto}
+    username: ${EAM_ADMIN_USERNAME:admin}
+    password: ${EAM_ADMIN_PASSWORD:}
+    org-id: ${EAM_ORG_ID:00000000-0000-0000-0000-000000000001}
