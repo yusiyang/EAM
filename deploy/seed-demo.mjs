@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 const BASE = process.env.EAM_BASE || 'http://eam.ycoda.cn/api/v1';
 const ADMIN_PASSWORD = process.env.EAM_ADMIN_PASSWORD;
 const SEED_PASSWORD = process.env.EAM_SEED_PASSWORD;
-const SEED_PREFIX = process.env.EAM_SEED_PREFIX || 'seed';
+const SEED_PREFIX = process.env.EAM_SEED_PREFIX || 'demo';
 assert.ok(ADMIN_PASSWORD, 'EAM_ADMIN_PASSWORD is required');
 assert.ok(SEED_PASSWORD && SEED_PASSWORD.length >= 12, 'EAM_SEED_PASSWORD (12+ chars) is required');
 
