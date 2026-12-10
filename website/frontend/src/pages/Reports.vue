@@ -12,7 +12,35 @@ const tab = ref('summary'), kind = ref('assets'), exporting = ref(false), notice
 const summary = ref<(Overview & { baselineId?: string }) | null>(null)
 const changes = ref<RecordRow[]>([]), risks = ref<RecordRow[]>([])
 const busy = ref(false), error = ref('')
-const tabs = [{ key: 'summary', label: '治理指标' }, { key: 'report-schedules', label: '报表计划' }, { key: 'report-dashboards', label: '报表看板' }] as const
+const tabs = [{ key: 'summary', label: '治理指标' }, { key: 'report-schedules', label: '报表计划' }, { key: 'designer', label: '看板设计器' }, { key: 'report-dashboards', label: '已保存看板' }] as const
+interface Widget { id: string; type: string; title: string }
+const widgets = ref<Widget[]>(loadWidgets())
+const dragIndex = ref<number | null>(null)
+const savingDashboard = ref(false), dashboardMessage = ref(''), dashboardError = ref('')
+function loadWidgets(): Widget[] {
+  try { const value = JSON.parse(localStorage.getItem('eam.dash.widgets') || '[]'); return Array.isArray(value) ? value : [] } catch { return [] }
+}
+function saveWidgets() { localStorage.setItem('eam.dash.widgets', JSON.stringify(widgets.value)) }
+function addWidget(type: string) {
+  const names: Record<string, string> = { kpi: '指标卡', donut: '资产分布', bar: '工单状态', line: '变更趋势', table: '明细表' }
+  widgets.value = [...widgets.value, { id: `${type}-${Date.now()}`, type, title: names[type] || '图表' }]
+  saveWidgets()
+}
+function removeWidget(id: string) { widgets.value = widgets.value.filter(widget => widget.id !== id); saveWidgets() }
+function drop(index: number) {
+  if (dragIndex.value === null || dragIndex.value === index) return
+  const next = [...widgets.value]
+  const [moved] = next.splice(dragIndex.value, 1)
+  next.splice(index, 0, moved)
+  widgets.value = next; dragIndex.value = null; saveWidgets()
+}
+async function saveDashboard() {
+  savingDashboard.value = true; dashboardError.value = ''; dashboardMessage.value = ''
+  try {
+    await api('/operations/report-dashboards', { method: 'POST', body: { code: `DASH-${Date.now()}`, name: '自定义治理看板', description: '看板设计器保存', data: { title: '自定义治理看板', metricCodes: widgets.value.map(widget => widget.type), layout: 'GRID', refreshMinutes: 60 } } })
+    dashboardMessage.value = '看板已保存到“已保存看板”。'
+  } catch (failure) { dashboardError.value = errorText(failure) } finally { savingDashboard.value = false }
+}
 const kinds = [{ key: 'assets', label: '资产存量' }, { key: 'changes', label: '变更工单' }, { key: 'baselines', label: '发布基线' }, { key: 'risks', label: '风险台账' }, { key: 'summary', label: '治理概览' }]
 const domains = ['BUSINESS', 'APPLICATION', 'DATA', 'TECHNOLOGY', 'INTEGRATION']
 const domainCounts = computed<Record<string, number>>(() => (summary.value?.counts?.assetsByDomain as Record<string, number>) ?? {})
@@ -85,6 +113,22 @@ async function download() { exporting.value = true; failure.value = ''; notice.v
   <div class="tabs module-tabs" aria-label="统计报表"><button v-for="item in tabs" :key="item.key" :aria-pressed="tab === item.key" @click="tab = item.key">{{ item.label }}</button></div>
   <Operations v-if="tab === 'report-schedules'" collection="report-schedules" />
   <Operations v-else-if="tab === 'report-dashboards'" collection="report-dashboards" />
+  <section v-else-if="tab === 'designer'" class="panel">
+    <div class="panel-heading"><div><h2>看板设计器</h2><p>拖拽排序组件，配置后保存为报表看板。</p></div><div class="button-row"><button class="button primary" :disabled="savingDashboard || !widgets.length" @click="saveDashboard">{{ savingDashboard ? '保存中…' : '保存看板' }}</button></div></div>
+    <div class="designer-palette"><button v-for="type in ['kpi','donut','bar','line','table']" :key="type" class="button" @click="addWidget(type)">+ {{ ({ kpi: '指标卡', donut: '资产分布', bar: '工单状态', line: '变更趋势', table: '明细表' } as Record<string,string>)[type] }}</button></div>
+    <p v-if="dashboardError" class="padded inline-error" role="alert">{{ dashboardError }}</p><p v-if="dashboardMessage" class="padded" role="status">{{ dashboardMessage }}</p>
+    <div class="designer-grid">
+      <div v-for="(widget, index) in widgets" :key="widget.id" class="designer-card" draggable="true" @dragstart="dragIndex = index" @dragover.prevent @drop="drop(index)">
+        <div class="designer-head"><strong>{{ widget.title }}</strong><button class="icon-button" aria-label="删除组件" @click="removeWidget(widget.id)">×</button></div>
+        <div v-if="widget.type === 'kpi'" class="designer-kpi">{{ summary?.assetCount ?? '—' }}<small>架构资产</small></div>
+        <Chart v-else-if="widget.type === 'donut'" :option="donutOption" height="180px" label="资产分布预览" />
+        <Chart v-else-if="widget.type === 'bar'" :option="statusOption" height="180px" label="工单状态预览" />
+        <Chart v-else-if="widget.type === 'line'" :option="trendOption" height="180px" label="变更趋势预览" />
+        <table v-else class="feed"><thead><tr><th>分类</th><th>数量</th></tr></thead><tbody><tr v-for="row in rows" :key="row.title"><td>{{ row.title }}</td><td>{{ row.items.length }}</td></tr></tbody></table>
+      </div>
+      <p v-if="!widgets.length" class="empty-mini">从上方添加组件开始设计看板。</p>
+    </div>
+  </section>
   <template v-else>
     <ResourceState :busy="busy && !summary" :error="error" @retry="load">
       <section v-if="summary" class="metrics"><div v-for="([name, value]) in [['架构资产', summary.assetCount], ['待评审', summary.pendingCount], ['发布基线', summary.baselineCount], ['开放风险', summary.riskCount]]" :key="name" class="metric"><span>{{ name }}</span><strong>{{ value }}</strong></div></section>
@@ -100,4 +144,22 @@ async function download() { exporting.value = true; failure.value = ''; notice.v
     </ResourceState>
     <section class="panel"><div class="panel-heading"><div><h2>报表导出</h2><p>统计时点 {{ time(summary?.asOf) }}</p></div><div class="button-row"><select v-model="kind" aria-label="报表类型"><option v-for="item in kinds" :key="item.key" :value="item.key">{{ item.label }}</option></select><button class="button primary" :disabled="exporting" @click="download"><Download :size="16" />导出 CSV</button></div></div><p v-if="failure" class="padded inline-error" role="alert">{{ failure }}</p><p v-if="notice" class="padded" role="status">{{ notice }}</p></section>
   </template>
+
+<style scoped>
+.designer-palette { display: flex; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.designer-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; padding: 16px; }
+.designer-card { border: 1px solid var(--line); border-radius: 9px; background: #fff; padding: 10px; cursor: grab; }
+.designer-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.designer-kpi { font-size: 34px; font-weight: 600; color: var(--action); }
+.designer-kpi small { display: block; font-size: 12px; line-height: 18px; color: var(--muted); margin-top: 2px; }
+</style>
 </template>
+
+<style scoped>
+.designer-palette { display: flex; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.designer-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; padding: 16px; }
+.designer-card { border: 1px solid var(--line); border-radius: 9px; background: #fff; padding: 10px; cursor: grab; }
+.designer-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.designer-kpi { font-size: 34px; font-weight: 600; color: var(--action); }
+.designer-kpi small { display: block; font-size: 12px; line-height: 18px; color: var(--muted); margin-top: 2px; }
+</style>

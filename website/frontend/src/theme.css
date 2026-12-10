@@ -212,3 +212,5 @@ tr.selected { background: var(--selected-surface); box-shadow: inset 3px 0 0 var
 .role-summary { display: flex; gap: 18px; padding: 12px 18px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); flex-wrap: wrap; }
 
 .clickable-row { cursor: pointer; }
+.simulation-risk { padding: 0; margin-bottom: 4px; }
+.simulation-risk .risk-tile { background: #fff; border: 1px solid var(--line); }

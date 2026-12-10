@@ -1,0 +1,178 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { Download, GitFork, History, Plus, RefreshCw, Search } from 'lucide-vue-next'
+import { api, errorText, exportReport, getList, sameId, segment, type Asset, type Domain, type Edge, type GraphData } from './api'
+import { assetFields, fieldLabels, type Collection } from './fields'
+import { domainLabels, differences, label, matches, text, time, useResource } from './ui'
+import Operations from './Operations.vue'
+import RecordData from './RecordData.vue'
+import ResourceState from './ResourceState.vue'
+import Status from './Status.vue'
+import Topology from './Topology.vue'
+
+interface VersionRow { version: number; name: string; status: string; createdAt: string }
+
+const props = withDefaults(defineProps<{
+  title: string
+  description?: string
+  domain: Domain
+  types?: string[]
+  collections?: Collection[]
+  graph?: boolean
+  diff?: boolean
+  newType?: string
+}>(), { description: '', types: () => [], collections: () => [], graph: false, diff: false, newType: '' })
+
+const router = useRouter()
+const assets = useResource<Asset[]>([])
+const graphData = useResource<GraphData>({ nodes: [], edges: [] })
+const detail = useResource<Asset | null>(null)
+const versions = useResource<VersionRow[]>([])
+const search = ref(''), type = ref(''), selected = ref('')
+const diffAsset = ref(''), diffA = ref(''), diffB = ref(''), diffRows = ref<{ key: string; before: unknown; after: unknown }[]>([])
+const diffBusy = ref(false), diffError = ref('')
+const activeCollection = ref(0)
+const versionsForDiff = ref<VersionRow[]>([])
+
+const filtered = computed(() => assets.data.value.filter(asset =>
+  (!props.types.length || props.types.includes(asset.type)) &&
+  (!type.value || asset.type === type.value) && matches([asset.name, asset.code, asset.attributes?.owner], search.value)))
+const domainNodes = computed(() => {
+  const all = graphData.data.value.nodes.filter(node => node.domain === props.domain && matches([node.name, node.code], search.value))
+  if (!props.types.length) return all
+  const ids = new Set(all.filter(node => props.types.includes(node.type)).map(node => String(node.id)))
+  for (const edge of graphData.data.value.edges) {
+    if (ids.has(String(edge.sourceId))) ids.add(String(edge.targetId))
+    if (ids.has(String(edge.targetId))) ids.add(String(edge.sourceId))
+  }
+  return all.filter(node => ids.has(String(node.id)))
+})
+const domainEdges = computed(() => {
+  const ids = new Set(domainNodes.value.map(node => String(node.id)))
+  return graphData.data.value.edges.filter(edge => ids.has(String(edge.sourceId)) && ids.has(String(edge.targetId)))
+})
+const model = computed(() => detail.data.value)
+const fields = computed(() => fieldLabels(assetFields(props.domain, model.value?.type ?? '')))
+const neighbors = computed(() => graphData.data.value.edges.filter((edge: Edge) => sameId(edge.sourceId, selected.value) || sameId(edge.targetId, selected.value)).map(edge => {
+  const outgoing = sameId(edge.sourceId, selected.value)
+  return { edge, outgoing, asset: graphData.data.value.nodes.find((node: Asset) => sameId(node.id, outgoing ? edge.targetId : edge.sourceId)) }
+}))
+const newLink = computed(() => ({ path: '/modeling', query: { new: '1', domain: props.domain, ...(props.newType ? { type: props.newType } : {}) } }))
+
+async function load() {
+  await assets.load(() => getList(`/modeling/assets?domain=${props.domain}`))
+  if (props.graph) await graphData.load(() => api('/modeling/graph'))
+  selected.value = ''
+  detail.clear(); versions.clear()
+}
+watch(() => props.domain, () => { activeCollection.value = 0; type.value = props.types.length === 1 ? props.types[0] : ''; graphData.clear(); diffAsset.value = ''; diffA.value = ''; diffB.value = ''; diffRows.value = []; void load() }, { immediate: true })
+watch(diffAsset, async value => {
+  diffA.value = ''; diffB.value = ''; diffRows.value = []
+  if (value) await getList<VersionRow>(`/modeling/assets/${segment(value)}/versions`).then((rows: VersionRow[]) => { versionsForDiff.value = rows })
+  else versionsForDiff.value = []
+})
+const operationsTitle = (collection: string) => ({ 'business-templates': '业务模板', 'business-scenarios': '场景架构包', 'business-assessments': '成熟度评估', 'app-migrations': '应用迁移', 'app-assessments': '应用评级', 'data-standards': '数据标准', 'data-quality': '数据质量', 'tech-compatibility': '兼容预检', 'tech-costs': '成本台账', 'tech-roadmaps': '技术路线', 'interface-incidents': '接口异常', 'integration-templates': '集成模板', 'cross-border': '跨区域治理' } as Record<string, string>)[collection] || collection
+async function select(asset: Asset) {
+  selected.value = String(asset.id)
+  await Promise.all([
+    detail.load(() => api(`/modeling/assets/${segment(asset.id)}`)),
+    versions.load(() => getList(`/modeling/assets/${segment(asset.id)}/versions`)),
+    graphData.data.value.nodes.length ? Promise.resolve() : graphData.load(() => api('/modeling/graph')),
+  ])
+}
+async function exportAssets() { try { await exportReport('assets') } catch { /* handled by the export panel */ } }
+async function runDiff() {
+  diffBusy.value = true; diffError.value = ''; diffRows.value = []
+  try {
+    const [a, b] = await Promise.all([
+      api<{ asset: Asset; relations: { targetId: string; type: string }[] }>(`/modeling/assets/${segment(diffAsset.value)}/versions/${diffA.value}`),
+      api<{ asset: Asset; relations: { targetId: string; type: string }[] }>(`/modeling/assets/${segment(diffAsset.value)}/versions/${diffB.value}`),
+    ])
+    diffRows.value = differences(a.asset.attributes ?? {}, b.asset.attributes ?? {})
+    const key = (relation: { targetId: string; type: string }) => `${relation.type}→${relation.targetId}`
+    const before = new Map<string, { targetId: string; type: string }>((a.relations ?? []).map((relation: { targetId: string; type: string }) => [key(relation), relation] as [string, { targetId: string; type: string }]))
+    const after = new Map<string, { targetId: string; type: string }>((b.relations ?? []).map((relation: { targetId: string; type: string }) => [key(relation), relation] as [string, { targetId: string; type: string }]))
+    for (const [id, relation] of before) if (!after.has(id)) diffRows.value.push({ key: `关系 ${relation.type}`, before: id, after: '（已移除）' })
+    for (const [id, relation] of after) if (!before.has(id)) diffRows.value.push({ key: `关系 ${relation.type}`, before: '（新增）', after: id })
+  } catch (failure) { diffError.value = errorText(failure) } finally { diffBusy.value = false }
+}
+</script>
+
+<template>
+  <section class="feature-view">
+    <header class="feature-head"><div><h2>{{ title }}</h2><p v-if="description">{{ description }}</p></div><div class="button-row">
+      <RouterLink v-if="types.length" :to="newLink" class="button primary"><Plus :size="16" />新建{{ newType ? label(newType) : '资产' }}</RouterLink>
+      <button v-if="types.length" class="button" @click="exportAssets"><Download :size="16" />导出资产</button>
+      <button class="button icon-button" aria-label="刷新" :disabled="assets.busy.value || graphData.busy.value" @click="load"><RefreshCw :size="16" /></button>
+    </div></header>
+
+    <div v-if="types.length" class="asset-grid" :class="{ 'has-detail': selected }">
+      <section class="panel">
+        <div class="filter">
+          <div class="search"><Search :size="16" /><input v-model="search" aria-label="搜索资产" placeholder="搜索资产编码、名称或责任人"></div>
+          <select v-model="type" aria-label="资产类型"><option value="">全部类型</option><option v-for="item in types" :key="item" :value="item">{{ label(item) }}</option></select>
+        </div>
+        <ResourceState :busy="assets.busy.value" :error="assets.error.value" :empty="!filtered.length" message="暂无已生效资产" @retry="load">
+          <div class="table-scroll"><table><thead><tr><th>资产名称 / 编码</th><th>类型</th><th>状态</th><th>版本</th><th></th></tr></thead><tbody><tr v-for="asset in filtered" :key="asset.id" class="clickable-row" :class="{ selected: sameId(asset.id, selected) }" @click="select(asset)"><td><button class="link row-name">{{ asset.name }}</button><small>{{ asset.code }}</small></td><td>{{ label(asset.type) }}</td><td><Status :value="asset.status" /></td><td>{{ asset.version }}</td><td><span class="muted">›</span></td></tr></tbody></table></div>
+          <div class="table-foot">共 {{ filtered.length }} 项资产</div>
+        </ResourceState>
+      </section>
+      <aside v-if="selected" class="panel asset-detail" aria-label="资产详情">
+        <div class="panel-heading"><h2>资产详情</h2><button class="icon-button" aria-label="关闭" @click="selected = ''; detail.clear(); versions.clear()">×</button></div>
+        <ResourceState :busy="detail.busy.value" :error="detail.error.value" @retry="model && select(model)">
+          <div v-if="model" class="detail-body">
+            <div class="detail-meta"><Status :value="model.status" /><span>{{ label(model.type) }}</span></div>
+            <h3>{{ model.name }}</h3><p class="muted">{{ model.code }} · 版本 {{ model.version }}</p>
+            <RecordData :value="model.attributes" :fields="fields" />
+            <h4><GitFork :size="16" />关联资产</h4>
+            <ResourceState :busy="graphData.busy.value" :error="graphData.error.value" :empty="!neighbors.length" message="暂无已发布关系" @retry="graphData.load(() => api('/modeling/graph'))">
+              <ul class="compact-list"><li v-for="item in neighbors" :key="item.edge.id"><span>{{ item.asset?.name || item.edge.targetId }}</span><span>{{ item.outgoing ? '出向' : '入向' }} · {{ label(item.edge.type) }}</span></li></ul>
+            </ResourceState>
+            <h4><History :size="16" />版本历史</h4>
+            <ResourceState :busy="versions.busy.value" :error="versions.error.value" :empty="!versions.data.value.length" message="暂无历史版本" @retry="versions.load(() => getList(`/modeling/assets/${segment(selected)}/versions`))">
+              <ul class="compact-list"><li v-for="row in versions.data.value" :key="row.version"><div><strong>v{{ row.version }} · {{ row.name }}</strong><small>{{ time(row.createdAt) }}</small></div><span>{{ label(row.status) }}</span></li></ul>
+            </ResourceState>
+            <div class="button-row"><RouterLink class="button primary" :to="{ path: '/modeling', query: { new: '1', asset: model.id, domain } }">发起变更</RouterLink><RouterLink class="button" :to="{ path: domain === 'BUSINESS' ? '/business' : '/it', query: { domain, asset: model.id } }">完整详情</RouterLink></div>
+          </div>
+        </ResourceState>
+      </aside>
+    </div>
+
+    <section v-if="graph" class="panel">
+      <div class="panel-heading"><div><h2>{{ domainLabels[domain] }}关系图</h2><p>当前生效版本中的资产与关系，可拖拽、缩放并点击节点查看。</p></div></div>
+      <ResourceState :busy="graphData.busy.value" :error="graphData.error.value" :empty="!domainNodes.length" message="暂无关系数据" @retry="graphData.load(() => api('/modeling/graph'))">
+        <Topology :nodes="domainNodes" :edges="domainEdges" :selected="selected" @select="select" />
+      </ResourceState>
+    </section>
+
+    <section v-if="collections.length" class="panel">
+      <div v-if="collections.length > 1" class="tabs" aria-label="专项功能"><button v-for="(item, index) in collections" :key="item" :aria-pressed="activeCollection === index" @click="activeCollection = index">{{ operationsTitle(item) }}</button></div>
+      <Operations :collection="collections[activeCollection]" :key="collections[activeCollection]" />
+    </section>
+
+    <section v-if="diff" class="panel">
+      <div class="panel-heading"><div><h2>版本对比</h2><p>选择同一资产的两个版本，比较字段与关系差异。</p></div></div>
+      <div class="padded diff-controls">
+        <label class="field"><span>资产</span><select v-model="diffAsset"><option value="">选择资产</option><option v-for="asset in filtered" :key="asset.id" :value="String(asset.id)">{{ asset.name }}</option></select></label>
+        <label class="field"><span>基准版本</span><select v-model="diffA"><option value="">选择版本</option><option v-for="row in versionsForDiff" :key="row.version" :value="String(row.version)">v{{ row.version }}</option></select></label>
+        <label class="field"><span>对比版本</span><select v-model="diffB"><option value="">选择版本</option><option v-for="row in versionsForDiff" :key="row.version" :value="String(row.version)">v{{ row.version }}</option></select></label>
+        <button class="button primary" :disabled="!diffAsset || !diffA || !diffB || diffBusy" @click="runDiff">{{ diffBusy ? '对比中…' : '开始对比' }}</button>
+      </div>
+      <p v-if="diffError" class="padded inline-error" role="alert">{{ diffError }}</p>
+      <div v-if="diffRows.length" class="table-scroll"><table><thead><tr><th>字段 / 关系</th><th>基准版本</th><th>对比版本</th></tr></thead><tbody><tr v-for="row in diffRows" :key="row.key"><td>{{ row.key }}</td><td>{{ text(row.before) }}</td><td>{{ text(row.after) }}</td></tr></tbody></table></div>
+      <p v-else-if="!diffBusy && diffA && diffB" class="padded muted">两个版本内容一致。</p>
+    </section>
+  </section>
+</template>
+
+
+
+<style scoped>
+.feature-view { display: grid; gap: 16px; }
+.feature-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.feature-head h2 { font-size: 17px; }
+.feature-head p { color: var(--muted); font-size: 13px; margin-top: 2px; }
+.diff-controls { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
+.diff-controls .field { min-width: 170px; }
+</style>

@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import type { EChartsOption } from 'echarts'
 import {
-  AlertTriangle, BellRing, Boxes, ClipboardCheck, Database, FolderOpen, Layers3,
+  AlertTriangle, BellRing, Boxes, ClipboardCheck, Database, FilePenLine, FolderOpen, Layers3,
   RefreshCw, Route, Server, Settings2, ShieldAlert, Star, Workflow,
 } from 'lucide-vue-next'
 import { api, errorText, getList, user, type Data, type RecordRow } from '../api'
@@ -34,6 +34,9 @@ const audit = ref<AuditRow[]>([])
 const busy = ref(false)
 const error = ref('')
 const layout = ref(loadLayout())
+const approvalOpen = ref(false), approvalTab = ref('pending'), selectedIds = ref<string[]>([]), batchBusy = ref(false), batchError = ref('')
+const messagePrefs = ref(loadMessagePrefs())
+function loadMessagePrefs(): Record<string, boolean> { try { return { change: true, risk: true, ...JSON.parse(localStorage.getItem('eam.dash.messages') || '{}') } } catch { return { change: true, risk: true } } }
 
 const domains = [
   { key: 'BUSINESS', label: '业务架构', icon: Workflow, to: '/business' },
@@ -66,10 +69,15 @@ const todoRows = computed(() => [
   { label: '风险整改工单', count: openRisks.value.length, to: '/governance?tab=risks', icon: ShieldAlert },
   { label: '资产处置审批', count: retirementsInReview.value.length, to: '/governance?tab=retirements', icon: Layers3 },
 ])
+const approvalRows = computed(() => {
+  const status = approvalTab.value === 'pending' ? ['PENDING_REVIEW', 'IN_REVIEW'] : approvalTab.value === 'done' ? ['RELEASED'] : approvalTab.value === 'rejected' ? ['RETURNED'] : ['DRAFT']
+  return changes.value.filter(change => status.includes(String(change.status)))
+})
+const myAudit = computed(() => audit.value.filter(row => row.actor === user.value?.displayName || row.actor === user.value?.username).slice(0, 5))
 const messages = computed(() => [
-  ...returnedChanges.value.slice(0, 2).map(change => ({ id: String(change.id), title: `${change.name || change.id} 已退回`, at: change.createdAt, to: `/governance?change=${change.id}`, tone: 'warning' as const })),
-  ...openRisks.value.filter(risk => risk.data?.severity === 'HIGH').slice(0, 2).map(risk => ({ id: String(risk.id), title: `${risk.name || risk.code} 高风险待处置`, at: risk.updatedAt, to: '/governance?tab=risks', tone: 'danger' as const })),
-  ...pendingChanges.value.slice(0, 2).map(change => ({ id: String(change.id), title: `${change.name || change.id} 等待评审`, at: change.createdAt, to: `/governance?change=${change.id}`, tone: 'info' as const })),
+  ...(messagePrefs.value.change ? returnedChanges.value.slice(0, 2).map(change => ({ id: String(change.id), title: `${change.name || change.id} 已退回`, at: change.createdAt, to: `/governance?change=${change.id}`, tone: 'warning' as const })) : []),
+  ...(messagePrefs.value.risk ? openRisks.value.filter(risk => risk.data?.severity === 'HIGH').slice(0, 2).map(risk => ({ id: String(risk.id), title: `${risk.name || risk.code} 高风险待处置`, at: risk.updatedAt, to: '/governance?tab=risks', tone: 'danger' as const })) : []),
+  ...(messagePrefs.value.change ? pendingChanges.value.slice(0, 2).map(change => ({ id: String(change.id), title: `${change.name || change.id} 等待评审`, at: change.createdAt, to: `/governance?change=${change.id}`, tone: 'info' as const })) : []),
 ].slice(0, 5))
 const feed = computed(() => audit.value.slice(0, 6))
 const progressRows = computed(() => projects.value.slice(0, 5).map(project => ({
@@ -133,6 +141,20 @@ function loadLayout(): Record<string, boolean> {
   } catch {
     return { risk: true, todo: true, message: true, space: true }
   }
+}
+function toggleMessage(key: string, value: boolean) {
+  messagePrefs.value = { ...messagePrefs.value, [key]: value }
+  localStorage.setItem('eam.dash.messages', JSON.stringify(messagePrefs.value))
+}
+async function batchDecision(decision: 'APPROVE' | 'RETURN') {
+  if (!selectedIds.value.length || batchBusy.value) return
+  batchBusy.value = true; batchError.value = ''
+  try {
+    for (const id of selectedIds.value) {
+      await api(`/governance/changes/${id}/decisions`, { method: 'POST', body: { decision, comment: decision === 'RETURN' ? '批量退回：请补充材料后重新提交。' : '批量评审通过。' } })
+    }
+    selectedIds.value = []; await load()
+  } catch (failure) { batchError.value = errorText(failure) } finally { batchBusy.value = false }
 }
 function toggleLayout(key: string, value: boolean) {
   layout.value = { ...layout.value, [key]: value }
@@ -248,7 +270,7 @@ onMounted(load)
         </section>
 
         <section v-if="layout.todo" class="panel">
-          <div class="card-head"><h2><ClipboardCheck :size="16" />我的待办</h2></div>
+          <div class="card-head"><h2><ClipboardCheck :size="16" />我的待办</h2><button class="link" @click="approvalOpen = true">全部待办</button></div>
           <div>
             <RouterLink v-for="row in todoRows" :key="row.label" :to="row.to" class="todo-row">
               <span class="todo-icon"><component :is="row.icon" :size="16" /></span><span class="grow">{{ row.label }}</span><span class="side-count">{{ row.count }}</span>
@@ -257,13 +279,17 @@ onMounted(load)
         </section>
 
         <section v-if="layout.message" class="panel">
-          <div class="card-head"><h2><BellRing :size="16" />消息通知</h2><RouterLink to="/governance?tab=audit" class="link">更多</RouterLink></div>
+          <div class="card-head"><h2><BellRing :size="16" />消息通知</h2><details class="layout-menu"><summary class="link">设置</summary><div class="layout-pop"><label><input type="checkbox" :checked="messagePrefs.change" @change="toggleMessage('change', ($event.target as HTMLInputElement).checked)">变更提醒</label><label><input type="checkbox" :checked="messagePrefs.risk" @change="toggleMessage('risk', ($event.target as HTMLInputElement).checked)">风险提醒</label></div></details></div>
           <ul class="side-list">
             <li v-for="item in messages" :key="item.id"><RouterLink :to="item.to"><span class="grow"><strong>{{ item.title }}</strong><small>{{ time(item.at) }}</small></span><span class="chip" :class="`chip-${item.tone}`">提醒</span></RouterLink></li>
             <li v-if="!messages.length" class="empty-mini">暂无治理提醒。</li>
           </ul>
         </section>
 
+        <section class="panel">
+          <div class="card-head"><h2><FilePenLine :size="16" />我的操作</h2><RouterLink to="/admin?tab=audit" class="link">审计</RouterLink></div>
+          <ul class="side-list"><li v-for="row in myAudit" :key="String(row.id)"><RouterLink :to="feedLink(row)"><span class="grow"><strong>{{ actionNames[String(row.action)] || row.action }}</strong><small>{{ time(row.createdAt) }}</small></span></RouterLink></li><li v-if="!myAudit.length" class="empty-mini">暂无个人操作记录。</li></ul>
+        </section>
         <section v-if="layout.space" class="panel">
           <div class="card-head"><h2><Star :size="16" />我的空间</h2><RouterLink to="/modeling" class="link">资产查询</RouterLink></div>
           <div v-if="favorites.length" class="space-list">
@@ -293,6 +319,12 @@ onMounted(load)
       </section>
     </div>
   </ResourceState>
+  <el-dialog v-model="approvalOpen" title="审批待办中心" class="workspace-dialog">
+    <div class="tabs" aria-label="待办状态"><button v-for="item in [{key:'pending',label:'待处理'},{key:'done',label:'已办结'},{key:'rejected',label:'已驳回'},{key:'draft',label:'草稿'}]" :key="item.key" :aria-pressed="approvalTab === item.key" @click="approvalTab = item.key; selectedIds = []">{{ item.label }}</button></div>
+    <p v-if="batchError" class="inline-error" role="alert">{{ batchError }}</p>
+    <div class="table-scroll"><table><thead><tr><th>选择</th><th>变更资产</th><th>状态</th><th>申请人</th><th>提交时间</th></tr></thead><tbody><tr v-for="row in approvalRows" :key="row.id"><td><input v-if="approvalTab === 'pending'" v-model="selectedIds" type="checkbox" :value="String(row.id)" :aria-label="`选择 ${row.name}`"></td><td><RouterLink class="link" :to="{ path: '/governance', query: { change: row.id } }">{{ row.name || row.id }}</RouterLink><small>{{ row.reason }}</small></td><td><Status :value="row.status" /></td><td>{{ row.author }}</td><td>{{ time(row.createdAt) }}</td></tr><tr v-if="!approvalRows.length"><td colspan="5" class="muted">该分类暂无工单。</td></tr></tbody></table></div>
+    <div class="dialog-actions"><button class="button" @click="approvalOpen = false">关闭</button><button v-if="approvalTab === 'pending'" class="button" :disabled="!selectedIds.length || batchBusy" @click="batchDecision('RETURN')">批量退回</button><button v-if="approvalTab === 'pending'" class="button primary" :disabled="!selectedIds.length || batchBusy" @click="batchDecision('APPROVE')">{{ batchBusy ? '处理中…' : '批量通过' }}</button></div>
+  </el-dialog>
 </template>
 
 <style scoped>

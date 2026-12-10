@@ -18,23 +18,19 @@ const signingOut = ref(false)
 const account = ref<HTMLDetailsElement>()
 const pending = ref<number | null>(null)
 
+const domainLinks = [
+  { path: '/business', label: '业务架构' },
+  { path: '/it?domain=APPLICATION', label: '应用架构' },
+  { path: '/it?domain=DATA', label: '数据架构' },
+  { path: '/it?domain=TECHNOLOGY', label: '技术架构' },
+  { path: '/it?domain=INTEGRATION', label: '集成架构' },
+]
 const navGroups = [
   {
-    key: 'assets',
-    label: '架构资产',
-    items: [
-      { path: '/business', label: '业务架构' },
-      { path: '/it?domain=APPLICATION', label: '应用架构' },
-      { path: '/it?domain=DATA', label: '数据架构' },
-      { path: '/it?domain=TECHNOLOGY', label: '技术架构' },
-      { path: '/it?domain=INTEGRATION', label: '集成架构' },
-      { path: '/modeling', label: '智能建模' },
-    ],
-  },
-  {
     key: 'governance',
-    label: '治理与交付',
+    label: '专项治理',
     items: [
+      { path: '/modeling', label: '智能建模' },
       { path: '/governance', label: '智能管控' },
       { path: '/simulation', label: '影响仿真' },
       { path: '/projects', label: '项目联动' },
@@ -50,11 +46,7 @@ const quickLinks = [
   { to: '/modeling', label: '资产查询', icon: Search },
   { to: '/modeling', label: '图纸中心', icon: Boxes },
 ]
-const groupFor = computed(() => {
-  if (['/business', '/it', '/modeling'].some(path => route.path.startsWith(path))) return 'assets'
-  if (['/governance', '/simulation', '/projects'].some(path => route.path.startsWith(path))) return 'governance'
-  return ''
-})
+const groupFor = computed(() => (['/modeling', '/governance', '/simulation', '/projects'].some(path => route.path.startsWith(path)) ? 'governance' : ''))
 const orgLabel = computed(() => {
   const org = user.value?.orgId
   if (!org) return '当前机构'
@@ -106,6 +98,7 @@ async function signOut() {
       </RouterLink>
       <nav class="top-menu" aria-label="主导航">
         <RouterLink to="/workbench" class="top-link" :class="{ active: route.path === '/workbench' }">工作台</RouterLink>
+        <RouterLink v-for="item in domainLinks" :key="item.path" :to="item.path" class="top-link" :class="{ active: isActive(item.path) }">{{ item.label }}</RouterLink>
         <details v-for="group in navGroups" :key="group.key" class="top-group">
           <summary :class="{ active: groupFor === group.key }">{{ group.label }}<ChevronDown :size="14" /></summary>
           <div class="top-drop">
@@ -113,7 +106,7 @@ async function signOut() {
           </div>
         </details>
         <RouterLink to="/reports" class="top-link" :class="{ active: route.path === '/reports' }">统计分析</RouterLink>
-        <RouterLink to="/admin" class="top-link" :class="{ active: route.path === '/admin' }">系统管理</RouterLink>
+        <RouterLink to="/admin" class="top-link" :class="{ active: route.path === '/admin' }" aria-label="系统管理"><Settings2 :size="17" /><span class="nav-admin-label">系统管理</span></RouterLink>
       </nav>
       <div class="top-actions">
         <span class="org-pill"><Building2 :size="15" />{{ orgLabel }}</span>
@@ -164,6 +157,7 @@ async function signOut() {
 
     <div v-if="navOpen" id="mobile-nav" class="mobile-nav">
       <RouterLink to="/workbench" @click="navOpen = false">工作台</RouterLink>
+      <RouterLink v-for="item in domainLinks" :key="item.path" :to="item.path" @click="navOpen = false">{{ item.label }}</RouterLink>
       <template v-for="group in navGroups" :key="group.key">
         <div class="mobile-nav-title">{{ group.label }}</div>
         <RouterLink v-for="item in group.items" :key="item.path" :to="item.path" @click="navOpen = false">{{ item.label }}</RouterLink>

@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import type { EChartsOption } from 'echarts'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowRight, Check, ChevronRight, ClipboardCheck, RefreshCw, X } from 'lucide-vue-next'
 import { api, errorText, getList, sameId, segment, user, type RecordRow } from '../api'
 import { label, time, useResource } from '../ui'
 import Operations from '../Operations.vue'
 import ResourceState from '../ResourceState.vue'
+import Chart from '../Chart.vue'
 import Status from '../Status.vue'
 
 const route = useRoute(), router = useRouter()
@@ -27,6 +29,19 @@ const currentStage = computed(() => stages.indexOf(String(current.value?.status)
 const linkedChanges = computed(() => changes.data.value.filter(change => sameId(change.projectId, selected.value)))
 const linkedGates = computed(() => gates.data.value.filter(gate => sameId(gate.data?.projectId, selected.value)))
 const linkedCloseouts = computed(() => closeouts.data.value.filter(item => sameId(item.data?.projectId, selected.value)))
+const statusOption = computed<EChartsOption>(() => ({
+  tooltip: { trigger: 'item' },
+  legend: { bottom: 0, icon: 'circle', itemWidth: 8, itemHeight: 8, textStyle: { color: '#7a8699', fontSize: 12 } },
+  color: ['#f58220', '#ffa940', '#ffc069', '#ffd8a8', '#ffe7ba'],
+  series: [{ type: 'pie', radius: ['48%', '70%'], center: ['50%', '44%'], label: { show: false }, itemStyle: { borderColor: '#fff', borderWidth: 2 }, data: [...new Set(projects.data.value.map(project => String(project.status)))].map(status => ({ name: label(status), value: projects.data.value.filter(project => project.status === status).length })) }],
+}))
+const changeOption = computed<EChartsOption>(() => ({
+  tooltip: { trigger: 'axis' },
+  grid: { left: 34, right: 14, top: 24, bottom: 40 },
+  xAxis: { type: 'category', data: projects.data.value.map(project => project.code), axisLabel: { color: '#7a8699', rotate: 20 }, axisLine: { lineStyle: { color: '#e5e8ee' } } },
+  yAxis: { type: 'value', minInterval: 1, splitLine: { lineStyle: { color: '#f0f2f5' } }, axisLabel: { color: '#7a8699' } },
+  series: [{ type: 'bar', barWidth: 22, itemStyle: { color: '#f58220', borderRadius: [4, 4, 0, 0] }, data: projects.data.value.map(project => changes.data.value.filter(change => sameId(change.projectId, project.id)).length) }],
+}))
 const summary = computed(() => ({
   total: projects.data.value.length,
   reviewing: projects.data.value.filter(project => project.status === 'PRE_REVIEW').length,
@@ -101,6 +116,7 @@ async function run(action: string, needs?: string) {
   <Operations v-if="active !== 'ledger'" :collection="active" />
   <template v-else>
     <section class="metrics"><div class="metric"><span>项目总数</span><strong>{{ summary.total }}</strong></div><div class="metric"><span>预审中</span><strong>{{ summary.reviewing }}</strong></div><div class="metric"><span>实施中</span><strong>{{ summary.implementing }}</strong></div><div class="metric"><span>已上线</span><strong>{{ summary.live }}</strong></div></section>
+    <div class="dash-row"><section class="panel chart-card"><div class="card-head"><h2>项目状态分布</h2></div><Chart :option="statusOption" height="220px" label="项目状态分布" /></section><section class="panel chart-card"><div class="card-head"><h2>项目关联变更</h2></div><Chart :option="changeOption" height="220px" label="项目关联变更数量" /></section></div>
     <div class="asset-grid" :class="{ 'has-detail': current }">
       <section class="panel">
         <div class="panel-heading"><div><h2>信息化项目台账</h2><p>新建、升级、迁移、信创与下线类项目集中登记。</p></div><RouterLink class="button" to="/projects?tab=project-gates"><ClipboardCheck :size="16" />预审与预检</RouterLink></div>
