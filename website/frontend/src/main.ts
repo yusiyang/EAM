@@ -3,6 +3,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import App from './App.vue'
 import { errorText, onSessionExpired, restoreSession, user } from './api'
 import './styles.css'
+import './theme.css'
 
 const router = createRouter({
   history: createWebHistory(),

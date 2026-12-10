@@ -27,6 +27,7 @@ async function api(path, { method = 'GET', body, auth = token, status = [200, 20
   return raw && response.headers.get('content-type')?.includes('json') ? JSON.parse(raw) : raw;
 }
 const list = value => (Array.isArray(value) ? value : value?.items ?? []);
+const sameId = (a, b) => a != null && b != null && String(a) === String(b);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function login(username, password) {
@@ -276,6 +277,24 @@ const pj1 = await project('DEMO-PJ-001', '新核心信贷系统建设', '信贷�
   { department: '科技部', businessDomain: '零售信贷', objective: '重构信贷核心' }, []);
 const pj2 = await project('DEMO-PJ-002', '资金清算系统升级', '清算系统性能与信创升级',
   { department: '科技部', businessDomain: '资金与清算', objective: '清算性能提升 3 倍' }, []);
+const projectChangeExists = list(await api('/governance/changes', { auth: reviewer }))
+  .some(change => sameId(change.projectId, pj1.id) && String(change.reason || '').includes('接口治理'));
+if (!projectChangeExists) {
+  const core = assetCache.get('APP-CREDIT-CORE');
+  const draft = await api('/modeling/drafts', {
+    method: 'POST', auth: designer,
+    body: { assetId: core.id, name: '信贷核心系统（接口治理调整）', attributes: { ...core.attributes, description: '项目实施变更：接口治理与限流调整' } },
+  });
+  const change = await api('/governance/changes', {
+    method: 'POST', auth: designer,
+    body: { draftId: draft.id, draftRevision: draft.revision, reason: '项目实施变更：信贷核心接口治理与限流调整', projectId: pj1.id },
+  });
+  await api(`/governance/changes/${change.id}/decisions`, {
+    method: 'POST', auth: reviewer,
+    body: { decision: 'APPROVE', comment: '项目变更评审通过', round: change.round },
+  });
+}
+
 const gate1 = await ops('project-gates', 'DEMO-GATE-003', '核心信贷立项预审门禁', '核心信贷项目立项架构预审',
   { projectId: pj1.id, gateType: 'PRE_REVIEW', expiresAt: '2027-06-30T00:00:00Z', planVersionId: 'PLAN-DEMO-001', attachmentVersionIds: ['ATT-DEMO-001'], baselineIds: [baselineId], deploymentScope: '生产' },
   [['submit'], ['approve', 'GATE-APPROVAL-003']]);

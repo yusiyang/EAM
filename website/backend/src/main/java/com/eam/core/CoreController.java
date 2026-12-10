@@ -67,6 +67,16 @@ class CoreController {
         return version == null ? data.currentAsset(org, asset) : data.version(org, asset, version).asset();
     }
 
+    @GetMapping("/modeling/assets/{id}/versions")
+    List<CoreData.VersionSummary> assetVersions(@PathVariable String id) {
+        return data.versions(Access.user().orgId(), resourceId(id, "assetId"));
+    }
+
+    @GetMapping("/modeling/assets/{id}/versions/{version}")
+    CoreData.Version assetVersion(@PathVariable String id, @PathVariable int version) {
+        return data.version(Access.user().orgId(), resourceId(id, "assetId"), version);
+    }
+
     @GetMapping("/modeling/graph")
     CoreData.Graph graph() {
         String org = Access.user().orgId();

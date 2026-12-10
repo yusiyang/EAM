@@ -35,6 +35,7 @@ class CoreData {
     record Relation(String targetId, String type) {}
     record Graph(List<Asset> nodes, List<Edge> edges) {}
     record Version(Asset asset, List<Relation> relations) {}
+    record VersionSummary(int version, String name, String status, OffsetDateTime createdAt) {}
     record Audit(String id, String action, String entityType, String entityId, String actor, String actorId,
                  OffsetDateTime createdAt, JsonNode details) {}
 
@@ -58,6 +59,15 @@ class CoreData {
                     AND v.version_number = a.current_version
                 WHERE a.org_id = ? AND a.id = ?
                 """, this::assetRow, org, assetId), "Asset");
+    }
+
+    List<VersionSummary> versions(String org, String assetId) {
+        return jdbc.query("""
+                SELECT version_number, asset_name, status, created_at
+                FROM eam_asset_version WHERE org_id = ? AND asset_id = ?
+                ORDER BY version_number DESC
+                """, (rs, row) -> new VersionSummary(rs.getInt(1), rs.getString(2), rs.getString(3),
+                rs.getObject(4, OffsetDateTime.class)), org, assetId);
     }
 
     Version version(String org, String assetId, int number) {

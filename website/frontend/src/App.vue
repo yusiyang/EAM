@@ -1,26 +1,91 @@
 <script setup lang="ts">
-import { ref, watch, nextTick } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { LayoutDashboard, Workflow, PanelsTopLeft, Network, Route, ShieldCheck, BriefcaseBusiness, ChartNoAxesColumnIncreasing, Settings2, Menu, X, ChevronRight, ChevronDown, LogOut, Building2, Layers3 } from 'lucide-vue-next'
-import { logout, user } from './api'
-import { roleLabel } from './ui'
+import {
+  AlertTriangle, Bell, Boxes, BriefcaseBusiness, Building2, ChartNoAxesColumnIncreasing, ChevronDown,
+  ClipboardCheck, Database, FolderOpen, Layers3, LayoutDashboard, LogOut, Menu, Network, Plus, Route,
+  Search, Server, Settings2, ShieldCheck, Workflow, X,
+} from 'lucide-vue-next'
+import { api, logout, user } from './api'
+import { recents } from './recents'
+import { domainLabels, roleLabel } from './ui'
 
 const route = useRoute()
 const router = useRouter()
-const menu = ref(false)
+const navOpen = ref(false)
+const railOpen = ref(false)
 const signingOut = ref(false)
 const account = ref<HTMLDetailsElement>()
-const main = ref<HTMLElement>()
-const groups = [
-  { label: '工作空间', items: [{ path: '/workbench', label: '工作台', icon: LayoutDashboard }] },
-  { label: '架构资产', items: [{ path: '/business', label: '业务架构', icon: Workflow }, { path: '/it', label: 'IT 架构', icon: PanelsTopLeft }, { path: '/modeling', label: '智能建模', icon: Network }] },
-  { label: '治理与交付', items: [{ path: '/simulation', label: '影响仿真', icon: Route }, { path: '/governance', label: '智能管控', icon: ShieldCheck }, { path: '/projects', label: '项目联动', icon: BriefcaseBusiness }] },
-  { label: '平台管理', items: [{ path: '/reports', label: '统计报表', icon: ChartNoAxesColumnIncreasing }, { path: '/admin', label: '系统管理', icon: Settings2 }] },
+const pending = ref<number | null>(null)
+
+const navGroups = [
+  {
+    key: 'assets',
+    label: '架构资产',
+    items: [
+      { path: '/business', label: '业务架构' },
+      { path: '/it?domain=APPLICATION', label: '应用架构' },
+      { path: '/it?domain=DATA', label: '数据架构' },
+      { path: '/it?domain=TECHNOLOGY', label: '技术架构' },
+      { path: '/it?domain=INTEGRATION', label: '集成架构' },
+      { path: '/modeling', label: '智能建模' },
+    ],
+  },
+  {
+    key: 'governance',
+    label: '治理与交付',
+    items: [
+      { path: '/governance', label: '智能管控' },
+      { path: '/simulation', label: '影响仿真' },
+      { path: '/projects', label: '项目联动' },
+    ],
+  },
 ]
-watch(() => route.path, async (_path, previous) => {
-  menu.value = false
+const quickLinks = [
+  { to: '/modeling?new=1', label: '新建资产', icon: Plus },
+  { to: '/modeling', label: '架构建模', icon: Network },
+  { to: '/governance', label: '发起评审', icon: ClipboardCheck },
+  { to: '/workbench?tab=pending', label: '我的审批', icon: FolderOpen },
+  { to: '/governance?tab=risks', label: '风险整改', icon: AlertTriangle },
+  { to: '/modeling', label: '资产查询', icon: Search },
+  { to: '/modeling', label: '图纸中心', icon: Boxes },
+]
+const groupFor = computed(() => {
+  if (['/business', '/it', '/modeling'].some(path => route.path.startsWith(path))) return 'assets'
+  if (['/governance', '/simulation', '/projects'].some(path => route.path.startsWith(path))) return 'governance'
+  return ''
+})
+const orgLabel = computed(() => {
+  const org = user.value?.orgId
+  if (!org) return '当前机构'
+  return String(org).endsWith('0001') ? '集团总部' : String(org).slice(0, 8)
+})
+const isActive = (path: string) => {
+  const [base, query = ''] = path.split('?')
+  if (base === '/it') {
+    const domain = new URLSearchParams(query).get('domain')
+    return route.path === '/it' && route.query.domain === domain
+  }
+  return route.path === base && !route.query.domain
+}
+const assetLink = (item: { id: string; domain: string }) =>
+  item.domain === 'BUSINESS' ? `/business?asset=${encodeURIComponent(item.id)}` : `/it?domain=${item.domain}&asset=${encodeURIComponent(item.id)}`
+const domainName = (domain: string) => domainLabels[domain as keyof typeof domainLabels] || domain
+
+async function loadPending() {
+  try {
+    const overview = await api<{ pendingCount?: number }>('/workbench/overview')
+    pending.value = typeof overview.pendingCount === 'number' ? overview.pendingCount : null
+  } catch {
+    pending.value = null
+  }
+}
+onMounted(loadPending)
+watch(() => route.fullPath, () => {
+  navOpen.value = false
+  railOpen.value = false
   if (account.value) account.value.open = false
-  if (previous && previous !== '/login') { await nextTick(); main.value?.focus() }
+  void loadPending()
 })
 async function signOut() {
   signingOut.value = true
@@ -31,30 +96,80 @@ async function signOut() {
 
 <template>
   <RouterView v-if="route.path === '/login' || !user" />
-  <div v-else class="shell" @keydown.esc="menu = false; account && (account.open = false)">
+  <div v-else class="app-shell">
     <a class="skip" href="#workspace">跳到主内容</a>
-    <button v-if="menu" class="mobile-scrim" aria-label="关闭导航" @click="menu = false"></button>
-    <aside id="workspace-nav" class="sidebar" :class="{ 'menu-open': menu }">
-      <RouterLink to="/workbench" class="brand"><span class="brand-symbol"><Layers3 :size="22" /></span><span><strong>EAM 架构资产</strong><small>企业架构管理平台</small></span></RouterLink>
-      <nav aria-label="主导航">
-        <div v-for="group in groups" :key="group.label" class="nav-group">
-          <div class="nav-label">{{ group.label }}</div>
-          <RouterLink v-for="item in group.items" :key="item.path" :to="item.path" class="nav-item" active-class="nav-current">
-            <component :is="item.icon" :size="17" :stroke-width="1.8" />{{ item.label }}
-          </RouterLink>
-        </div>
-      </nav>
-      <div class="sidebar-foot"><Building2 :size="16" /><span>当前机构</span><strong :title="String(user.orgId)">{{ user.orgId }}</strong></div>
-    </aside>
-    <div class="shell-main">
-      <header class="topbar">
-        <div class="crumb"><button class="icon-button mobile-toggle" :aria-expanded="menu" aria-controls="workspace-nav" aria-label="切换导航" @click="menu = !menu"><X v-if="menu" :size="20" /><Menu v-else :size="20" /></button><span>{{ route.meta.group }}</span><ChevronRight :size="14" /><strong>{{ route.meta.title }}</strong></div>
-        <details ref="account" class="account">
-          <summary aria-label="账号菜单"><span class="avatar">{{ (user.displayName || user.username).slice(0, 1) }}</span><span class="account-name"><strong>{{ user.displayName || user.username }}</strong><small>{{ roleLabel(user.role) }}</small></span><ChevronDown :size="15" /></summary>
-          <div class="account-pop"><span>{{ user.username }}</span><button class="button plain" :disabled="signingOut" @click="signOut"><LogOut :size="16" />{{ signingOut ? '正在退出…' : '退出登录' }}</button></div>
+
+    <header class="top-nav">
+      <RouterLink to="/workbench" class="top-brand">
+        <span class="brand-mark"><Layers3 :size="22" /></span>
+        <strong>架构资产管控平台</strong>
+      </RouterLink>
+      <nav class="top-menu" aria-label="主导航">
+        <RouterLink to="/workbench" class="top-link" :class="{ active: route.path === '/workbench' }">工作台</RouterLink>
+        <details v-for="group in navGroups" :key="group.key" class="top-group">
+          <summary :class="{ active: groupFor === group.key }">{{ group.label }}<ChevronDown :size="14" /></summary>
+          <div class="top-drop">
+            <RouterLink v-for="item in group.items" :key="item.path" :to="item.path" :class="{ active: isActive(item.path) }">{{ item.label }}</RouterLink>
+          </div>
         </details>
-      </header>
-      <main id="workspace" ref="main" class="workspace" tabindex="-1"><RouterView v-slot="{ Component, route: current }"><component :is="Component" :key="current.path" /></RouterView></main>
+        <RouterLink to="/reports" class="top-link" :class="{ active: route.path === '/reports' }">统计分析</RouterLink>
+        <RouterLink to="/admin" class="top-link" :class="{ active: route.path === '/admin' }">系统管理</RouterLink>
+      </nav>
+      <div class="top-actions">
+        <span class="org-pill"><Building2 :size="15" />{{ orgLabel }}</span>
+        <RouterLink to="/workbench?tab=pending" class="bell" aria-label="待办通知">
+          <Bell :size="19" />
+          <span v-if="pending" class="bell-count">{{ pending > 99 ? '99+' : pending }}</span>
+        </RouterLink>
+        <details ref="account" class="account">
+          <summary aria-label="账号菜单">
+            <span class="avatar">{{ (user.displayName || user.username).slice(0, 1) }}</span>
+            <span class="account-name"><strong>{{ user.displayName || user.username }}</strong><small>{{ roleLabel(user.role) }}</small></span>
+            <ChevronDown :size="15" />
+          </summary>
+          <div class="account-pop">
+            <span>{{ user.username }}</span>
+            <button class="button plain" :disabled="signingOut" @click="signOut"><LogOut :size="16" />{{ signingOut ? '正在退出…' : '退出登录' }}</button>
+          </div>
+        </details>
+        <button class="icon-button mobile-only" :aria-expanded="navOpen" aria-controls="mobile-nav" aria-label="切换导航" @click="navOpen = !navOpen">
+          <X v-if="navOpen" :size="20" /><Menu v-else :size="20" />
+        </button>
+      </div>
+    </header>
+
+    <div class="app-body">
+      <button v-if="railOpen" class="mobile-scrim" aria-label="关闭快捷入口" @click="railOpen = false"></button>
+      <aside id="quick-rail" class="quick-rail" :class="{ open: railOpen }">
+        <div class="rail-title">快捷入口</div>
+        <RouterLink v-for="item in quickLinks" :key="item.label" :to="item.to" class="rail-link">
+          <component :is="item.icon" :size="18" />{{ item.label }}
+        </RouterLink>
+        <div class="rail-title">最近访问</div>
+        <template v-if="recents.length">
+          <RouterLink v-for="item in recents" :key="item.id" :to="assetLink(item)" class="rail-recent">
+            <span>{{ item.name }}</span><small>{{ domainName(item.domain) }}</small>
+          </RouterLink>
+        </template>
+        <p v-else class="rail-empty">浏览资产后会自动记录</p>
+      </aside>
+      <div class="app-main">
+        <main id="workspace" class="workspace" tabindex="-1">
+          <RouterView v-slot="{ Component, route: current }">
+            <component :is="Component" :key="current.path" />
+          </RouterView>
+        </main>
+      </div>
+    </div>
+
+    <div v-if="navOpen" id="mobile-nav" class="mobile-nav">
+      <RouterLink to="/workbench" @click="navOpen = false">工作台</RouterLink>
+      <template v-for="group in navGroups" :key="group.key">
+        <div class="mobile-nav-title">{{ group.label }}</div>
+        <RouterLink v-for="item in group.items" :key="item.path" :to="item.path" @click="navOpen = false">{{ item.label }}</RouterLink>
+      </template>
+      <RouterLink to="/reports" @click="navOpen = false">统计分析</RouterLink>
+      <RouterLink to="/admin" @click="navOpen = false">系统管理</RouterLink>
     </div>
   </div>
 </template>
