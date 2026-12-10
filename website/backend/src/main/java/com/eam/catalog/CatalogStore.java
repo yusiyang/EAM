@@ -186,7 +186,7 @@ class CatalogStore {
                 JOIN eam_baseline_member m ON m.org_id = r.org_id AND m.asset_id = r.source_id
                     AND m.version_number = r.source_version
                 WHERE r.org_id = ? AND m.baseline_id = ? AND r.target_id = ? AND r.source_id <> r.target_id
-                """, orgId, baselineId, assetId, assetId);
+                """, orgId, baselineId, assetId);
     }
 
     Job findJob(Stored schedule, String trigger, String key, String comment) {

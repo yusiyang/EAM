@@ -30,3 +30,12 @@ node --env-file=deploy/.env deploy/smoke-test.mjs
 ```
 
 浏览器验收使用 `deploy/browser-smoke.cjs`，需先安装 Playwright 并启用本地演示模式。
+## 演示数据
+
+`deploy/seed-demo.mjs` 通过正式 API 生成演示数据，保持资产版本、评审与基线一致：
+
+```bash
+EAM_BASE=http://eam.ycoda.cn/api/v1 EAM_ADMIN_PASSWORD=... EAM_SEED_PASSWORD=... EAM_SEED_PREFIX=demo node deploy/seed-demo.mjs
+```
+
+脚本会创建 `demo.designer` / `demo.reviewer` 服务账号，并生成 26 项跨域资产、26 条发布基线、项目与门禁、风险与整改、合规巡检、仿真案例及各专项治理记录。重复执行会跳过已存在的数据。
