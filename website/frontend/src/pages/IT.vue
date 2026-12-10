@@ -3,6 +3,7 @@ import { computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Boxes, Database, Plug, Server } from 'lucide-vue-next'
 import FeatureView from '../FeatureView.vue'
+import CapabilityBinding from '../CapabilityBinding.vue'
 import { domainLabels } from '../ui'
 import type { Domain } from '../api'
 import type { Collection } from '../fields'
@@ -60,5 +61,6 @@ watch(domain, () => { if (!tabs.value.some(tab => tab.key === route.query.tab)) 
     <button v-for="item in domains" :key="item.key" :aria-pressed="domain === item.key" @click="setDomain(item.key)"><component :is="item.icon" :size="16" />{{ item.label }}</button>
   </div>
   <div class="tabs module-tabs" aria-label="架构功能"><button v-for="tab in tabs" :key="tab.key" :aria-pressed="active?.key === tab.key" @click="change(tab.key)">{{ tab.title }}</button></div>
-  <FeatureView v-if="active" :title="active.title" :description="active.description" :domain="domain" :types="active.types || []" :collections="(active.collections || []) as Collection[]" :graph="!!active.graph" :diff="!!active.diff" :new-type="active.types?.[0] || ''" />
+  <CapabilityBinding v-if="domain === 'APPLICATION' && active?.key === 'capability'" />
+  <FeatureView v-else-if="active" :title="active.title" :description="active.description" :domain="domain" :types="active.types || []" :collections="(active.collections || []) as Collection[]" :graph="!!active.graph" :diff="!!active.diff" :new-type="active.types?.[0] || ''" />
 </template>

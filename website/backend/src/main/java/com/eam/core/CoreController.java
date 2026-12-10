@@ -67,6 +67,48 @@ class CoreController {
         return version == null ? data.currentAsset(org, asset) : data.version(org, asset, version).asset();
     }
 
+    @GetMapping(value = "/data/assets/{id}/ddl", produces = MediaType.TEXT_PLAIN_VALUE)
+    ResponseEntity<String> ddl(@PathVariable String id, @RequestParam(defaultValue = "postgresql") String dialect) {
+        if (!List.of("postgresql", "mysql").contains(dialect)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Dialect must be postgresql or mysql");
+        }
+        var asset = data.currentAsset(Access.user().orgId(), resourceId(id, "assetId"));
+        String sql = buildDdl(asset, dialect);
+        return ResponseEntity.ok().header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                .filename(asset.code() + "-" + dialect + ".sql", StandardCharsets.UTF_8).build().toString()).body(sql);
+    }
+
+    private String buildDdl(CoreData.Asset asset, String dialect) {
+        boolean postgres = "postgresql".equals(dialect);
+        String quote = postgres ? "\"" : "`";
+        var columns = new java.util.ArrayList<String>();
+        var attributes = asset.attributes();
+        var raw = attributes == null ? null : attributes.get("columns");
+        if (raw != null && raw.isTextual() && !raw.textValue().isBlank()) {
+            for (String line : raw.textValue().lines().toList()) {
+                String[] parts = line.trim().replaceAll(" +", " ").split(" ", 2);
+                if (parts.length == 2 && parts[0].matches("[A-Za-z_][A-Za-z0-9_]*")) {
+                    columns.add(quote + parts[0] + quote + " " + parts[1].trim());
+                }
+            }
+        } else if (raw != null && raw.isArray()) {
+            for (var column : raw) {
+                if (column.hasNonNull("name") && column.hasNonNull("type")) {
+                    columns.add(quote + column.get("name").asText() + quote + " " + column.get("type").asText());
+                }
+            }
+        }
+        if (columns.isEmpty()) {
+            columns.add(quote + "id" + quote + (postgres ? " BIGSERIAL PRIMARY KEY" : " BIGINT AUTO_INCREMENT PRIMARY KEY"));
+            columns.add(quote + "code" + quote + " VARCHAR(64) NOT NULL");
+            columns.add(quote + "name" + quote + " VARCHAR(200) NOT NULL");
+            columns.add(quote + "created_at" + quote + (postgres ? " TIMESTAMPTZ NOT NULL DEFAULT now()" : " DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP"));
+        }
+        String nl = System.lineSeparator();
+        return "CREATE TABLE " + quote + asset.code().toLowerCase() + quote + " (" + nl + "  "
+                + String.join("," + nl + "  ", columns) + nl + ");" + nl;
+    }
+
     @GetMapping("/modeling/assets/{id}/versions")
     List<CoreData.VersionSummary> assetVersions(@PathVariable String id) {
         return data.versions(Access.user().orgId(), resourceId(id, "assetId"));

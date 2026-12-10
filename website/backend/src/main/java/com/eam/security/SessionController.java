@@ -7,6 +7,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
@@ -52,5 +54,13 @@ class SessionController {
     CurrentUser createUser(@RequestBody UserRequest body) {
         Access.require("ADMIN");
         return accounts.create(Access.user(), body.username(), body.displayName(), body.role(), body.password());
+    }
+
+    record UserUpdate(String displayName, String role, Boolean active) {}
+
+    @PatchMapping("/admin/users/{id}")
+    CurrentUser updateUser(@PathVariable String id, @RequestBody UserUpdate body) {
+        Access.require("ADMIN");
+        return accounts.update(Access.user(), id, body.displayName(), body.role(), body.active());
     }
 }

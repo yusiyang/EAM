@@ -22,7 +22,7 @@ export const tone = (value: unknown) => {
   if (/RUNNING|IN_REVIEW|VALIDATING|RELEASING|IN_PROGRESS/.test(status)) return 'info'
   return 'neutral'
 }
-export const roleLabel = (role: string) => ({ ADMIN: '系统管理员', MODELER: '架构建模人', AUTHOR: '建模申请人', REVIEWER: '评审人', APPROVER: '审批人', AUDITOR: '审计人员', GOVERNANCE: '架构管理员', VIEWER: '查看者' })[role.toUpperCase()] || role
+export const roleLabel = (role: string) => ({ ADMIN: '系统管理员', DESIGNER: '架构建模人', MODELER: '架构建模人', AUTHOR: '建模申请人', REVIEWER: '评审人', APPROVER: '审批人', AUDITOR: '审计人员', GOVERNANCE: '架构管理员', VIEWER: '查看者' })[role.toUpperCase()] || role
 export const time = (value: unknown) => {
   if (value == null || value === '') return '—'
   const date = new Date(String(value))

@@ -10,6 +10,8 @@ import RecordData from './RecordData.vue'
 import ResourceState from './ResourceState.vue'
 import Status from './Status.vue'
 import Topology from './Topology.vue'
+import BpmnEditor from './BpmnEditor.vue'
+import LineageExplorer from './LineageExplorer.vue'
 
 interface VersionRow { version: number; name: string; status: string; createdAt: string }
 
@@ -32,6 +34,7 @@ const versions = useResource<VersionRow[]>([])
 const search = ref(''), type = ref(''), selected = ref('')
 const diffAsset = ref(''), diffA = ref(''), diffB = ref(''), diffRows = ref<{ key: string; before: unknown; after: unknown }[]>([])
 const diffBusy = ref(false), diffError = ref('')
+const ddlOpen = ref(false), ddlSql = ref(''), ddlDialect = ref('postgresql'), ddlBusy = ref(false), ddlError = ref('')
 const activeCollection = ref(0)
 const versionsForDiff = ref<VersionRow[]>([])
 
@@ -82,6 +85,19 @@ async function select(asset: Asset) {
   ])
 }
 async function exportAssets() { try { await exportReport('assets') } catch { /* handled by the export panel */ } }
+async function openDdl() {
+  if (!selected.value) return
+  ddlOpen.value = true; ddlBusy.value = true; ddlError.value = ''; ddlSql.value = ''
+  try {
+    const response = await fetch(`/api/v1/data/assets/${segment(selected.value)}/ddl?dialect=${ddlDialect.value}`, { headers: { Authorization: `Bearer ${sessionStorage.getItem('eam.session')}` } })
+    if (!response.ok) throw new Error(`生成失败（${response.status}）`)
+    ddlSql.value = await response.text()
+  } catch (failure) { ddlError.value = failure instanceof Error ? failure.message : '生成失败' } finally { ddlBusy.value = false }
+}
+function downloadDdl() {
+  const blob = new Blob([ddlSql.value], { type: 'text/plain;charset=utf-8' })
+  const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = `${model.value?.code || 'model'}-${ddlDialect.value}.sql`; link.click(); URL.revokeObjectURL(url)
+}
 async function runDiff() {
   diffBusy.value = true; diffError.value = ''; diffRows.value = []
   try {
@@ -125,6 +141,7 @@ async function runDiff() {
             <div class="detail-meta"><Status :value="model.status" /><span>{{ label(model.type) }}</span></div>
             <h3>{{ model.name }}</h3><p class="muted">{{ model.code }} · 版本 {{ model.version }}</p>
             <RecordData :value="model.attributes" :fields="fields" />
+            <template v-if="model.type === 'PROCESS'"><h4>流程画布</h4><BpmnEditor :model-value="model.attributes" readonly /></template>
             <h4><GitFork :size="16" />关联资产</h4>
             <ResourceState :busy="graphData.busy.value" :error="graphData.error.value" :empty="!neighbors.length" message="暂无已发布关系" @retry="graphData.load(() => api('/modeling/graph'))">
               <ul class="compact-list"><li v-for="item in neighbors" :key="item.edge.id"><span>{{ item.asset?.name || item.edge.targetId }}</span><span>{{ item.outgoing ? '出向' : '入向' }} · {{ label(item.edge.type) }}</span></li></ul>
@@ -133,7 +150,7 @@ async function runDiff() {
             <ResourceState :busy="versions.busy.value" :error="versions.error.value" :empty="!versions.data.value.length" message="暂无历史版本" @retry="versions.load(() => getList(`/modeling/assets/${segment(selected)}/versions`))">
               <ul class="compact-list"><li v-for="row in versions.data.value" :key="row.version"><div><strong>v{{ row.version }} · {{ row.name }}</strong><small>{{ time(row.createdAt) }}</small></div><span>{{ label(row.status) }}</span></li></ul>
             </ResourceState>
-            <div class="button-row"><RouterLink class="button primary" :to="{ path: '/modeling', query: { new: '1', asset: model.id, domain } }">发起变更</RouterLink><RouterLink class="button" :to="{ path: domain === 'BUSINESS' ? '/business' : '/it', query: { domain, asset: model.id } }">完整详情</RouterLink></div>
+            <div class="button-row"><RouterLink class="button primary" :to="{ path: '/modeling', query: { new: '1', asset: model.id, domain } }">发起变更</RouterLink><button v-if="domain === 'DATA'" class="button" @click="openDdl">生成 DDL</button><RouterLink class="button" :to="{ path: domain === 'BUSINESS' ? '/business' : '/it', query: { domain, asset: model.id } }">完整详情</RouterLink></div>
           </div>
         </ResourceState>
       </aside>
@@ -145,6 +162,8 @@ async function runDiff() {
         <Topology :nodes="domainNodes" :edges="domainEdges" :selected="selected" @select="select" />
       </ResourceState>
     </section>
+
+    <LineageExplorer v-if="domain === 'DATA' && graph" :nodes="graphData.data.value.nodes" :edges="graphData.data.value.edges" />
 
     <section v-if="collections.length" class="panel">
       <div v-if="collections.length > 1" class="tabs" aria-label="专项功能"><button v-for="(item, index) in collections" :key="item" :aria-pressed="activeCollection === index" @click="activeCollection = index">{{ operationsTitle(item) }}</button></div>
@@ -164,7 +183,17 @@ async function runDiff() {
       <p v-else-if="!diffBusy && diffA && diffB" class="padded muted">两个版本内容一致。</p>
     </section>
   </section>
+  <el-dialog v-model="ddlOpen" title="生成数据库 DDL" class="workspace-dialog">
+    <div class="dialog-actions ddl-head"><select v-model="ddlDialect" aria-label="数据库方言" @change="openDdl"><option value="postgresql">PostgreSQL</option><option value="mysql">MySQL</option></select><button class="button" :disabled="!ddlSql" @click="downloadDdl">下载 SQL</button></div>
+    <p v-if="ddlError" class="inline-error" role="alert">{{ ddlError }}</p>
+    <pre v-if="ddlBusy" class="muted">正在生成…</pre><pre v-else-if="ddlSql" class="ddl-sql">{{ ddlSql }}</pre>
+  </el-dialog>
 </template>
+
+<style scoped>
+.ddl-head { justify-content: flex-start; padding-bottom: 8px; }
+.ddl-sql { background: #fafbfc; border: 1px solid var(--line); border-radius: 8px; padding: 12px; overflow: auto; font-family: var(--font-mono); font-size: 12px; line-height: 18px; max-height: 360px; }
+</style>
 
 
 

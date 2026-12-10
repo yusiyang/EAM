@@ -3,6 +3,7 @@ package com.eam.security;
 import static org.springframework.http.HttpStatus.BAD_REQUEST;
 import static org.springframework.http.HttpStatus.CONFLICT;
 import static org.springframework.http.HttpStatus.UNAUTHORIZED;
+import org.springframework.http.HttpStatus;
 
 import com.eam.security.Access.CurrentUser;
 import java.nio.charset.StandardCharsets;
@@ -80,6 +81,37 @@ class Accounts {
 
     void logout(String token) {
         jdbc.update("DELETE FROM eam_session WHERE token_hash = ?", tokenHash(token));
+    }
+
+    @Transactional
+    public CurrentUser update(CurrentUser actor, String id, String displayName, String role, Boolean active) {
+        var target = jdbc.query("SELECT * FROM eam_user WHERE org_id = ? AND id = ?", (rs, row) -> new Account(toUser(rs), rs.getString("password_hash"), rs.getBoolean("active")), actor.orgId(), id)
+                .stream().findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found"));
+        if (displayName != null && (displayName.isBlank() || displayName.length() > 160)) {
+            throw new ResponseStatusException(BAD_REQUEST, "Invalid display name");
+        }
+        if (role != null && !ROLES.contains(role)) {
+            throw new ResponseStatusException(BAD_REQUEST, "Invalid role");
+        }
+        boolean nextActive = active == null ? target.active() : active;
+        if (!nextActive && actor.id().equals(id)) {
+            throw new ResponseStatusException(CONFLICT, "You cannot deactivate your own account");
+        }
+        if (!nextActive && "ADMIN".equals(target.user().role()) && Boolean.FALSE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM eam_user WHERE org_id = ? AND role = 'ADMIN' AND active = TRUE AND id <> ?)", Boolean.class, actor.orgId(), id))) {
+            throw new ResponseStatusException(CONFLICT, "At least one active administrator is required");
+        }
+        jdbc.update("UPDATE eam_user SET display_name = ?, role = ?, active = ? WHERE org_id = ? AND id = ?",
+                displayName == null ? target.user().displayName() : displayName.strip(),
+                role == null ? target.user().role() : role, nextActive, actor.orgId(), id);
+        jdbc.update("""
+                INSERT INTO eam_audit (id, org_id, actor_id, action, entity_type, entity_id, occurred_at, details_json)
+                VALUES (?, ?, ?, 'USER_UPDATED', 'USER', ?, ?, ?)
+                """, UUID.randomUUID().toString(), actor.orgId(), actor.id(), id, now(),
+                """
+                {"role":"%s","active":%s}
+                """.formatted(role == null ? target.user().role() : role, nextActive));
+        return jdbc.query("SELECT * FROM eam_user WHERE org_id = ? AND id = ?", (rs, row) -> toUser(rs), actor.orgId(), id).get(0);
     }
 
     List<CurrentUser> list(String orgId) {
