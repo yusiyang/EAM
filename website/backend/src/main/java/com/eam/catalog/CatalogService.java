@@ -254,7 +254,7 @@ class CatalogService {
             return empty();
         }
         if (evidence.isTextual() && action.evidence().size() == 1) {
-            return empty().set(action.evidence().getFirst().name(), evidence);
+            return empty().set(action.evidence().get(0).name(), evidence);
         }
         return object(evidence, "evidence");
     }

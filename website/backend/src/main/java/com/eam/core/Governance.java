@@ -65,7 +65,7 @@ class Governance {
     record ChangeRow(String id, String status, int round, String reason, String draftId, String author, String authorId,
                      OffsetDateTime createdAt, String baselineId, String projectId, Snapshot snapshot) {
         Change view(List<Round> rounds) {
-            Round active = rounds.isEmpty() ? null : rounds.getLast();
+            Round active = rounds.isEmpty() ? null : rounds.get(rounds.size() - 1);
             return new Change(id, status, round, reason, draftId, snapshot.assetId(), snapshot.name(), author, authorId,
                     createdAt, baselineId, projectId, active == null ? null : active.draftRevision(),
                     active == null ? null : active.snapshot(), active == null ? null : active.previousVersion(),
@@ -103,8 +103,8 @@ class Governance {
             DraftRow draft = modeling.ownedDraft(actor, draftId);
             var existing = data.jdbc.query(CHANGES + " AND c.draft_id = ?", this::changeRow, org, draftId);
             if (!existing.isEmpty()) {
-                var change = existing.getFirst();
-                var original = rounds(org, change.id()).getFirst();
+                var change = existing.get(0);
+                var original = rounds(org, change.id()).get(0);
                 if (Objects.equals(original.draftRevision(), request.draftRevision())
                         && reason.equals(original.reason()) && Objects.equals(projectId, original.projectId())) {
                     return change.id();
@@ -143,7 +143,7 @@ class Governance {
                 throw error(CONFLICT, "This review round is no longer current");
             }
             var history = rounds(org, id);
-            Review prior = history.getLast().review();
+            Review prior = history.get(history.size() - 1).review();
             if (prior != null) {
                 if (matches(prior, actor, request.decision(), comment)) {
                     return PENDING_RELEASE.equals(change.status()) ? change.round() : null;
@@ -210,7 +210,8 @@ class Governance {
             if (!change.draftId().equals(request.draftId())) {
                 throw error(BAD_REQUEST, "The draft does not belong to this change");
             }
-            var current = rounds(org, id).getLast();
+            var earlierRounds = rounds(org, id);
+            var current = earlierRounds.get(earlierRounds.size() - 1);
             if (change.round() > 1 && Objects.equals(current.draftRevision(), request.draftRevision())
                     && reason.equals(current.reason()) && Objects.equals(projectId, current.projectId())) {
                 return;
@@ -255,7 +256,8 @@ class Governance {
                 var change = find(org, id);
                 if (change.round() == expectedRound
                         && (PENDING_RELEASE.equals(change.status()) || RELEASE_FAILED.equals(change.status()))) {
-                    var round = rounds(org, id).getLast();
+                    var priorRounds = rounds(org, id);
+                    var round = priorRounds.get(priorRounds.size() - 1);
                     releases.publish(actor, change, round, currentBaseline);
                 }
             });

@@ -200,7 +200,8 @@ class CatalogHttpTest {
         String item = path + "/" + scheduleId;
         act(item, designer, "enable", null, 200);
         act(item, designer, "dispatch", null, 400);
-        try (var threads = Executors.newFixedThreadPool(2)) {
+        var threads = Executors.newFixedThreadPool(2);
+        try {
             var tasks = threads.invokeAll(List.of(
                     () -> read(post(item + "/actions").header("Idempotency-Key", "dispatch-1").contentType(MediaType.APPLICATION_JSON)
                             .content("{\"action\":\"dispatch\",\"comment\":\"Run report\"}"), designer, 200),
@@ -208,6 +209,8 @@ class CatalogHttpTest {
             for (var task : tasks) {
                 task.get();
             }
+        } finally {
+            threads.shutdownNow();
         }
         act(item, designer, "dispatch", "dispatch-1", 409, "Changed comment");
         var manual = read(get(item + "/jobs"), viewer, 200);
