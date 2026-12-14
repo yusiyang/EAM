@@ -2,11 +2,12 @@
 import { computed, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, CheckCircle2, GitBranch, Plus, Save, Send, Trash2 } from 'lucide-vue-next'
-import { api, ApiError, errorText, getList, isData, sameId, segment, user, type Asset, type Data, type Domain, type Draft, type GraphData, type Id, type RecordRow } from './api'
+import { api, newId, ApiError, errorText, getList, isData, sameId, segment, user, type Asset, type Data, type Domain, type Draft, type GraphData, type Id, type RecordRow } from './api'
 import { assetFields, domainTypes, fieldLabels } from './fields'
 import { differences, domainLabels, label, text, time, useResource } from './ui'
 import FieldEditor from './FieldEditor.vue'
 import BpmnEditor from './BpmnEditor.vue'
+import ErEditor from './ErEditor.vue'
 import ResourceState from './ResourceState.vue'
 import Status from './Status.vue'
 
@@ -37,6 +38,9 @@ const locked = computed(() => !!draft.value && !['DRAFT', 'EDITABLE', 'RETURNED'
 const form = computed<Data>(() => ({ domain: domain.value, type: type.value, code: code.value.trim(), name: name.value.trim(), attributes: attributes.value, relations: relations.value }))
 const dirty = computed(() => !locked.value && differences(savedForm.value, form.value).length > 0)
 const targets = computed(() => graph.data.value.nodes.filter(node => !sameId(node.id, draft.value?.assetId || assetId.value)))
+const parentOptions = computed(() => ({ parentCode: Object.fromEntries(targets.value
+  .filter(node => node.domain === domain.value && node.type === type.value)
+  .map(node => [node.code, `${node.code} · ${node.name}`])) }))
 const eligibleProjects = computed(() => projects.data.value.filter(row => ['ACTIVE', 'IMPLEMENTING', 'IN_PROGRESS'].includes(row.status || '')))
 const sourceRelations = computed(() => graph.data.value.edges.filter(edge => sameId(edge.sourceId, draft.value?.assetId || assetId.value)).map(edge => ({ targetId: edge.targetId, type: edge.type })))
 const delta = computed(() => differences({ name: original.value?.name, ...original.value?.attributes, relations: sourceRelations.value }, { name: name.value.trim(), ...attributes.value, relations: relations.value }))
@@ -84,17 +88,21 @@ function addRelation() {
   relations.value = [...relations.value, { targetId: relationTarget.value, type: relationType.value }]; relationTarget.value = ''; failure.value = ''; checking.value = false
 }
 function relationText(row: Relation) { return graph.data.value.nodes.find(item => sameId(item.id, row.targetId))?.name || String(row.targetId) }
-function valid() {
+const diagram = ref<{ validate: () => string } | null>(null)
+watch(form, () => { checking.value = false; feedback.value = '' }, { flush: 'sync' })
+function valid(checkDiagram = true) {
   if (!name.value.trim() || !code.value.trim()) { failure.value = '请填写资产编码和名称。'; return false }
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(code.value.trim())) { failure.value = '资产编码最多 64 位，须以字母或数字开头，可包含点、横线及下划线。'; return false }
   if (relations.value.length > 200) { failure.value = '单项资产最多保存 200 条出向关系。'; return false }
+  const diagramError = checkDiagram && diagram.value?.validate()
+  if (diagramError) { failure.value = diagramError; return false }
   return true
 }
 function validate() { feedback.value = ''; failure.value = ''; checking.value = valid() }
 async function save(rebase = false, openAfterSave = true) {
   if (busy.value || locked.value) return null
   failure.value = ''; feedback.value = ''; checking.value = false
-  if (!valid()) return null
+  if (!valid(false)) return null
   busy.value = true
   try {
     const editing = draft.value
@@ -158,7 +166,7 @@ async function submit() {
   try {
     const body = { draftId: current.id, draftRevision: current.revision, reason: reason.value.trim(), projectId: project.value || undefined }
     const payload = JSON.stringify(body)
-    if (payload !== submitSignature.value) { submitKey.value = crypto.randomUUID(); submitSignature.value = payload }
+    if (payload !== submitSignature.value) { submitKey.value = newId(); submitSignature.value = payload }
     const result = await api<{ id?: Id; changeId?: Id }>(change.value ? `/governance/changes/${segment(change.value.id)}/submissions` : '/governance/changes', { method: 'POST', body, idempotencyKey: submitKey.value })
     const changeId = result.id ?? result.changeId ?? change.value?.id
     if (changeId == null) throw new Error('服务端已响应，请在智能管控中检查提交结果。')
@@ -185,11 +193,18 @@ watch(projectChange, enabled => { if (!enabled) project.value = '' })
     <div v-if="needsRebase" class="feedback warning"><span>参考基线已经变化。更新后请核对当前版本与草稿的差异。</span><button class="button" :disabled="busy || !!conflict" @click="save(true)">更新参考基线</button></div>
     <div v-if="conflictLoading" class="feedback info" role="status">正在读取最新修订…</div>
     <section v-if="conflict" class="panel conflict-panel"><div class="panel-heading"><div><h2>修订冲突</h2><p>本地修订 {{ draft?.revision }} · 服务端修订 {{ conflict.revision }}</p></div></div><div class="table-scroll"><table><thead><tr><th>字段</th><th>本地</th><th>服务端</th></tr></thead><tbody><tr v-for="row in serverDelta" :key="row.key"><td>{{ labels[row.key] || row.key }}</td><td>{{ text(row.before) }}</td><td>{{ text(row.after) }}</td></tr></tbody></table></div><div class="dialog-actions"><button class="button" @click="resolveConflict(false)">使用服务端版本</button><button v-if="['DRAFT', 'EDITABLE', 'RETURNED'].includes(conflict.status)" class="button primary" @click="resolveConflict(true)">在新修订上保留本地修改</button></div></section>
-    <div class="draft-grid"><section class="panel"><div class="panel-heading"><h2>资产属性</h2><RouterLink v-if="change" class="link" :to="{ path: '/governance', query: { change: change.id } }">查看关联工单</RouterLink></div><form class="detail-body" @submit.prevent="save()"><div class="form-grid"><label class="field"><span>架构域</span><select v-model="domain" :disabled="!!draft || !!assetId || busy" @change="changeDomain"><option v-for="entry in domainKeys" :key="entry" :value="entry">{{ domainLabels[entry] }}</option></select></label><label class="field"><span>资产类型</span><select v-model="type" :disabled="!!draft || !!assetId || busy"><option v-for="entry in types" :key="entry" :value="entry">{{ label(entry) }}</option></select></label><label class="field"><span>资产编码</span><input v-model="code" maxlength="64" required :disabled="!!draft || !!assetId || busy"></label><label class="field"><span>名称</span><input v-model="name" maxlength="200" required :disabled="locked || busy"></label></div><FieldEditor v-model="attributes" :fields="knownFields" :disabled="locked || busy" /><div v-if="type === 'PROCESS'" class="bpmn-section"><h4>流程画布</h4><BpmnEditor :model-value="attributes" :disabled="locked || busy" @update:model-value="attributes = $event" /></div></form></section>
+    <div class="draft-grid"><section class="panel"><div class="panel-heading"><h2>资产属性</h2><RouterLink v-if="change" class="link" :to="{ path: '/governance', query: { change: change.id } }">查看关联工单</RouterLink></div><form class="detail-body" @submit.prevent="save()"><div class="form-grid"><label class="field"><span>架构域</span><select v-model="domain" :disabled="!!draft || !!assetId || busy" @change="changeDomain"><option v-for="entry in domainKeys" :key="entry" :value="entry">{{ domainLabels[entry] }}</option></select></label><label class="field"><span>资产类型</span><select v-model="type" :disabled="!!draft || !!assetId || busy"><option v-for="entry in types" :key="entry" :value="entry">{{ label(entry) }}</option></select></label><label class="field"><span>资产编码</span><input v-model="code" maxlength="64" required :disabled="!!draft || !!assetId || busy"></label><label class="field"><span>名称</span><input v-model="name" maxlength="200" required :disabled="locked || busy"></label></div><FieldEditor v-model="attributes" :fields="knownFields" :suggestions="parentOptions" :disabled="locked || busy" /></form></section>
     <section class="panel"><div class="panel-heading"><div><h2>出向关系</h2><p>关系从当前资产指向目标资产。</p></div><GitBranch :size="18" class="muted" /></div><div class="detail-body">
       <form v-if="!locked" class="relation-form" @submit.prevent="addRelation"><ResourceState :busy="graph.busy.value" :error="graph.error.value" @retry="loadGraph"><label class="field"><span>目标资产</span><select v-model="relationTarget" :disabled="busy || !targets.length" required><option value="">{{ targets.length ? '选择已生效资产' : '暂无可关联资产' }}</option><option v-for="item in targets" :key="item.id" :value="String(item.id)">{{ item.name }} · {{ item.code }}</option></select></label><label class="field"><span>关系类型</span><select v-model="relationType" :disabled="busy"><option v-for="item in relationTypes" :key="item" :value="item">{{ label(item) }}</option></select></label><button class="button" :disabled="!relationTarget || busy"><Plus :size="16" />添加关系</button></ResourceState></form>
       <ul v-if="relations.length" class="compact-list relation-list"><li v-for="(item, index) in relations" :key="`${item.type}:${item.targetId}`"><div><strong>{{ relationText(item) }}</strong><small>{{ label(item.type) }}</small></div><button v-if="!locked" class="icon-button" :disabled="busy" :aria-label="`删除到 ${relationText(item)} 的关系`" @click="relations = relations.filter((_, i) => i !== index)"><Trash2 :size="16" /></button></li></ul><p v-else class="muted">暂无出向关系。</p></div>
     </section></div>
+    <section v-if="type === 'ENTITY' || type === 'PROCESS'" class="panel">
+      <div class="panel-heading"><h2>{{ type === 'ENTITY' ? '实体关系图（ER）' : '流程画布' }}</h2></div>
+      <div class="detail-body">
+        <ErEditor v-if="type === 'ENTITY'" ref="diagram" v-model="attributes" :readonly="locked" :disabled="busy" />
+        <BpmnEditor v-else ref="diagram" v-model="attributes" :readonly="locked" :disabled="busy" />
+      </div>
+    </section>
   </ResourceState>
   <el-dialog v-model="submitOpen" :title="change ? '重新提交评审' : '提交变更评审'" class="workspace-dialog" :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy">
     <form @submit.prevent="submit"><p v-if="failure" class="feedback danger" role="alert">{{ failure }}</p><label class="field"><span>变更原因</span><textarea v-model="reason" maxlength="2000" required rows="3" placeholder="描述变更目的、影响和实施依据"></textarea></label><label class="checkbox"><input v-model="projectChange" type="checkbox" :disabled="!!projectIdInRoute">属于项目实施变更</label>

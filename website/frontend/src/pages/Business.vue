@@ -27,5 +27,5 @@ function change(key: string) { void router.replace({ query: { tab: key } }) }
 <template>
   <header class="page-heading"><div><h1>业务架构</h1><p>以业务领域为顶层入口，管理流程、实体、产品、市场与能力，并沉淀模板和场景资产。</p></div></header>
   <div class="tabs module-tabs" aria-label="业务架构功能"><button v-for="tab in tabs" :key="tab.key" :aria-pressed="active.key === tab.key" @click="change(tab.key)">{{ tab.title }}</button></div>
-  <FeatureView :title="active.title" :description="active.description" domain="BUSINESS" :types="active.types ? [...active.types] : []" :collections="active.collections ? [...active.collections] : []" :graph="!!active.graph" :diff="!!active.diff" :new-type="active.types?.[0] || ''" />
+  <FeatureView :key="active.key" :title="active.title" :description="active.description" domain="BUSINESS" :types="active.types ? [...active.types] : []" :collections="active.collections ? [...active.collections] : []" :graph="!!active.graph" :diff="!!active.diff" :new-type="active.types?.[0] || ''" />
 </template>

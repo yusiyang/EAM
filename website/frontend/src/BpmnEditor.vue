@@ -1,125 +1,205 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, useId } from 'vue'
 import { ArrowRight, Plus, Trash2 } from 'lucide-vue-next'
-import type { Data } from './api'
+import { newId, type Data } from './api'
 
-interface FlowNode { id: string; type: 'start' | 'task' | 'gateway' | 'end'; name: string; x: number; y: number }
+interface FlowNode { id: string; type: 'start' | 'task' | 'gateway' | 'end'; name: string; x: number; y: number; laneId?: string }
 interface FlowEdge { id: string; from: string; to: string; label?: string }
-interface Flow { nodes: FlowNode[]; edges: FlowEdge[] }
-
-const props = withDefaults(defineProps<{ modelValue: Data; disabled?: boolean; readonly?: boolean }>(), { disabled: false, readonly: false })
+interface Lane { id: string; name: string }
+interface Flow { nodes: FlowNode[]; edges: FlowEdge[]; lanes?: Lane[] }
+const props = defineProps<{ modelValue: Data; disabled?: boolean; readonly?: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [value: Data] }>()
-const selected = ref('')
-const drag = ref<{ id: string; startX: number; startY: number; x: number; y: number } | null>(null)
-const linkFrom = ref(''), linkTo = ref('')
-const width = 660, height = 380, nodeWidth = 124, nodeHeight = 44
-
+const selected = ref(''), linkFrom = ref(''), linkTo = ref('')
+const marker = useId()
+const names = { start: '开始', task: '任务', gateway: '网关', end: '结束' }
+const nodeWidth = 124, nodeHeight = 44, laneHeight = 174
+const initial: Flow = {
+  nodes: [
+    { id: 'start', type: 'start', name: '开始', x: 30, y: 160 },
+    { id: 'task-1', type: 'task', name: '业务任务', x: 210, y: 150 },
+    { id: 'end', type: 'end', name: '结束', x: 520, y: 160 },
+  ],
+  edges: [{ id: 'e-1', from: 'start', to: 'task-1' }, { id: 'e-2', from: 'task-1', to: 'end' }],
+}
 const flow = computed<Flow>(() => {
-  const value = props.modelValue?.flow
-  if (value && typeof value === 'object' && Array.isArray((value as Flow).nodes)) return value as Flow
-  return {
-    nodes: [
-      { id: 'start', type: 'start', name: '开始', x: 30, y: 160 },
-      { id: 'task-1', type: 'task', name: '业务任务', x: 210, y: 150 },
-      { id: 'end', type: 'end', name: '结束', x: 520, y: 160 },
-    ],
-    edges: [
-      { id: 'e-1', from: 'start', to: 'task-1' },
-      { id: 'e-2', from: 'task-1', to: 'end' },
-    ],
-  }
+  const raw = props.modelValue.flow as Flow | undefined
+  if (!raw) return initial
+  return Array.isArray(raw.nodes) && Array.isArray(raw.edges) && (!raw.lanes || Array.isArray(raw.lanes)) ? raw : { nodes: [], edges: [] }
 })
+const unsupported = computed(() => props.modelValue.flow != null && props.modelValue.flow !== flow.value)
+const lanes = computed(() => flow.value.lanes || [])
 const nodeById = computed(() => new Map(flow.value.nodes.map(node => [node.id, node])))
-const selectedNode = computed(() => nodeById.value.get(selected.value) || null)
-const edgePaths = computed(() => flow.value.edges.flatMap(edge => {
-  const from = nodeById.value.get(edge.from), to = nodeById.value.get(edge.to)
-  if (!from || !to) return []
-  const x1 = from.x + nodeWidth / 2, y1 = from.y + nodeHeight / 2
-  const x2 = to.x + nodeWidth / 2, y2 = to.y + nodeHeight / 2
-  return [{ edge, path: `M ${x1} ${y1} L ${x2} ${y2}`, midX: (x1 + x2) / 2, midY: (y1 + y2) / 2 }]
+const current = computed(() => nodeById.value.get(selected.value))
+const width = computed(() => Math.max(760, ...flow.value.nodes.map(n => n.x + nodeWidth + 50)))
+const height = computed(() => lanes.value.length ? lanes.value.length * laneHeight : Math.max(340, ...flow.value.nodes.map(n => n.y + 90)))
+const paths = computed(() => flow.value.edges.flatMap(edge => {
+  const a = nodeById.value.get(edge.from), b = nodeById.value.get(edge.to)
+  if (!a || !b) return []
+  const dx = b.x - a.x, dy = b.y - a.y
+  const ratio = Math.max(Math.abs(dx) / nodeWidth, Math.abs(dy) / nodeHeight, 1)
+  const x = a.x + nodeWidth / 2, y = a.y + nodeHeight / 2
+  const t = .5 / ratio
+  return [{ edge, path: `M${x + dx*t} ${y + dy*t} L${x + dx*(1-t)} ${y + dy*(1-t)}`, x: x + dx/2, y: y + dy/2 }]
 }))
-
-function update(next: Flow) {
-  emit('update:modelValue', { ...props.modelValue, flow: next })
+function update(patch: Partial<Flow>) {
+  if (!props.disabled && !props.readonly && !unsupported.value) emit('update:modelValue', { ...props.modelValue, flow: { ...flow.value, ...patch } })
+}
+function edit(node: FlowNode, patch: Partial<FlowNode>) {
+  update({ nodes: flow.value.nodes.map(n => n === node ? { ...n, ...patch } : n) })
 }
 function addNode(type: FlowNode['type']) {
-  const names = { start: '开始', task: '业务任务', gateway: '判断', end: '结束' }
-  const id = `${type}-${Date.now()}`
-  update({ ...flow.value, nodes: [...flow.value.nodes, { id, type, name: names[type], x: 40 + flow.value.nodes.length % 4 * 140, y: 40 + Math.floor(flow.value.nodes.length / 4) * 90 }] })
+  const id = newId(), lane = lanes.value.find(l => l.id === current.value?.laneId) || lanes.value[0]
+  const y = lane ? lanes.value.indexOf(lane) * laneHeight + 56 : 44
+  let x = 24
+  while (flow.value.nodes.some(n => Math.abs(n.x-x) < 145 && Math.abs(n.y-y) < 60)) x += 170
+  update({ nodes: [...flow.value.nodes, { id, type, name: names[type], x, y, ...(lane && { laneId: lane.id }) }] })
   selected.value = id
 }
 function removeNode() {
-  if (!selected.value) return
-  update({ nodes: flow.value.nodes.filter(node => node.id !== selected.value), edges: flow.value.edges.filter(edge => edge.from !== selected.value && edge.to !== selected.value) })
+  const id = selected.value
+  update({ nodes: flow.value.nodes.filter(n => n.id !== id), edges: flow.value.edges.filter(e => e.from !== id && e.to !== id) })
+  if (linkFrom.value === id) linkFrom.value = ''
+  if (linkTo.value === id) linkTo.value = ''
   selected.value = ''
 }
-function rename(event: Event) {
-  if (!selectedNode.value) return
-  const name = (event.target as HTMLInputElement).value
-  update({ ...flow.value, nodes: flow.value.nodes.map(node => node.id === selected.value ? { ...node, name } : node) })
+function addLane() {
+  const lane = { id: newId(), name: `角色${lanes.value.length + 1}` }
+  if (lanes.value.length) update({ lanes: [...lanes.value, lane] })
+  else {
+    const first = { id: newId(), name: String(props.modelValue.businessRole || '角色1') }
+    update({ lanes: [first, { ...lane, name: '角色2' }], nodes: flow.value.nodes.map((n,i) => ({ ...n, laneId: first.id, x: 24 + i*176, y: 64 })) })
+  }
 }
+function removeLane(lane: Lane) {
+  const rest = lanes.value.filter(l => l !== lane)
+  const nodes = flow.value.nodes.map(n => {
+    const index = lanes.value.findIndex(l => l.id === n.laneId)
+    if (!rest.length) { const { laneId, ...plain } = n; return plain }
+    return index > lanes.value.indexOf(lane) ? { ...n, y: n.y - laneHeight } : n
+  })
+  update({ lanes: rest, nodes })
+}
+function assignLane(node: FlowNode, id: string) {
+  const index = lanes.value.findIndex(l => l.id === id)
+  let x = node.x
+  while (flow.value.nodes.some(n => n !== node && n.laneId === id && Math.abs(n.x-x) < 145)) x += 170
+  edit(node, { laneId: id, x, y: index * laneHeight + 64 })
+}
+const canConnect = computed(() => nodeById.value.has(linkFrom.value) && nodeById.value.has(linkTo.value) && linkFrom.value !== linkTo.value && !flow.value.edges.some(e => e.from === linkFrom.value && e.to === linkTo.value))
 function connect() {
-  if (!linkFrom.value || !linkTo.value || linkFrom.value === linkTo.value) return
-  if (flow.value.edges.some(edge => edge.from === linkFrom.value && edge.to === linkTo.value)) return
-  update({ ...flow.value, edges: [...flow.value.edges, { id: `edge-${Date.now()}`, from: linkFrom.value, to: linkTo.value }] })
-  linkFrom.value = ''; linkTo.value = ''
+  if (!canConnect.value) return
+  update({ edges: [...flow.value.edges, { id: newId(), from: linkFrom.value, to: linkTo.value }] })
+  linkFrom.value = linkTo.value = ''
 }
+const drag = ref<{ id: string; dx: number; dy: number }>()
 function startDrag(event: PointerEvent, node: FlowNode) {
   if (props.disabled || props.readonly || event.button !== 0) return
   selected.value = node.id
-  drag.value = { id: node.id, startX: event.clientX, startY: event.clientY, x: node.x, y: node.y }
-  ;(event.target as HTMLElement).setPointerCapture?.(event.pointerId)
+  drag.value = { id: node.id, dx: event.clientX - node.x, dy: event.clientY - node.y }
+  ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
 }
 function moveDrag(event: PointerEvent) {
-  if (!drag.value) return
-  const dx = event.clientX - drag.value.startX, dy = event.clientY - drag.value.startY
-  const x = Math.max(0, Math.min(width - nodeWidth, drag.value.x + dx))
-  const y = Math.max(0, Math.min(height - nodeHeight, drag.value.y + dy))
-  update({ ...flow.value, nodes: flow.value.nodes.map(node => node.id === drag.value?.id ? { ...node, x, y } : node) })
+  const d = drag.value, node = d && nodeById.value.get(d.id)
+  if (!d || !node) return
+  const x = Math.max(0, event.clientX - d.dx), y = Math.max(0, event.clientY - d.dy)
+  const index = Math.min(Math.floor((y+nodeHeight/2)/laneHeight), lanes.value.length - 1)
+  const lane = lanes.value[index]
+  edit(node, lane ? { x, laneId: lane.id, y: Math.max(index*laneHeight+32, Math.min(y, (index+1)*laneHeight-nodeHeight-6)) } : { x, y })
 }
-function endDrag() { drag.value = null }
+function reachable(roots: FlowNode[], links: Map<string,string[]>) {
+  const seen = new Set(roots.map(n => n.id))
+  for (const id of seen) for (const next of links.get(id) || []) seen.add(next)
+  return seen
+}
+function validate() {
+  if (unsupported.value) return ''
+  const { nodes, edges } = flow.value
+  const starts = nodes.filter(n => n.type === 'start'), ends = nodes.filter(n => n.type === 'end')
+  if (!starts.length || !ends.length) return '流程需要开始和结束事件。'
+  if (nodes.some(n => typeof n.id !== 'string' || !n.id.trim()) || nodeById.value.size !== nodes.length) return '节点 ID 缺失或重复。'
+  if (edges.some(e => typeof e.id !== 'string' || !e.id.trim()) || new Set(edges.map(e => e.id)).size !== edges.length) return '连线 ID 缺失或重复。'
+  if (nodes.some(n => !Object.hasOwn(names, n.type))) return '节点类型无效。'
+  if (nodes.some(n => !n.name?.trim())) return '请填写节点名称。'
+  if (lanes.value.some(l => !l.name?.trim())) return '请填写泳道角色。'
+  const forward = new Map<string,string[]>(), reverse = new Map<string,string[]>()
+  for (const n of nodes) { forward.set(n.id, []); reverse.set(n.id, []) }
+  for (const e of edges) {
+    const from = nodeById.value.get(e.from), to = nodeById.value.get(e.to)
+    if (!from || !to) return '连线引用了不存在的节点。'
+    if (from.type === 'end' || to.type === 'start') return '开始事件不能有入线，结束事件不能有出线。'
+    if (from === to || forward.get(e.from)?.includes(e.to)) return '存在自连接或重复连线。'
+    forward.get(e.from)!.push(e.to); reverse.get(e.to)!.push(e.from)
+  }
+  const visited = reachable(starts, forward), finish = reachable(ends, reverse)
+  const missing = nodes.filter(n => !visited.has(n.id)), stuck = nodes.filter(n => !finish.has(n.id))
+  if (missing.length) return `从开始事件无法到达 ${missing.map(n => n.name).join('、')}。`
+  if (stuck.length) return `${stuck.map(n => n.name).join('、')} 无法到达结束事件。`
+  return ''
+}
+const error = computed(validate)
+defineExpose({ validate })
 </script>
 
 <template>
-  <div class="bpmn" :class="{ readonly }">
-    <div v-if="!readonly" class="bpmn-tools">
-      <button class="button" :disabled="disabled" @click="addNode('start')"><Plus :size="14" />开始</button>
-      <button class="button" :disabled="disabled" @click="addNode('task')"><Plus :size="14" />任务</button>
-      <button class="button" :disabled="disabled" @click="addNode('gateway')"><Plus :size="14" />网关</button>
-      <button class="button" :disabled="disabled" @click="addNode('end')"><Plus :size="14" />结束</button>
-      <span class="bpmn-sep"></span>
-      <select v-model="linkFrom" :disabled="disabled" aria-label="连线起点"><option value="">起点</option><option v-for="node in flow.nodes" :key="node.id" :value="node.id">{{ node.name }}</option></select>
-      <ArrowRight :size="14" class="muted" />
-      <select v-model="linkTo" :disabled="disabled" aria-label="连线终点"><option value="">终点</option><option v-for="node in flow.nodes" :key="node.id" :value="node.id">{{ node.name }}</option></select>
-      <button class="button" :disabled="disabled || !linkFrom || !linkTo" @click="connect">连线</button>
-      <button class="button danger" :disabled="disabled || !selected" @click="removeNode"><Trash2 :size="14" />删除</button>
+  <p v-if="unsupported" class="feedback warning">无法识别历史流程图，已保留原数据。</p>
+  <fieldset v-else class="bpmn" :disabled="disabled || readonly">
+    <div v-if="!readonly" class="tools">
+      <button v-for="(name,type) in names" :key="type" type="button" class="button" @click="addNode(type)"><Plus :size="14"/>{{ name }}</button>
+      <button type="button" class="button" @click="addLane"><Plus :size="14"/>角色泳道</button>
+      <select v-model="linkFrom" aria-label="连线起点"><option value="">起点</option><option v-for="n in flow.nodes" :key="n.id" :value="n.id" :disabled="n.type === 'end'">{{ n.name }}</option></select>
+      <ArrowRight :size="14"/>
+      <select v-model="linkTo" aria-label="连线终点"><option value="">终点</option><option v-for="n in flow.nodes" :key="n.id" :value="n.id" :disabled="n.type === 'start'">{{ n.name }}</option></select>
+      <button type="button" class="button primary" :disabled="!canConnect" @click="connect">连线</button>
     </div>
-    <div class="bpmn-canvas" :style="{ height: `${height}px` }" @pointermove="moveDrag" @pointerup="endDrag" @pointerleave="endDrag">
-      <svg :width="width" :height="height" class="bpmn-lines" aria-hidden="true">
-        <defs><marker id="bpmn-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" fill="#9aa5b1" /></marker></defs>
-        <g v-for="item in edgePaths" :key="item.edge.id"><path :d="item.path" marker-end="url(#bpmn-arrow)" /><text v-if="item.edge.label" :x="item.midX" :y="item.midY - 6">{{ item.edge.label }}</text></g>
-      </svg>
-      <button v-for="node in flow.nodes" :key="node.id" class="bpmn-node" :class="[`type-${node.type}`, { selected: selected === node.id }]" :style="{ left: `${node.x}px`, top: `${node.y}px`, width: `${nodeWidth}px`, height: `${nodeHeight}px` }" :aria-label="node.name" @pointerdown="startDrag($event, node)"><span>{{ node.name }}</span></button>
+    <div class="viewport">
+      <div class="canvas" :style="{ width: `${width}px`,height: `${height}px` }" @pointermove="moveDrag" @pointerup="drag = undefined" @pointercancel="drag = undefined" @lostpointercapture="drag = undefined">
+        <div v-for="(lane,i) in lanes" :key="lane.id" class="lane" :style="{ top: `${i*laneHeight}px`, height: `${laneHeight}px` }"><strong>{{ lane.name }}</strong></div>
+        <svg :width="width" :height="height" aria-hidden="true">
+          <defs><marker :id="marker" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#ac631c"/></marker></defs>
+          <g v-for="p in paths" :key="p.edge.id"><path :d="p.path" :marker-end="`url(#${marker})`" stroke="#ac631c" stroke-width="1.8"/><text :x="p.x" :y="p.y-6" text-anchor="middle">{{ p.edge.label }}</text></g>
+        </svg>
+        <button v-for="node in flow.nodes" :key="node.id" type="button" class="bpmn-node" :class="[node.type,{selected:selected===node.id}]" :title="node.name" :style="{ left:`${node.x}px`,top:`${node.y}px`,width:`${nodeWidth}px`,height:`${nodeHeight}px` }" @pointerdown="startDrag($event,node)" @click="selected=node.id"><span>{{ node.name }}</span></button>
+      </div>
     </div>
-    <div v-if="!readonly && selectedNode" class="bpmn-props"><label class="field"><span>节点名称</span><input :value="selectedNode.name" :disabled="disabled" maxlength="40" @input="rename"></label><span class="muted">类型：{{ selectedNode.type === 'start' ? '开始事件' : selectedNode.type === 'gateway' ? '网关' : selectedNode.type === 'end' ? '结束事件' : '任务' }}</span></div>
-  </div>
+    <template v-if="!readonly">
+      <div v-if="current" class="tools">
+        <span>{{ names[current.type] }}</span><input aria-label="节点名称" maxlength="40" :value="current.name" @input="edit(current,{name: ($event.target as HTMLInputElement).value})">
+        <select v-if="lanes.length" aria-label="所属角色" :value="current.laneId" @change="assignLane(current,($event.target as HTMLSelectElement).value)"><option v-for="l in lanes" :key="l.id" :value="l.id">{{ l.name }}</option></select>
+        <button type="button" class="button danger" @click="removeNode">删除节点</button>
+      </div>
+      <div v-if="lanes.length" class="tools">
+        <span class="muted">角色泳道 · 移空后可删除</span>
+        <template v-for="l in lanes" :key="l.id">
+          <input aria-label="泳道角色" :value="l.name" @input="update({lanes:lanes.map(item => item === l ? {...l,name:($event.target as HTMLInputElement).value} : item)})">
+          <button type="button" class="icon-button" aria-label="删除泳道" :disabled="lanes.length > 1 && flow.nodes.some(n => n.laneId === l.id)" @click="removeLane(l)"><Trash2 :size="15"/></button>
+        </template>
+      </div>
+      <div v-for="e in flow.edges" :key="e.id" class="tools">
+        <span>{{ nodeById.get(e.from)?.name || e.from }} → {{ nodeById.get(e.to)?.name || e.to }}</span>
+        <input aria-label="连线条件" placeholder="连线条件（可选）" :value="e.label" @input="update({edges:flow.edges.map(item => item === e ? {...e,label:($event.target as HTMLInputElement).value} : item)})">
+        <button type="button" class="icon-button" aria-label="删除连线" @click="update({edges:flow.edges.filter(item => item !== e)})"><Trash2 :size="15"/></button>
+      </div>
+    </template>
+    <p v-if="error" class="feedback danger" role="alert">{{ error }}</p>
+  </fieldset>
 </template>
 
 <style scoped>
-.bpmn { border: 1px solid var(--line); border-radius: 9px; overflow: hidden; background: #fff; }
-.bpmn-tools { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-.bpmn-tools select { width: auto; min-width: 100px; }
-.bpmn-sep { flex: 1; }
-.bpmn-canvas { position: relative; background: #fbfcfd; background-image: radial-gradient(#e3e8ee 1px, transparent 1px); background-size: 18px 18px; touch-action: none; overflow: hidden; }
-.bpmn-lines { position: absolute; inset: 0; pointer-events: none; }
-.bpmn-lines path { fill: none; stroke: #9aa5b1; stroke-width: 1.6; }
-.bpmn-lines text { font-size: 11px; fill: #7a8699; }
-.bpmn-node { position: absolute; border: 1.5px solid #f0b37a; background: #fff7ef; color: #303133; border-radius: 6px; display: grid; place-items: center; font-size: 12px; cursor: grab; padding: 4px 8px; text-align: center; }
-.bpmn-node.type-start, .bpmn-node.type-end { border-radius: 50%; background: #e9f8ef; border-color: #1f9d55; }
-.bpmn-node.type-gateway { transform: rotate(45deg); border-color: #d48806; background: #fff7e6; }
-.bpmn-node.type-gateway span { transform: rotate(-45deg); }
-.bpmn-node.selected { box-shadow: 0 0 0 3px rgba(245, 130, 32, 0.22); border-color: #f58220; }
-.bpmn-node:active { cursor: grabbing; }
-.bpmn-props { display: flex; gap: 14px; align-items: flex-end; padding: 8px 10px; border-top: 1px solid var(--line); }
-.bpmn-props .field { min-width: 220px; }
+.bpmn { min-width: 0; padding: 0; margin: 0; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; background: #fff; }
+.tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.tools select,.tools input { width: auto; max-width: 100%; }
+.viewport { overflow: auto; max-height: 540px; background: radial-gradient(#e3e8ee 1px, transparent 1px) 0 0/18px 18px #fbfcfd; }
+.canvas { position: relative; min-width: 100%; }
+.lane { position: absolute; width: 100%; border-top: 1px solid #edbb92; }
+.lane:nth-child(even) { background: #fff5e980; }
+.lane strong { display: inline-block; padding: 4px 12px; color: #a54b00; background: #ffebd9; }
+svg { position: relative; pointer-events: none; }
+text { fill: #994900; font-size: 12px; stroke: white; stroke-width: 4px; paint-order: stroke; }
+.bpmn-node { position: absolute; border: 1.5px solid #f0b37a; background: #fff7ef; color: #303133; border-radius: 6px; font-size: 12px; cursor: grab; padding: 4px 8px; touch-action: none; opacity: 1; }
+.bpmn-node span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.start,.end { border-radius: 50%; background: #e9f8ef; border-color: #1f9d55; }
+.end { border: 3px double #1f9d55; }
+.gateway { background: #ffd391; clip-path: polygon(50% 0,100% 50%,50% 100%,0 50%); padding-inline: 28px; }
+.selected,.bpmn-node:focus-visible { box-shadow: 0 0 0 3px #f5822040; border-color: #f58220; background: #ffddbe; }
+.gateway.selected,.gateway:focus-visible { background: #f89e4c; }
 </style>

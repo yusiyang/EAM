@@ -11,6 +11,13 @@ export interface Draft extends Data { id: Id; assetId?: Id; revision: number; do
 export interface RecordRow extends Data { id: Id; code?: string; name?: string; status?: string; description?: string; data?: Data; revision?: number; updatedAt?: string }
 export interface Overview { assetCount: number; pendingCount: number; baselineCount: number; riskCount: number; counts?: Data; recent?: RecordRow[]; asOf?: string }
 
+export function newId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 15) | 64
+  bytes[8] = (bytes[8] & 63) | 128
+  return Array.from(bytes, (byte, i) => ([4, 6, 8, 10].includes(i) ? '-' : '') + byte.toString(16).padStart(2, '0')).join('')
+}
+
 export const user = ref<User | null>(null)
 let token = sessionStorage.getItem('eam.session') || ''
 let expired: (() => void) | undefined

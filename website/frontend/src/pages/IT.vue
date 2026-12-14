@@ -62,5 +62,5 @@ watch(domain, () => { if (!tabs.value.some(tab => tab.key === route.query.tab)) 
   </div>
   <div class="tabs module-tabs" aria-label="架构功能"><button v-for="tab in tabs" :key="tab.key" :aria-pressed="active?.key === tab.key" @click="change(tab.key)">{{ tab.title }}</button></div>
   <CapabilityBinding v-if="domain === 'APPLICATION' && active?.key === 'capability'" />
-  <FeatureView v-else-if="active" :title="active.title" :description="active.description" :domain="domain" :types="active.types || []" :collections="(active.collections || []) as Collection[]" :graph="!!active.graph" :diff="!!active.diff" :new-type="active.types?.[0] || ''" />
+  <FeatureView v-else-if="active" :key="`${domain}-${active.key}`" :title="active.title" :description="active.description" :domain="domain" :types="active.types || []" :collections="(active.collections || []) as Collection[]" :graph="!!active.graph" :diff="!!active.diff" :new-type="active.types?.[0] || ''" />
 </template>
