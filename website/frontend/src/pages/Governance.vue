@@ -6,6 +6,8 @@ import { api, errorText, getList, isData, sameId, segment, user, type Asset, typ
 import { operations, type Collection } from '../fields'
 import { differences, label, matches, text, time, useResource } from '../ui'
 import Audit from '../Audit.vue'
+import BpmnEditor from '../BpmnEditor.vue'
+import ErEditor from '../ErEditor.vue'
 import Operations from '../Operations.vue'
 import RecordData from '../RecordData.vue'
 import ResourceState from '../ResourceState.vue'
@@ -37,10 +39,10 @@ const shownRound = computed(() => {
 })
 const oldSnapshot = computed(() => isData(shownRound.value?.previousVersion) ? shownRound.value.previousVersion : {})
 const newSnapshot = computed(() => { const value = shownRound.value?.snapshot ?? shownRound.value?.draft; return isData(value) ? value : {} })
-const reviewer = computed(() => ['REVIEWER', 'APPROVER'].includes(user.value?.role.toUpperCase() || '') && !isAuthor.value)
+const reviewer = computed(() => user.value?.role === 'REVIEWER' && !isAuthor.value)
 const isAuthor = computed(() => sameId(user.value?.id, current.value?.authorId) || (!!user.value && [user.value.username, user.value.displayName].includes(String(current.value?.author || ''))))
 const canDecide = computed(() => reviewer.value && ['PENDING_REVIEW', 'IN_REVIEW'].includes(String(current.value?.status)) && (!round.value || String(current.value?.round) === round.value))
-const canRestore = computed(() => ['ADMIN', 'DESIGNER', 'MODELER'].includes(user.value?.role.toUpperCase() || ''))
+const canRestore = computed(() => ['ADMIN', 'DESIGNER'].includes(user.value?.role.toUpperCase() || ''))
 const displayed = computed(() => changes.data.value.filter(row => (!status.value || row.status === status.value || (status.value === 'PENDING_REVIEW' && row.status === 'IN_REVIEW')) && matches([row.name, row.author, row.reason, row.id, row.projectId], search.value)))
 const statuses = computed(() => [...new Set([status.value, ...changes.data.value.map(row => row.status)].filter(Boolean))])
 const baselineRows = computed(() => (assetFilter.value ? assetHistory.data.value : baselines.data.value).filter(row => matches([row.code, row.name, row.id, label(row.status)], search.value)))
@@ -125,7 +127,12 @@ async function restore(asset: Asset) {
       <ResourceState :busy="change.busy.value" :error="change.error.value" @retry="loadChange"><div v-if="current">
         <div class="detail-body change-summary"><div class="detail-meta"><Status :value="current.status" /><span>第 {{ current.round ?? 1 }} 轮</span><span>{{ current.author || '—' }} · {{ time(current.createdAt) }}</span></div><h2>{{ current.name || current.id }}</h2><p>{{ current.reason }}</p><div class="button-row"><RouterLink v-if="current.projectId" class="link" :to="{ path: '/projects', query: { project: String(current.projectId) } }">关联项目<ArrowRight :size="14" /></RouterLink><RouterLink v-if="current.baselineId" class="button" :to="{ query: { tab: 'baselines', baseline: String(current.baselineId) } }"><History :size="15" />已发布基线</RouterLink><RouterLink v-if="isAuthor && current.draftId && ['RETURNED', 'RESUBMISSION_REQUIRED'].includes(String(current.status))" class="button primary" :to="{ path: '/modeling', query: { tab: 'drafts', draft: String(current.draftId) } }">修改草稿并重提</RouterLink><button v-if="current.status === 'RELEASE_FAILED' && (reviewer || user?.role === 'ADMIN')" class="button" :disabled="actionBusy" @click="retryPublish"><RotateCcw :size="16" />重试发布</button></div></div>
         <div class="tabs" aria-label="工单材料"><button v-for="item in detailTabs" :key="item.key" :aria-pressed="detailTab === item.key" @click="detailTab = item.key">{{ item.name }}</button><select v-if="Array.isArray(current.rounds) && current.rounds.length > 1" v-model="round" class="filter-end" aria-label="历史评审轮次"><option value="">当前轮次</option><option v-for="item in current.rounds" :key="item.round" :value="String(item.round)">第 {{ item.round }} 轮</option></select></div>
-        <div class="detail-body"><template v-if="detailTab === 'diff'"><div v-if="attributeDiff.length" class="table-scroll diff-table"><table><thead><tr><th>字段</th><th>变更前</th><th>提交值</th></tr></thead><tbody><tr v-for="row in attributeDiff" :key="row.key"><td>{{ row.key === 'name' ? '名称' : row.key === 'relations' ? '出向关系' : row.key }}</td><td>{{ text(row.before) }}</td><td>{{ text(row.after) }}</td></tr></tbody></table></div><p v-else class="muted">暂无可比较的字段差异。</p><details v-if="Object.keys(newSnapshot).length" class="expand-record"><summary>冻结快照</summary><RecordData :value="newSnapshot" /></details></template>
+        <div class="detail-body"><template v-if="detailTab === 'diff'">
+          <template v-if="isData(newSnapshot.attributes)">
+            <ErEditor v-if="newSnapshot.attributes.er" :key="round" :model-value="newSnapshot.attributes" readonly />
+            <BpmnEditor v-if="newSnapshot.attributes.flow" :key="round" :model-value="newSnapshot.attributes" readonly />
+          </template>
+          <div v-if="attributeDiff.length" class="table-scroll diff-table"><table><thead><tr><th>字段</th><th>变更前</th><th>提交值</th></tr></thead><tbody><tr v-for="row in attributeDiff" :key="row.key"><td>{{ row.key === 'name' ? '名称' : row.key === 'relations' ? '出向关系' : row.key }}</td><td>{{ text(row.before) }}</td><td>{{ text(row.after) }}</td></tr></tbody></table></div><p v-else class="muted">暂无可比较的字段差异。</p><details v-if="Object.keys(newSnapshot).length" class="expand-record"><summary>冻结快照</summary><RecordData :value="newSnapshot" /></details></template>
         <template v-else-if="detailTab === 'validation'"><RecordData v-if="shownRound?.validation" :value="shownRound.validation" /><p v-else class="muted">暂无合规报告。</p></template>
         <template v-else-if="detailTab === 'impact'"><RecordData v-if="shownRound?.impact" :value="shownRound.impact" /><p v-else class="muted">暂无影响报告。</p></template>
         <template v-else><RecordData v-if="shownRound?.review" :value="shownRound.review" /><p v-else class="muted">此轮暂无评审决定。</p></template>

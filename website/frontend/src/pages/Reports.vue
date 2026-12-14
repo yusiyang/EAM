@@ -8,11 +8,19 @@ import Chart from '../Chart.vue'
 import Operations from '../Operations.vue'
 import ResourceState from '../ResourceState.vue'
 
-const tab = ref('summary'), kind = ref('assets'), exporting = ref(false), notice = ref(''), failure = ref('')
+import { useRoute, useRouter } from 'vue-router'
+import ArchitectureGraph from '../ArchitectureGraph.vue'
+
+const route = useRoute(), router = useRouter(), refresh = ref(0)
+const tab = computed({
+  get: () => String(route.query.tab || 'summary'),
+  set: value => { void router.replace({ query: { ...route.query, tab: value } }) },
+})
+const kind = ref('assets'), exporting = ref(false), notice = ref(''), failure = ref('')
 const summary = ref<(Overview & { baselineId?: string }) | null>(null)
 const changes = ref<RecordRow[]>([]), risks = ref<RecordRow[]>([])
 const busy = ref(false), error = ref('')
-const tabs = [{ key: 'summary', label: '治理指标' }, { key: 'report-schedules', label: '报表计划' }, { key: 'designer', label: '看板设计器' }, { key: 'report-dashboards', label: '已保存看板' }] as const
+const tabs = [{ key: 'summary', label: '治理指标' }, { key: 'matrix', label: '关系矩阵' }, { key: 'report-schedules', label: '报表计划' }, { key: 'designer', label: '看板设计器' }, { key: 'report-dashboards', label: '已保存看板' }] as const
 interface Widget { id: string; type: string; title: string }
 const widgets = ref<Widget[]>(loadWidgets())
 const dragIndex = ref<number | null>(null)
@@ -109,9 +117,10 @@ async function download() { exporting.value = true; failure.value = ''; notice.v
 </script>
 
 <template>
-  <header class="page-heading"><div><h1>统计分析</h1><p>查看当前授权范围内的资产与治理指标，并导出相同口径的明细。</p></div><button class="button" :disabled="busy" @click="load"><RefreshCw :size="16" />刷新</button></header>
+  <header class="page-heading"><div><h1>统计分析</h1><p>查看当前授权范围内的资产与治理指标，并导出相同口径的明细。</p></div><button class="button" :disabled="busy" @click="tab === 'matrix' ? refresh++ : load()"><RefreshCw :size="16" />刷新</button></header>
   <div class="tabs module-tabs" aria-label="统计报表"><button v-for="item in tabs" :key="item.key" :aria-pressed="tab === item.key" @click="tab = item.key">{{ item.label }}</button></div>
-  <Operations v-if="tab === 'report-schedules'" collection="report-schedules" />
+  <ArchitectureGraph v-if="tab === 'matrix'" matrix :refresh="refresh" />
+  <Operations v-else-if="tab === 'report-schedules'" collection="report-schedules" />
   <Operations v-else-if="tab === 'report-dashboards'" collection="report-dashboards" />
   <section v-else-if="tab === 'designer'" class="panel">
     <div class="panel-heading"><div><h2>看板设计器</h2><p>拖拽排序组件，配置后保存为报表看板。</p></div><div class="button-row"><button class="button primary" :disabled="savingDashboard || !widgets.length" @click="saveDashboard">{{ savingDashboard ? '保存中…' : '保存看板' }}</button></div></div>
@@ -145,14 +154,6 @@ async function download() { exporting.value = true; failure.value = ''; notice.v
     <section class="panel"><div class="panel-heading"><div><h2>报表导出</h2><p>统计时点 {{ time(summary?.asOf) }}</p></div><div class="button-row"><select v-model="kind" aria-label="报表类型"><option v-for="item in kinds" :key="item.key" :value="item.key">{{ item.label }}</option></select><button class="button primary" :disabled="exporting" @click="download"><Download :size="16" />导出 CSV</button></div></div><p v-if="failure" class="padded inline-error" role="alert">{{ failure }}</p><p v-if="notice" class="padded" role="status">{{ notice }}</p></section>
   </template>
 
-<style scoped>
-.designer-palette { display: flex; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-.designer-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; padding: 16px; }
-.designer-card { border: 1px solid var(--line); border-radius: 9px; background: #fff; padding: 10px; cursor: grab; }
-.designer-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
-.designer-kpi { font-size: 34px; font-weight: 600; color: var(--action); }
-.designer-kpi small { display: block; font-size: 12px; line-height: 18px; color: var(--muted); margin-top: 2px; }
-</style>
 </template>
 
 <style scoped>

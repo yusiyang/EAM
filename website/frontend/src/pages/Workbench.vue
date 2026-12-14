@@ -6,7 +6,8 @@ import {
   AlertTriangle, BellRing, Boxes, ClipboardCheck, Database, FilePenLine, FolderOpen, Layers3,
   RefreshCw, Route, Server, Settings2, ShieldAlert, Star, Workflow,
 } from 'lucide-vue-next'
-import { api, errorText, getList, user, type Data, type RecordRow } from '../api'
+import { api, errorText, getList, sameId, segment, user, type Data, type RecordRow } from '../api'
+import ArchitectureGraph from '../ArchitectureGraph.vue'
 import { favorites } from '../favorites'
 import { domainLabels, label, time } from '../ui'
 import Chart from '../Chart.vue'
@@ -59,19 +60,35 @@ const riskCounts = computed(() => ({
   low: openRisks.value.filter(risk => risk.data?.severity === 'LOW').length,
 }))
 const topRisks = computed(() => [...openRisks.value].sort((a, b) => severityRank(b) - severityRank(a)).slice(0, 3))
-const pendingChanges = computed(() => changes.value.filter(change => ['PENDING_REVIEW', 'IN_REVIEW'].includes(String(change.status))))
-const returnedChanges = computed(() => changes.value.filter(change => change.status === 'RETURNED'))
-const projectsInReview = computed(() => projects.value.filter(project => project.status === 'PRE_REVIEW'))
-const retirementsInReview = computed(() => retirements.value.filter(item => item.status === 'IN_REVIEW'))
+const refresh = ref(0)
+const baselines = ref<RecordRow[]>([]), remediations = ref<RecordRow[]>([])
+const reviewer = computed(() => user.value?.role === 'REVIEWER')
+const catalogReviewer = computed(() => reviewer.value || user.value?.role === 'ADMIN')
+function actionable(change: RecordRow) {
+  return reviewer.value && change.status === 'PENDING_REVIEW' && !!change.authorId && !sameId(change.authorId, user.value?.id)
+    && Number.isInteger(change.round) && Number(change.round) > 0
+}
+const pendingChanges = computed(() => changes.value.filter(actionable))
+const returnedChanges = computed(() => changes.value.filter(change => change.status === 'RETURNED' && sameId(change.authorId, user.value?.id)))
+const projectsInReview = computed(() => catalogReviewer.value ? projects.value.filter(project => project.status === 'PRE_REVIEW') : [])
+const retirementsInReview = computed(() => catalogReviewer.value ? retirements.value.filter(item => item.status === 'IN_REVIEW') : [])
+const myRemediations = computed(() => remediations.value.filter(item => {
+  const actor = user.value
+  if (item.status === 'PENDING_VERIFICATION') return catalogReviewer.value
+  return actor && ['ADMIN', 'DESIGNER'].includes(actor.role) && ['OPEN', 'IN_PROGRESS'].includes(String(item.status))
+    && [actor.id, actor.username, actor.displayName].some(value => sameId(value, item.data?.owner))
+}))
 const todoRows = computed(() => [
-  { label: '架构变更审批', count: pendingChanges.value.length, to: '/governance?status=PENDING_REVIEW', icon: ClipboardCheck },
+  { label: '架构变更审批', count: pendingChanges.value.length, to: { path: route.path, query: { tab: 'pending' } }, icon: ClipboardCheck },
   { label: '项目立项预审', count: projectsInReview.value.length, to: '/projects', icon: FolderOpen },
-  { label: '风险整改工单', count: openRisks.value.length, to: '/governance?tab=risks', icon: ShieldAlert },
+  { label: '风险整改工单', count: myRemediations.value.length, to: '/governance?tab=remediations', icon: ShieldAlert },
   { label: '资产处置审批', count: retirementsInReview.value.length, to: '/governance?tab=retirements', icon: Layers3 },
 ])
 const approvalRows = computed(() => {
-  const status = approvalTab.value === 'pending' ? ['PENDING_REVIEW', 'IN_REVIEW'] : approvalTab.value === 'done' ? ['RELEASED'] : approvalTab.value === 'rejected' ? ['RETURNED'] : ['DRAFT']
-  return changes.value.filter(change => status.includes(String(change.status)))
+  if (approvalTab.value === 'pending') return pendingChanges.value
+  if (approvalTab.value === 'done') return changes.value.filter(change => change.status === 'RELEASED')
+  if (approvalTab.value === 'returned') return returnedChanges.value
+  return changes.value.filter(change => sameId(change.authorId, user.value?.id))
 })
 const myAudit = computed(() => audit.value.filter(row => row.actor === user.value?.displayName || row.actor === user.value?.username).slice(0, 5))
 const messages = computed(() => [
@@ -80,13 +97,15 @@ const messages = computed(() => [
   ...(messagePrefs.value.change ? pendingChanges.value.slice(0, 2).map(change => ({ id: String(change.id), title: `${change.name || change.id} 等待评审`, at: change.createdAt, to: `/governance?change=${change.id}`, tone: 'info' as const })) : []),
 ].slice(0, 5))
 const feed = computed(() => audit.value.slice(0, 6))
-const progressRows = computed(() => projects.value.slice(0, 5).map(project => ({
-  id: String(project.id),
-  name: project.name || project.code || '未命名项目',
-  status: project.status,
-  percent: progressOf(project.status),
-  plan: project.data?.plannedEnd || project.data?.plannedAt || '',
-})))
+const progressRows = computed(() => projects.value.slice(0, 5).map(project => {
+  const linked = changes.value.filter(change => sameId(change.projectId, project.id))
+  const released = linked.filter(change => change.status === 'RELEASED').length
+  return {
+    ...project, name: project.name || project.code || '未命名项目', plan: project.data?.plannedEnd,
+    percent: linked.length ? Math.round(100 * released / linked.length) : null,
+    summary: linked.length ? `已发布 ${released}/${linked.length}` : '暂无可见关联变更',
+  }
+}))
 const pendingTab = computed(() => route.query.tab === 'pending')
 
 const donutOption = computed<EChartsOption>(() => ({
@@ -107,11 +126,13 @@ const trendOption = computed<EChartsOption>(() => {
     const date = new Date(now.getFullYear(), now.getMonth() - index, 1)
     months.push({ key: `${date.getFullYear()}-${date.getMonth()}`, label: `${date.getMonth() + 1}月` })
   }
-  const bucket = (status?: string) => months.map(month => changes.value.filter(change => {
-    if (!change.createdAt) return false
-    const date = new Date(String(change.createdAt))
-    return `${date.getFullYear()}-${date.getMonth()}` === month.key && (!status || change.status === status)
-  }).length)
+  const bucket = (status?: 'RELEASED') => {
+    const events = status ? baselines.value.filter(row => row.changeId).map(row => row.publishedAt) : changes.value.map(row => row.createdAt)
+    return months.map(month => events.filter(value => {
+      const date = new Date(String(value))
+      return `${date.getFullYear()}-${date.getMonth()}` === month.key
+    }).length)
+  }
   return {
     tooltip: { trigger: 'axis' },
     legend: { top: 0, right: 0, icon: 'circle', itemWidth: 8, itemHeight: 8, textStyle: { color: '#7a8699', fontSize: 12 } },
@@ -131,8 +152,9 @@ function severityRank(risk: RecordRow) {
 function severityTone(severity: unknown) {
   return severity === 'HIGH' ? 'danger' : severity === 'MEDIUM' ? 'warning' : 'info'
 }
-function progressOf(status: unknown) {
-  return ({ DRAFT: 10, PRE_REVIEW: 30, PRE_REVIEW_APPROVED: 45, IMPLEMENTING: 70, GO_LIVE_REVIEW: 85, GO_LIVE_APPROVED: 92, LIVE: 100, CLOSED: 100, PAUSED: 40 } as Record<string, number>)[String(status)] ?? 20
+const batchNotice = ref(''), comment = ref('')
+function resetBatch() {
+  selectedIds.value = []; batchError.value = ''; batchNotice.value = ''; comment.value = ''
 }
 function loadLayout(): Record<string, boolean> {
   try {
@@ -147,14 +169,28 @@ function toggleMessage(key: string, value: boolean) {
   localStorage.setItem('eam.dash.messages', JSON.stringify(messagePrefs.value))
 }
 async function batchDecision(decision: 'APPROVE' | 'RETURN') {
-  if (!selectedIds.value.length || batchBusy.value) return
-  batchBusy.value = true; batchError.value = ''
+  if (batchBusy.value || busy.value || error.value || approvalTab.value !== 'pending' || !reviewer.value) return
+  const rows = pendingChanges.value.filter(row => selectedIds.value.includes(String(row.id)))
+  if (!rows.length || rows.length !== selectedIds.value.length) return
+  const note = comment.value.trim()
+  batchNotice.value = ''; batchError.value = ''
+  if (decision === 'RETURN' && !note) { batchError.value = '请填写退回意见。'; return }
+  if (!window.confirm(`确认${decision === 'RETURN' ? '退回' : '通过'}所选 ${rows.length} 条变更？`)) return
+  batchBusy.value = true
+  let completed = 0
   try {
-    for (const id of selectedIds.value) {
-      await api(`/governance/changes/${id}/decisions`, { method: 'POST', body: { decision, comment: decision === 'RETURN' ? '批量退回：请补充材料后重新提交。' : '批量评审通过。' } })
+    for (const row of rows) {
+      if (!actionable(row)) throw new Error('当前账号已无法审批该工单。')
+      await api(`/governance/changes/${segment(row.id)}/decisions`, { method: 'POST', body: { decision, comment: note, round: row.round } })
+      completed++
     }
-    selectedIds.value = []; await load()
-  } catch (failure) { batchError.value = errorText(failure) } finally { batchBusy.value = false }
+  } catch (failure) {
+    batchError.value = `批量处理已停止，请核对工单状态。${errorText(failure)}`
+  } finally {
+    selectedIds.value = []; comment.value = ''
+    batchNotice.value = `已确认提交 ${completed}/${rows.length} 条评审意见。`
+    await load(); batchBusy.value = false
+  }
 }
 function toggleLayout(key: string, value: boolean) {
   layout.value = { ...layout.value, [key]: value }
@@ -173,14 +209,20 @@ async function load() {
   busy.value = true
   error.value = ''
   try {
-    const [summary, changeRows, riskRows, projectRows, retirementRows, auditRows] = await Promise.all([
+    const [summary, changeRows, riskRows, projectRows, retirementRows, auditRows, releases, tasks] = await Promise.all([
       api<Overview>('/workbench/overview'),
       getList<RecordRow>('/governance/changes'),
       getList<RecordRow>('/operations/risks'),
       getList<RecordRow>('/projects'),
       getList<RecordRow>('/operations/retirements'),
       getList<AuditRow>('/governance/audit'),
+      getList<RecordRow>('/governance/baselines'),
+      getList<RecordRow>('/operations/remediations'),
     ])
+    refresh.value++
+    baselines.value = releases
+    remediations.value = tasks
+    selectedIds.value = []
     overview.value = summary
     changes.value = changeRows
     risks.value = riskRows
@@ -242,17 +284,7 @@ onMounted(load)
             <Chart :option="trendOption" height="238px" label="近六个月变更提交与发布趋势" />
           </section>
         </div>
-        <section class="panel">
-          <div class="card-head"><h2>架构建设进度</h2><RouterLink to="/projects" class="link">项目联动</RouterLink></div>
-          <div v-if="progressRows.length" class="progress-list">
-            <div v-for="row in progressRows" :key="row.id" class="progress-row">
-              <strong>{{ row.name }}</strong><span class="muted">{{ row.percent }}%</span>
-              <small>{{ label(row.status) }}<span v-if="row.plan"> · 计划 {{ row.plan }}</span></small>
-              <span class="bar-track"><i :style="{ width: `${row.percent}%` }"></i></span>
-            </div>
-          </div>
-          <p v-else class="empty-mini">暂无在建项目。</p>
-        </section>
+        <ArchitectureGraph :refresh="refresh" />
       </div>
 
       <aside class="dash-rail">
@@ -270,7 +302,7 @@ onMounted(load)
         </section>
 
         <section v-if="layout.todo" class="panel">
-          <div class="card-head"><h2><ClipboardCheck :size="16" />我的待办</h2><button class="link" @click="approvalOpen = true">全部待办</button></div>
+          <div class="card-head"><h2><ClipboardCheck :size="16" />我的待办</h2><button class="link" @click="resetBatch(); approvalTab = reviewer ? 'pending' : 'mine'; approvalOpen = true">变更中心</button></div>
           <div>
             <RouterLink v-for="row in todoRows" :key="row.label" :to="row.to" class="todo-row">
               <span class="todo-icon"><component :is="row.icon" :size="16" /></span><span class="grow">{{ row.label }}</span><span class="side-count">{{ row.count }}</span>
@@ -310,20 +342,34 @@ onMounted(load)
         <div class="card-head"><h2>重点建设进度</h2><RouterLink to="/projects" class="link">全部项目</RouterLink></div>
         <div v-if="progressRows.length" class="progress-list">
           <div v-for="row in progressRows" :key="row.id" class="progress-row">
-            <strong>{{ row.name }}</strong><span class="muted">{{ row.percent }}%</span>
-            <small>{{ label(row.status) }}<span v-if="row.plan"> · {{ row.plan }}</span></small>
-            <span class="bar-track"><i :style="{ width: `${row.percent}%` }"></i></span>
+            <strong>{{ row.name }}</strong><span class="muted">{{ label(row.status) }}</span>
+            <small>可见关联变更 · {{ row.summary }}<span v-if="row.plan"> · 计划结束 {{ row.plan }}</span></small>
+            <span v-if="row.percent !== null" class="muted">发布率 {{ row.percent }}%</span>
+            <span v-if="row.percent !== null" class="bar-track"><i :style="{ width: `${row.percent}%` }"></i></span>
           </div>
         </div>
         <p v-else class="empty-mini">暂无项目。</p>
       </section>
     </div>
   </ResourceState>
-  <el-dialog v-model="approvalOpen" title="审批待办中心" class="workspace-dialog">
-    <div class="tabs" aria-label="待办状态"><button v-for="item in [{key:'pending',label:'待处理'},{key:'done',label:'已办结'},{key:'rejected',label:'已驳回'},{key:'draft',label:'草稿'}]" :key="item.key" :aria-pressed="approvalTab === item.key" @click="approvalTab = item.key; selectedIds = []">{{ item.label }}</button></div>
+  <el-dialog v-model="approvalOpen" title="审批待办中心" class="workspace-dialog" :before-close="(done: () => void) => { if (!batchBusy) done() }">
+    <div class="tabs" aria-label="待办状态">
+      <button v-if="reviewer" :disabled="batchBusy" :aria-pressed="approvalTab === 'pending'" @click="resetBatch(); approvalTab = 'pending'">待我审批</button>
+      <button v-for="item in [{ key: 'mine', title: '我提交的' }, { key: 'returned', title: '退回给我' }, { key: 'done', title: '已发布' }]" :key="item.key" :disabled="batchBusy" :aria-pressed="approvalTab === item.key" @click="resetBatch(); approvalTab = item.key">{{ item.title }}</button>
+      <RouterLink v-if="!batchBusy && ['ADMIN','DESIGNER'].includes(user?.role || '')" class="link" to="/modeling?tab=drafts">我的草稿</RouterLink>
+    </div>
+    <p v-if="batchNotice" role="status">{{ batchNotice }}</p>
+    <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
     <p v-if="batchError" class="inline-error" role="alert">{{ batchError }}</p>
-    <div class="table-scroll"><table><thead><tr><th>选择</th><th>变更资产</th><th>状态</th><th>申请人</th><th>提交时间</th></tr></thead><tbody><tr v-for="row in approvalRows" :key="row.id"><td><input v-if="approvalTab === 'pending'" v-model="selectedIds" type="checkbox" :value="String(row.id)" :aria-label="`选择 ${row.name}`"></td><td><RouterLink class="link" :to="{ path: '/governance', query: { change: row.id } }">{{ row.name || row.id }}</RouterLink><small>{{ row.reason }}</small></td><td><Status :value="row.status" /></td><td>{{ row.author }}</td><td>{{ time(row.createdAt) }}</td></tr><tr v-if="!approvalRows.length"><td colspan="5" class="muted">该分类暂无工单。</td></tr></tbody></table></div>
-    <div class="dialog-actions"><button class="button" @click="approvalOpen = false">关闭</button><button v-if="approvalTab === 'pending'" class="button" :disabled="!selectedIds.length || batchBusy" @click="batchDecision('RETURN')">批量退回</button><button v-if="approvalTab === 'pending'" class="button primary" :disabled="!selectedIds.length || batchBusy" @click="batchDecision('APPROVE')">{{ batchBusy ? '处理中…' : '批量通过' }}</button></div>
+    <div class="table-scroll"><table><thead><tr><th>选择</th><th>变更资产</th><th>状态</th><th>申请人</th><th>提交时间</th></tr></thead><tbody><tr v-for="row in approvalRows" :key="row.id"><td><input v-if="approvalTab === 'pending' && actionable(row)" :disabled="batchBusy || busy || !!error" v-model="selectedIds" type="checkbox" :value="String(row.id)" :aria-label="`选择 ${row.name}`"></td><td><RouterLink class="link" :to="{ path: '/governance', query: { change: row.id } }">{{ row.name || row.id }}</RouterLink><small>{{ row.reason }}</small></td><td><Status :value="row.status" /></td><td>{{ row.author }}</td><td>{{ time(row.createdAt) }}</td></tr><tr v-if="!approvalRows.length"><td colspan="5" class="muted">该分类暂无工单。</td></tr></tbody></table></div>
+    <div class="dialog-actions">
+      <button class="button" :disabled="batchBusy" @click="approvalOpen = false">关闭</button>
+      <template v-if="reviewer && approvalTab === 'pending' && !error">
+        <input v-model="comment" maxlength="2000" :disabled="batchBusy" aria-label="批量评审意见" placeholder="评审意见（退回必填）">
+        <button class="button" :disabled="!selectedIds.length || batchBusy || busy" @click="batchDecision('RETURN')">批量退回</button>
+        <button class="button primary" :disabled="!selectedIds.length || batchBusy || busy" @click="batchDecision('APPROVE')">{{ batchBusy ? '处理中…' : '批量通过' }}</button>
+      </template>
+    </div>
   </el-dialog>
 </template>
 

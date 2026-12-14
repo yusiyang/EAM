@@ -9,10 +9,10 @@ import ResourceState from '../ResourceState.vue'
 import Operations from '../Operations.vue'
 import Status from '../Status.vue'
 const tabs = [{ key: 'users', title: '账号管理' }, { key: 'roles', title: '角色权限' }, { key: 'audit', title: '操作审计' }, { key: 'jobs', title: '发布任务' }, { key: 'files', title: '文件存储' }, { key: 'backup', title: '备份恢复' }, { key: 'config', title: '平台配置' }, { key: 'message', title: '消息模板' }]
-const editing = ref<{ id: string; displayName: string; role: string; active: boolean } | null>(null)
+const editing = ref<{ id: string; displayName: string; role: string; active: boolean | undefined } | null>(null)
 const editOpen = ref(false), editBusy = ref(false), editError = ref('')
 const backupBusy = ref(false), backupMessage = ref('')
-function startEdit(account: User) { editing.value = { id: String(account.id), displayName: account.displayName, role: account.role, active: true }; editError.value = ''; editOpen.value = true }
+function startEdit(account: User) { editing.value = { id: String(account.id), displayName: account.displayName, role: account.role, active: undefined }; editError.value = ''; editOpen.value = true }
 async function saveEdit() {
   if (!editing.value) return
   editBusy.value = true; editError.value = ''
@@ -52,23 +52,31 @@ const roleMatrix = [
   { capability: '查看架构资产', ADMIN: true, DESIGNER: true, REVIEWER: true, VIEWER: true },
   { capability: '维护草稿与建模', ADMIN: true, DESIGNER: true, REVIEWER: false, VIEWER: false },
   { capability: '提交变更评审', ADMIN: true, DESIGNER: true, REVIEWER: false, VIEWER: false },
-  { capability: '评审与审批', ADMIN: true, DESIGNER: false, REVIEWER: true, VIEWER: false },
-  { capability: '发布基线与退役', ADMIN: true, DESIGNER: false, REVIEWER: true, VIEWER: false },
-  { capability: '项目门禁推进', ADMIN: true, DESIGNER: true, REVIEWER: true, VIEWER: false },
-  { capability: '平台配置与账号', ADMIN: true, DESIGNER: false, REVIEWER: false, VIEWER: false },
-  { capability: '审计与导出', ADMIN: true, DESIGNER: false, REVIEWER: false, VIEWER: false },
+  { capability: '变更工单审批', ADMIN: false, DESIGNER: false, REVIEWER: true, VIEWER: false },
+  { capability: '提交项目、门禁与归档', ADMIN: true, DESIGNER: true, REVIEWER: false, VIEWER: false },
+  { capability: '项目、门禁与归档审批', ADMIN: true, DESIGNER: false, REVIEWER: true, VIEWER: false },
+  { capability: '资产处置审批与执行确认', ADMIN: true, DESIGNER: false, REVIEWER: true, VIEWER: false },
+  { capability: '运行仿真', ADMIN: true, DESIGNER: true, REVIEWER: true, VIEWER: false },
+  { capability: '平台配置、消息与账号', ADMIN: true, DESIGNER: false, REVIEWER: false, VIEWER: false },
+  { capability: '管理审计与发布任务', ADMIN: true, DESIGNER: false, REVIEWER: false, VIEWER: false },
+  { capability: '报表导出', ADMIN: true, DESIGNER: true, REVIEWER: true, VIEWER: true },
 ]
 const roleCounts = computed(() => Object.fromEntries(['ADMIN', 'DESIGNER', 'REVIEWER', 'VIEWER'].map(role => [role, loadUsers.data.value.filter(account => account.role === role).length])))
 const route = useRoute(), router = useRouter()
 const tab = ref(typeof route.query.tab === 'string' ? route.query.tab : 'users'), loadUsers = useResource<User[]>([]), jobs = useResource<RecordRow[]>([]), open = ref(false), busy = ref(false), failure = ref('')
 const admin = computed(() => user.value?.role === 'ADMIN')
 const form = reactive({ username: '', displayName: '', password: '', role: 'VIEWER' })
-const reload = () => tab.value === 'users' ? loadUsers.load(() => getList('/admin/users')) : tab.value === 'jobs' ? jobs.load(() => getList('/admin/jobs')) : undefined
+const reload = () => ['users', 'roles'].includes(tab.value) ? loadUsers.load(() => getList('/admin/users')) : tab.value === 'jobs' ? jobs.load(() => getList('/admin/jobs')) : undefined
 watch([tab, admin], () => { if (admin.value) { void reload(); if (tab.value === 'files') void loadFiles() } }, { immediate: true })
 watch(() => route.query.tab, value => { if (typeof value === 'string' && tabs.some(item => item.key === value)) tab.value = value })
 function changeTab(key: string) { tab.value = key; void router.replace({ query: { ...route.query, tab: key } }) }
 function create() { Object.assign(form, { username: '', displayName: '', password: '', role: 'VIEWER' }); failure.value = ''; open.value = true }
-async function save() { busy.value = true; failure.value = ''; try { await api('/admin/users', { method: 'POST', body: form }); open.value = false; form.password = ''; await reload() } catch (error) { failure.value = errorText(error) } finally { busy.value = false } }
+async function save() {
+  if (!form.password.trim() || new TextEncoder().encode(form.password).length > 72) { failure.value = '密码不能为空白，且最多 72 个 UTF-8 字节。'; return }
+  busy.value = true; failure.value = ''
+  try { await api('/admin/users', { method: 'POST', body: form }); open.value = false; form.password = ''; await reload() }
+  catch (error) { failure.value = errorText(error) } finally { busy.value = false }
+}
 </script>
 
 <template>
@@ -81,7 +89,7 @@ async function save() { busy.value = true; failure.value = ''; try { await api('
   <section v-else-if="tab === 'backup'" class="panel"><div class="panel-heading"><div><h2>备份与恢复</h2><p>通过服务器 pg_dump 生成当前数据库逻辑备份。</p></div><button class="button primary" :disabled="backupBusy" @click="downloadBackup">{{ backupBusy ? '正在备份…' : '下载数据库备份' }}</button></div><div class="padded backup-notes"><p v-if="backupMessage" role="status">{{ backupMessage }}</p><ol><li>备份文件由服务器 <code>pg_dump</code> 生成，包含当前机构与架构资产数据。</li><li>恢复前请先停止 <code>eam-backend</code> 服务，并在测试库验证恢复脚本。</li><li>恢复命令示例：<code>psql -U eam -d eam &lt; eam-backup.sql</code>，执行后重启后端。</li><li>附件目录需与数据库备份一同归档：<code>/www/wwwroot/eam/attachments</code>。</li></ol></div></section>
   <section v-else-if="tab === 'roles'" class="panel"><div class="panel-heading"><div><h2>角色权限矩阵</h2><p>平台按角色控制功能与数据范围，账号权限以服务端鉴权为准。</p></div></div><div class="table-scroll"><table><thead><tr><th>能力</th><th>系统管理员</th><th>架构建模人</th><th>评审人</th><th>查看者</th></tr></thead><tbody><tr v-for="row in roleMatrix" :key="row.capability"><td>{{ row.capability }}</td><td>{{ row.ADMIN ? '✓' : '—' }}</td><td>{{ row.DESIGNER ? '✓' : '—' }}</td><td>{{ row.REVIEWER ? '✓' : '—' }}</td><td>{{ row.VIEWER ? '✓' : '—' }}</td></tr></tbody></table></div><div class="role-summary"><span v-for="(count, role) in roleCounts" :key="role">{{ roleLabel(String(role)) }}：{{ count }} 人</span></div></section>
   <section v-else class="panel"><div class="panel-heading"><div><h2>机构账号</h2><p>当前机构：{{ user?.orgId }}</p></div><button class="button primary" @click="create"><Plus :size="16" />添加账号</button></div><ResourceState :busy="loadUsers.busy.value" :error="loadUsers.error.value" :empty="!loadUsers.data.value.length" message="暂无账号" @retry="reload"><div class="table-scroll"><table><thead><tr><th>姓名</th><th>用户名</th><th>角色</th><th>所属组织</th><th>操作</th></tr></thead><tbody><tr v-for="account in loadUsers.data.value" :key="account.id"><td>{{ account.displayName }}</td><td>{{ account.username }}</td><td>{{ roleLabel(account.role) }}</td><td>{{ account.orgId }}</td><td><button class="link" @click="startEdit(account)">编辑</button></td></tr></tbody></table></div></ResourceState></section>
-  <el-dialog v-model="open" title="添加机构账号" class="workspace-dialog"><form class="form-grid" @submit.prevent="save"><label class="field"><span>用户名</span><input v-model="form.username" required maxlength="64" autocomplete="off"></label><label class="field"><span>姓名</span><input v-model="form.displayName" required maxlength="80"></label><label class="field"><span>初始密码</span><input v-model="form.password" required minlength="12" maxlength="72" type="password" autocomplete="new-password"></label><label class="field"><span>角色</span><select v-model="form.role"><option v-for="role in ['VIEWER','DESIGNER','REVIEWER','AUDITOR','ADMIN']" :key="role" :value="role">{{ roleLabel(role) }}</option></select></label><p v-if="failure" class="inline-error span-all" role="alert">{{ failure }}</p><div class="dialog-actions span-all"><button class="button" type="button" @click="open = false">取消</button><button class="button primary" :disabled="busy">保存</button></div></form></el-dialog>
-  <el-dialog v-model="editOpen" title="编辑账号" class="workspace-dialog"><form v-if="editing" class="form-grid" @submit.prevent="saveEdit"><label class="field"><span>姓名</span><input v-model="editing.displayName" required maxlength="80"></label><label class="field"><span>角色</span><select v-model="editing.role"><option v-for="role in ['VIEWER','DESIGNER','REVIEWER','ADMIN']" :key="role" :value="role">{{ roleLabel(role) }}</option></select></label><label class="checkbox span-all"><input v-model="editing.active" type="checkbox">账号启用</label><p v-if="editError" class="inline-error span-all" role="alert">{{ editError }}</p><div class="dialog-actions span-all"><button type="button" class="button" @click="editOpen = false">取消</button><button class="button primary" :disabled="editBusy">保存</button></div></form></el-dialog>
+  <el-dialog v-model="open" title="添加机构账号" class="workspace-dialog"><form class="form-grid" @submit.prevent="save"><label class="field"><span>用户名</span><input v-model="form.username" required maxlength="80" pattern="[a-zA-Z0-9][a-zA-Z0-9._@\-]{0,79}" title="以英文字母或数字开头，可包含点、下划线、@ 和连字符" autocomplete="off"></label><label class="field"><span>姓名</span><input v-model="form.displayName" required maxlength="160"></label><label class="field"><span>初始密码</span><input v-model="form.password" required minlength="12" maxlength="72" type="password" autocomplete="new-password"></label><label class="field"><span>角色</span><select v-model="form.role"><option v-for="role in ['VIEWER','DESIGNER','REVIEWER','ADMIN']" :key="role" :value="role">{{ roleLabel(role) }}</option></select></label><p v-if="failure" class="inline-error span-all" role="alert">{{ failure }}</p><div class="dialog-actions span-all"><button class="button" type="button" @click="open = false">取消</button><button class="button primary" :disabled="busy">保存</button></div></form></el-dialog>
+  <el-dialog v-model="editOpen" title="编辑账号" class="workspace-dialog"><form v-if="editing" class="form-grid" @submit.prevent="saveEdit"><label class="field"><span>姓名</span><input v-model="editing.displayName" required maxlength="160"></label><label class="field"><span>角色</span><select v-model="editing.role"><option v-for="role in ['VIEWER','DESIGNER','REVIEWER','ADMIN']" :key="role" :value="role">{{ roleLabel(role) }}</option></select></label><label class="field span-all"><span>账号状态</span><select v-model="editing.active"><option :value="undefined">保持原状态</option><option :value="true">启用</option><option :value="false">停用</option></select></label><p v-if="editError" class="inline-error span-all" role="alert">{{ editError }}</p><div class="dialog-actions span-all"><button type="button" class="button" @click="editOpen = false">取消</button><button class="button primary" :disabled="editBusy">保存</button></div></form></el-dialog>
   </template>
 </template>

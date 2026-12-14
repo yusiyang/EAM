@@ -61,10 +61,11 @@ const isActive = (path: string) => {
   return route.path === base && !route.query.domain
 }
 const assetLink = (item: { id: string; domain: string }) =>
-  item.domain === 'BUSINESS' ? `/business?asset=${encodeURIComponent(item.id)}` : `/it?domain=${item.domain}&asset=${encodeURIComponent(item.id)}`
+  `/modeling?asset=${encodeURIComponent(item.id)}`
 const domainName = (domain: string) => domainLabels[domain as keyof typeof domainLabels] || domain
 
 async function loadPending() {
+  if (!user.value) { pending.value = null; return }
   try {
     const overview = await api<{ pendingCount?: number }>('/workbench/overview')
     pending.value = typeof overview.pendingCount === 'number' ? overview.pendingCount : null

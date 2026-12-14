@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Field } from './fields'
 import { label as optionLabel, text } from './ui'
-const props = defineProps<{ fields: Field[]; modelValue: Record<string, unknown>; disabled?: boolean }>()
+const props = defineProps<{ fields: Field[]; modelValue: Record<string, unknown>; disabled?: boolean; suggestions?: Record<string, Record<string, string>> }>()
 const emit = defineEmits<{ 'update:modelValue': [value: Record<string, unknown>] }>()
 function set(field: Field, event: Event) {
   const value = (event.target as HTMLInputElement).value
@@ -13,6 +13,12 @@ function set(field: Field, event: Event) {
   else if (field.kind === 'datetime-local') data[field.key] = new Date(value).toISOString()
   else data[field.key] = value
   emit('update:modelValue', data)
+}
+function pick(field: Field, event: Event) {
+  const select = event.target as HTMLSelectElement
+  const previous = props.modelValue[field.key]
+  if (select.value) emit('update:modelValue', { ...props.modelValue, [field.key]: field.kind === 'list' ? [...new Set([...(Array.isArray(previous) ? previous : []), select.value])] : select.value })
+  select.value = ''
 }
 function existing(field: Field) {
   const value = props.modelValue[field.key]
@@ -28,10 +34,16 @@ function existing(field: Field) {
 </script>
 <template>
   <div class="form-grid">
-    <label v-for="field in fields" :key="field.key" :class="{ 'span-all': field.kind === 'textarea' || field.kind === 'list' }" class="field"><span>{{ field.label }}<span v-if="field.required" aria-hidden="true" class="required-mark"> *</span></span>
-      <textarea v-if="field.kind === 'textarea' || field.kind === 'list'" rows="3" :value="existing(field)" :disabled="disabled || field.readonly" :required="field.required" :placeholder="field.kind === 'list' ? '每行一项' : field.placeholder" @change="set(field, $event)"></textarea>
-      <select v-else-if="field.kind === 'choice' || field.kind === 'boolean'" :value="existing(field)" :disabled="disabled || field.readonly" :required="field.required" @change="set(field, $event)"><option value="">请选择</option><template v-if="field.kind === 'boolean'"><option value="true">是</option><option value="false">否</option></template><template v-else><option v-if="existing(field) && !field.options?.includes(existing(field))">{{ existing(field) }}</option><option v-for="option in field.options" :key="option" :value="option">{{ optionLabel(option) }}</option></template></select>
+    <template v-for="field in fields" :key="field.key">
+    <label :class="{ 'span-all': field.kind === 'textarea' || field.kind === 'list' }" class="field"><span>{{ field.label }}<span v-if="field.required" aria-hidden="true" class="required-mark"> *</span></span>
+      <textarea v-if="field.kind === 'textarea' || field.kind === 'list'" rows="3" :value="existing(field)" :disabled="disabled || field.readonly" :required="field.required" :placeholder="field.placeholder || (field.kind === 'list' ? '每行一项' : undefined)" @change="set(field, $event)"></textarea>
+      <select v-else-if="field.kind === 'choice' || field.kind === 'boolean'" :value="existing(field)" :disabled="disabled || field.readonly" :required="field.required" @change="set(field, $event)"><option value="">请选择</option><template v-if="field.kind === 'boolean'"><option value="true">是</option><option value="false">否</option></template><template v-else><option v-if="existing(field) && !field.options?.includes(existing(field))">{{ existing(field) }}</option><option v-for="option in field.options" :key="option" :value="option">{{ field.optionLabels?.[option] ?? optionLabel(option) }}</option></template></select>
       <input v-else :type="field.kind || 'text'" :step="field.kind === 'number' ? field.step ?? 'any' : undefined" :min="field.min" :max="field.max" :placeholder="field.placeholder" :value="existing(field)" :disabled="disabled || field.readonly" :required="field.required" @input="set(field, $event)">
     </label>
+      <label v-if="!field.readonly && suggestions?.[field.key] && Object.keys(suggestions[field.key]).length" class="field">
+        <span>{{ field.kind === 'list' ? '追加' : '选择' }}{{ field.label }}</span>
+        <select :disabled="disabled" @change="pick(field, $event)"><option value="">从已有记录中选择</option><option v-for="(name, id) in suggestions[field.key]" :key="id" :value="id">{{ name }}</option></select>
+      </label>
+    </template>
   </div>
 </template>

@@ -38,4 +38,4 @@ node --env-file=deploy/.env deploy/smoke-test.mjs
 EAM_BASE=http://eam.ycoda.cn/api/v1 EAM_ADMIN_PASSWORD=... EAM_SEED_PASSWORD=... EAM_SEED_PREFIX=demo node deploy/seed-demo.mjs
 ```
 
-脚本会创建 `demo.designer` / `demo.reviewer` 服务账号，并生成 26 项跨域资产、26 条发布基线、项目与门禁、风险与整改、合规巡检、仿真案例及各专项治理记录。重复执行会跳过已存在的数据。
+脚本会创建 `demo.designer` / `demo.reviewer` 服务账号，并生成 29 项跨域资产、30 条发布基线、项目与门禁、风险与整改、合规巡检、仿真案例及各专项治理记录。重复执行会跳过已存在的数据。

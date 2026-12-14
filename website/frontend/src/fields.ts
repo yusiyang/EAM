@@ -1,20 +1,12 @@
 import type { Domain } from './api'
 
-export interface Field { key: string; label: string; kind?: 'textarea' | 'number' | 'date' | 'choice' | 'list' | 'datetime-local' | 'boolean'; options?: string[]; required?: boolean; min?: number; max?: number; step?: number; placeholder?: string; readonly?: boolean }
+export interface Field { key: string; label: string; kind?: 'textarea' | 'number' | 'date' | 'choice' | 'list' | 'datetime-local' | 'boolean'; options?: string[]; optionLabels?: Record<string, string>; required?: boolean; min?: number; max?: number; step?: number; placeholder?: string; readonly?: boolean }
 const f = (key: string, label: string, kind?: Field['kind'], options?: string[]): Field => ({ key, label, kind, options })
 const choice = (key: string, label: string, options: string[]): Field => f(key, label, 'choice', options)
 const level = choice('level', '层级', ['L1', 'L2', 'L3', 'L4'])
 const owner = f('owner', '责任人')
 const scope = f('scope', '适用范围')
 const system = f('system', '关联系统')
-const assetId = f('assetId', '资产标识')
-const projectId = f('projectId', '项目标识')
-const evidence = f('evidence', '证据引用', 'textarea')
-const ruleVersion = f('ruleVersion', '规则版本')
-const version = f('version', '版本')
-const baseline = f('baselineId', '基线标识')
-const due = f('dueDate', '截止日期', 'date')
-const severity = choice('severity', '风险级别', ['高', '中', '低'])
 const classification = choice('classification', '密级', ['公开', '内部', '敏感', '核心涉密'])
 const protocol = choice('protocol', '协议', ['HTTP', 'HTTPS', 'REST', 'SOAP', 'MQ', 'SFTP', '数据库同步', 'gRPC', '其他'])
 export const domainTypes: Record<Domain, string[]> = {
@@ -47,34 +39,117 @@ const perType: Record<string, Field[]> = {
 export const assetFields = (domain: Domain, type: string) => [...domainFields[domain], ...(perType[type] || []), f('description', '说明', 'textarea')]
 export const fieldLabels = (fields: Field[]) => Object.fromEntries(fields.map(field => [field.key, field.label]))
 
-interface OperationSpec { title: string; fields: Field[] }
 export const operations = {
-  'projects': { title: '项目台账', fields: [f('domain', '业务域'), f('department', '责任部门'), owner, f('plannedAt', '计划日期', 'date'), f('budget', '预算', 'number'), f('objectives', '建设目标', 'textarea')] },
-  'business-templates': { title: '业务模板', fields: [choice('assetType', '模板对象', ['领域', '流程', '实体', '产品', '市场', '能力']), scope, version, f('templateBody', '模板内容', 'textarea')] },
-  'business-scenarios': { title: '场景架构包', fields: [f('domain', '业务领域'), projectId, version, f('assetVersions', '资产及版本清单', 'textarea'), f('mapping', '复用映射', 'textarea')] },
-  'business-assessments': { title: '成熟度评估', fields: [f('domain', '评估领域'), ruleVersion, ...[['completeness', '领域完整性'], ['processCoverage', '流程覆盖'], ['entityStandardization', '实体标准化'], ['capabilityCoverage', '能力覆盖'], ['freshness', '更新时效']].map(([key, name]) => f(key, `${name}得分`, 'number')), evidence] },
-  'app-migrations': { title: '应用迁移', fields: [assetId, f('replacement', '替代应用'), projectId, owner, due, f('migrationPlan', '数据与接口迁移方案', 'textarea'), evidence] },
-  'app-assessments': { title: '应用评级', fields: [assetId, choice('tier', '系统分级', ['核心', '一般', '辅助', '外部外包']), ruleVersion, f('businessScore', '业务重要性得分', 'number'), f('securityScore', '安全得分', 'number'), f('operationsScore', '运维得分', 'number'), evidence] },
-  'data-standards': { title: '数据标准', fields: [f('category', '分类'), f('fieldName', '标准字段'), f('dataType', '数据类型'), f('valueDomain', '值域定义', 'textarea'), version, owner] },
-  'data-quality': { title: '质量问题', fields: [assetId, f('column', '表字段'), choice('defect', '缺陷类型', ['缺失值', '格式错误', '主键重复', '逻辑冲突', '冗余字段', '冷数据']), f('sourceBatch', '来源批次'), severity, owner, due, evidence] },
-  'tech-compatibility': { title: '兼容预检', fields: [f('chip', '芯片'), f('operatingSystem', '操作系统及版本'), f('database', '数据库及版本'), f('component', '组件及版本'), f('environment', '测试环境'), choice('verdict', '兼容结论', ['待测', '兼容', '限制', '冲突', '未知']), evidence] },
-  'tech-costs': { title: '成本台账', fields: [assetId, choice('costType', '费用类型', ['采购', '租赁', '授权', '维保', '云资源']), f('amount', '金额', 'number'), choice('currency', '币种', ['CNY', 'HKD', 'USD', 'EUR', '其他']), f('period', '计费期间'), f('supplier', '供应商'), f('contract', '合同编号'), f('allocation', '分摊方式')] },
-  'tech-roadmaps': { title: '技术路线', fields: [assetId, projectId, f('department', '责任部门'), f('milestone', '里程碑'), f('plannedAt', '计划日期', 'date'), f('completedAt', '实际日期', 'date'), f('budget', '预算', 'number'), evidence] },
-  'interface-incidents': { title: '接口异常', fields: [f('interfaceId', '接口标识'), f('environment', '环境'), severity, f('occurredAt', '发生日期', 'date'), f('sourceEvent', '来源事件'), f('rootCause', '根因', 'textarea'), f('resolution', '处置过程', 'textarea')] },
-  'integration-templates': { title: '集成模板', fields: [protocol, version, f('messageSchema', '报文结构', 'textarea'), scope, owner] },
-  'cross-border': { title: '跨区域治理', fields: [f('interfaceId', '接口标识'), f('sourceRegion', '源区域'), f('targetRegion', '目标区域'), protocol, classification, f('encryption', '加密方式'), f('filing', '备案编号'), evidence] },
-  'report-schedules': { title: '报表计划', fields: [choice('kind', '报表类型', ['资产存量', '变更工单', '基线记录', '治理审计', '风险分布']), choice('cadence', '运行频率', ['每日', '每周', '每月', '每季', '每年']), f('timeZone', '时区'), f('schedule', '运行时间'), f('recipients', '接收名单', 'textarea'), scope] },
-  'report-dashboards': { title: '报表看板', fields: [f('dataset', '数据集'), f('metric', '指标'), choice('visual', '展示方式', ['指标卡', '柱形图', '折线图', '明细表']), f('dimensions', '统计维度'), f('filters', '筛选条件', 'textarea'), scope] },
-  'admin-config': { title: '平台配置', fields: [choice('category', '配置分类', ['组织', '角色授权', '业务字典', '流程策略', '运行参数', '文件策略', '备份计划']), f('key', '配置键'), f('value', '配置内容', 'textarea'), scope, f('effectiveDate', '生效日期', 'date')] },
-  'admin-notifications': { title: '消息运营', fields: [choice('channel', '渠道', ['站内', '邮件']), choice('priority', '优先级', ['普通', '重要', '必达']), f('subject', '消息主题'), f('body', '模板正文', 'textarea'), f('variables', '变量'), f('recipients', '接收范围')] },
-  'project-gates': { title: '项目门禁记录', fields: [projectId, choice('gateType', '门禁类型', ['立项预审', '上线预检']), baseline, f('planVersion', '方案版本'), ruleVersion, f('findings', '检查发现', 'textarea'), evidence] },
-  'project-closeouts': { title: '竣工归档记录', fields: [projectId, baseline, f('assetVersions', '交付资产及版本', 'textarea'), f('materials', '归档材料清单', 'textarea'), f('receipt', '同步回执'), owner] },
-  'metamodels': { title: '元模型', fields: [choice('domain', '架构域', ['BUSINESS', 'APPLICATION', 'DATA', 'TECHNOLOGY', 'INTEGRATION']), f('assetType', '资产类型'), version, f('fieldRules', '字段和校验规则', 'textarea'), f('relationRules', '端点与关系规则', 'textarea')] },
-  'simulation-cases': { title: '仿真案例', fields: [assetId, f('runId', '仿真运行标识'), baseline, f('scenario', '变更方案', 'textarea'), f('contingency', '应急预案', 'textarea'), evidence] },
-  'compliance-runs': { title: '合规巡检', fields: [f('domain', '架构域'), f('assetType', '资产类型'), baseline, f('ruleGroup', '规则组'), ruleVersion, f('findings', '问题摘要', 'textarea')] },
-  'risks': { title: '风险预警', fields: [assetId, severity, f('source', '来源'), f('riskType', '风险类型'), owner, due, f('mitigation', '处置建议', 'textarea'), evidence] },
-  'remediations': { title: '整改督办', fields: [f('riskId', '风险标识'), assetId, owner, due, baseline, f('resolution', '整改措施', 'textarea'), evidence] },
-  'retirements': { title: '资产处置', fields: [assetId, choice('disposal', '处置类型', ['闲置', '下线', '归档', '废止']), f('replacementId', '替代资产'), f('effectiveDate', '计划生效日期', 'date'), f('dependencyPlan', '依赖清理方案', 'textarea'), evidence] },
-} satisfies Record<string, OperationSpec>
+  'projects': { title: '项目台账' },
+  'business-templates': { title: '业务模板' },
+  'business-scenarios': { title: '场景架构包' },
+  'business-assessments': { title: '成熟度评估' },
+  'app-migrations': { title: '应用迁移' },
+  'app-assessments': { title: '应用评级' },
+  'data-standards': { title: '数据标准' },
+  'data-quality': { title: '质量问题' },
+  'tech-compatibility': { title: '兼容预检' },
+  'tech-costs': { title: '成本台账' },
+  'tech-roadmaps': { title: '技术路线' },
+  'interface-incidents': { title: '接口异常' },
+  'integration-templates': { title: '集成模板' },
+  'cross-border': { title: '跨区域治理' },
+  'report-schedules': { title: '报表计划' },
+  'report-dashboards': { title: '报表看板' },
+  'admin-config': { title: '平台配置' },
+  'admin-notifications': { title: '消息运营' },
+  'project-gates': { title: '项目门禁记录' },
+  'project-closeouts': { title: '竣工归档记录' },
+  'metamodels': { title: '元模型' },
+  'simulation-cases': { title: '仿真案例' },
+  'compliance-runs': { title: '合规巡检' },
+  'risks': { title: '风险预警' },
+  'remediations': { title: '整改督办' },
+  'retirements': { title: '资产处置' },
+}
 export type Collection = keyof typeof operations
+
+export interface CatalogField {
+  name: string
+  type: 'TEXT' | 'REFERENCE' | 'ID' | 'ID_LIST' | 'REFERENCES' | 'TEXT_LIST' | 'CHOICE' | 'INTEGER' | 'DECIMAL' | 'DATE' | 'INSTANT' | 'CRON' | 'ZONE' | 'CURRENCY'
+  required: boolean
+  values: string[]
+  min?: number | null
+  max?: number | null
+}
+export interface Definition {
+  collection: Collection
+  writeRoles: string[]
+  editableStatuses: string[]
+  fields: CatalogField[]
+  actions: { action: string; from: string[]; roles: string[]; evidence: CatalogField[] }[]
+}
+const names: Record<string, string> = {
+  sourceSystem: '来源系统', sourceId: '来源标识', department: '责任部门', businessDomain: '业务域', objective: '建设目标', plannedStart: '计划开始', plannedEnd: '计划完成',
+  templateType: '模板对象', version: '版本', modelRef: '模型引用', tags: '标签', templateId: '业务模板', processAssetId: '流程资产', participants: '参与方', targetAssetId: '评估资产', assessmentType: '评估类型', criteria: '评估标准',
+  applicationId: '应用资产', targetEnvironment: '目标环境', strategy: '迁移策略', plannedDate: '计划日期', replacementAssetId: '替代资产', projectId: '关联项目', businessScore: '业务得分', securityScore: '安全得分', operationsScore: '运维得分', coverageScore: '覆盖得分',
+  standardVersion: '标准版本', businessDefinition: '业务定义', dataType: '数据类型', allowedValues: '允许值', dataAssetId: '数据资产', dimension: '质量维度', ruleRef: '规则引用', thresholdPercent: '阈值（%）',
+  componentAssetId: '组件资产', targetPlatform: '目标平台', componentVersion: '组件版本', testPlanRef: '测试计划引用', amount: '金额', currency: '币种', costType: '费用类型', periodStart: '期间开始', periodEnd: '期间结束', milestone: '里程碑', targetDate: '目标日期', targetVersion: '目标版本',
+  interfaceId: '接口资产', severity: '风险级别', detectedAt: '发现时间', symptom: '异常现象', incidentRef: '事件引用', protocol: '协议', schemaRef: '结构引用', classification: '密级', sourceRegion: '源区域', destinationRegion: '目标区域', filingRef: '备案引用', encryptionEvidenceRef: '加密证据引用', expiresAt: '到期时间',
+  reportType: '报表类型', cron: 'Cron 表达式', timeZone: '时区', format: '格式', title: '看板标题', metricCodes: '指标编码', layout: '布局', refreshMinutes: '刷新间隔（分钟）',
+  settingKey: '配置项', value: '配置值', effectiveAt: '生效时间', channel: '渠道', audience: '接收范围', message: '消息正文',
+  gateType: '门禁类型', planVersionId: '方案版本标识', attachmentVersionIds: '附件版本标识', baselineIds: '基线标识', deploymentScope: '部署范围', architectureDiagramId: '架构图标识', designDocumentId: '设计文档标识', operationsManualId: '运维手册标识',
+  topologyId: '拓扑图标识', interfaceDocumentId: '接口文档标识', implementationPlanId: '实施方案标识', assetVersionIds: '交付资产版本',
+  modelVersion: '模型版本', assetTypes: '资产类型', relationshipTypes: '关系类型', impactPreviewRef: '影响预览引用', scenarioRef: '场景引用', algorithmVersion: '算法版本', assumptions: '仿真假设', ruleSetVersion: '规则集版本', scope: '适用范围', domain: '架构域',
+  riskType: '风险类型', owner: '责任人', assetId: '关联资产', sourceRef: '来源引用', dueDate: '截止日期', riskId: '关联风险', correctiveAction: '整改措施', disposition: '处置类型', reason: '原因', effectiveDate: '生效日期',
+  resolutionRef: '处理结果引用', verificationRef: '复核凭证引用', approvalRef: '审批凭证引用', acceptanceRef: '验收凭证引用', resultRef: '执行结果引用', dispatchKey: '派发幂等键', dependencyReviewRef: '依赖审查引用', executionRef: '执行凭证引用',
+}
+const choices: Record<string, string> = {
+  reviewReminderDays: '评审提醒天数', reportRetentionDays: '报表保留天数', notificationBatchSize: '消息批次大小', IN_APP: '站内', EMAIL: '邮件', DESIGNERS: '架构建模人', REVIEWERS: '评审人', ALL_ORG: '全机构',
+  PRE_REVIEW: '立项预审', GO_LIVE: '上线预检', LICENSE: '授权', SUPPORT: '维保', INFRASTRUCTURE: '基础设施', OPERATIONS: '运维',
+  PROJECT: '项目', ORGANIZATION: '机构', MATURITY: '成熟度', GAP: '差距', PERFORMANCE: '性能', HEALTH: '健康度', REDUNDANCY: '冗余', MODERNIZATION: '现代化',
+  REHOST: '重新托管', REPLATFORM: '更换平台', REFACTOR: '重构', REPLACE: '替换', RETIRE: '退役', COMPLETENESS: '完整性', ACCURACY: '准确性', CONSISTENCY: '一致性', TIMELINESS: '及时性', UNIQUENESS: '唯一性', VALIDITY: '有效性',
+  ASSET_INVENTORY: '资产存量', CHANGE_SUMMARY: '变更汇总', RISK_REGISTER: '风险台账', PROJECT_STATUS: '项目状态', INTERFACE_HEALTH: '接口健康', SUMMARY: '汇总', GRID: '网格', TREND: '趋势',
+}
+export const actionLabels: Record<string, string> = {
+  submit: '提交', approve: '通过', return: '退回', publish: '发布', archive: '归档', queue: '加入队列', start: '开始', complete: '完成', fail: '标记失败', retry: '重试', cancel: '取消', investigate: '调查', resolve: '处理完成', close: '关闭', reopen: '重开', revoke: '撤销', expire: '标记过期', enable: '启用', pause: '暂停', retire: '退役', dispatch: '立即派发', mitigate: '开始处置', submit_verification: '提交复核', confirm_execution: '确认执行',
+}
+export const needsComment = (action: string) => /^(return|reopen)/.test(action) || ['cancel', 'terminate', 'revoke', 'fail'].includes(action)
+const kinds: Partial<Record<CatalogField['type'], Field['kind']>> = { ID_LIST: 'list', REFERENCES: 'list', TEXT_LIST: 'list', CHOICE: 'choice', INTEGER: 'number', DECIMAL: 'number', DATE: 'date', INSTANT: 'datetime-local' }
+const hints: Record<string, string> = { cron: '0 0 9 * * *', timeZone: 'Asia/Shanghai', currency: '三位币种代码，如 CNY', assetVersionIds: '每行一个基线中的资产 UUID:版本号', baselineIds: '每行一个基线 UUID', dispatchKey: '同一次派发重试时使用相同的键' }
+export const gateMaterials = (type: unknown) => type === 'PRE_REVIEW' ? ['planVersionId', 'attachmentVersionIds'] : type === 'GO_LIVE' ? ['baselineIds', 'deploymentScope', 'architectureDiagramId', 'designDocumentId', 'operationsManualId'] : []
+export function catalogFields(schema: CatalogField[], data: Record<string, unknown> = {}, editing = false): Field[] {
+  return schema.map(({ name: key, type, values, required, min, max }) => {
+    if (key === 'value') max = data.settingKey === 'reviewReminderDays' ? 365 : data.settingKey === 'notificationBatchSize' ? 1000 : 3650
+    const multiline = ['message', 'objective', 'symptom', 'businessDefinition', 'correctiveAction', 'reason'].includes(key)
+    return {
+      key, label: (names[key] || key) + (gateMaterials(data.gateType).includes(key) ? '（提交时必填）' : ''), kind: multiline ? 'textarea' : kinds[type], options: values, optionLabels: choices,
+      required: required || key === 'dispatchKey' || (key === 'domain' && data.scope === 'DOMAIN') || (key === 'projectId' && data.scope === 'PROJECT'),
+      readonly: editing && ['projectId', 'riskId', 'gateType'].includes(key), min: min ?? undefined, max: max ?? undefined, step: type === 'INTEGER' ? 1 : undefined,
+      placeholder: hints[key] || (type === 'ID' ? 'UUID' : type === 'REFERENCE' ? '以字母或数字开头的引用标识' : type === 'INTEGER' ? `${min} 至 ${max} 的整数` : undefined),
+    }
+  })
+}
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+const reference = /^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,127}$/
+export function payload(schema: CatalogField[], values: Record<string, unknown>, before?: Record<string, unknown>) {
+  const data: Record<string, unknown> = {}
+  for (const { name, type, required } of schema) {
+    const raw = values[name]
+    const value = typeof raw === 'string' ? raw.trim() : raw
+    const title = names[name] || name
+    if (value == null || value === '' || (Array.isArray(value) && !value.length)) {
+      if (required || name === 'dispatchKey') throw new Error(`请填写${title}。`)
+      if (before?.[name] != null) data[name] = null
+      continue
+    }
+    if (Array.isArray(value) && (value.length > 100 || new Set(value).size !== value.length)) throw new Error(`${title}最多填写 100 项，不能重复。`)
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (['ID', 'ID_LIST'].includes(type) && !uuid.test(item)) throw new Error(`${title}需使用 UUID。`)
+      if (['REFERENCE', 'REFERENCES'].includes(type) && !reference.test(item)) throw new Error(`${title}需以英文字母或数字开头，只允许字母、数字和 ._:/@-，最多 128 个字符。`)
+      if ((type === 'TEXT_LIST' && item.length > 200) || (type === 'TEXT' && item.length > 2000)) throw new Error(`${title}超出长度限制。`)
+      if (name === 'assetVersionIds') {
+        const [id, version, extra] = item.split(':')
+        if (!uuid.test(id) || !/^[1-9]\d{0,9}$/.test(version) || Number(version) > 2147483647 || extra !== undefined) throw new Error('交付资产版本需使用“资产 UUID:正整数版本号”。')
+      }
+    }
+    data[name] = value
+  }
+  return data
+}
 export const domainOperations: Record<Domain, Collection[]> = { BUSINESS: ['business-templates', 'business-scenarios', 'business-assessments'], APPLICATION: ['app-migrations', 'app-assessments'], DATA: ['data-standards', 'data-quality'], TECHNOLOGY: ['tech-compatibility', 'tech-costs', 'tech-roadmaps'], INTEGRATION: ['integration-templates', 'interface-incidents', 'cross-border'] }

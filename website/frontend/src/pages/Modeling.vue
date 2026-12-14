@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { AlertTriangle, ArrowRight, CheckCircle2, Download, FilePenLine, Network, Plus, RefreshCw, Search, Upload } from 'lucide-vue-next'
-import { api, download, errorText, exportReport, getList, sameId, type Asset, type Domain, type GraphData, type Draft } from '../api'
+import { AlertTriangle, ArrowRight, Download, FilePenLine, Network, Plus, RefreshCw, Search } from 'lucide-vue-next'
+import { api, download, getList, sameId, type Asset, type Domain, type GraphData, type Draft } from '../api'
+import ModelingCsv from './ModelingCsv.vue'
+import AssetFreshness from './AssetFreshness.vue'
 import { domainLabels, label, matches, time, useResource } from '../ui'
 import DraftEditor from '../DraftEditor.vue'
 import Operations from '../Operations.vue'
@@ -11,7 +13,7 @@ import Status from '../Status.vue'
 import Topology from '../Topology.vue'
 
 const route = useRoute(), router = useRouter()
-const tabs = [{ id: 'graph', label: '全域拓扑' }, { id: 'drafts', label: '我的草稿' }, { id: 'metamodels', label: '元模型' }]
+const tabs = [{ id: 'graph', label: '全域拓扑' }, { id: 'drafts', label: '我的草稿' }, { id: 'freshness', label: '资产保鲜' }, { id: 'metamodels', label: '元模型' }]
 const graph = useResource<GraphData>({ nodes: [], edges: [] })
 const drafts = useResource<Draft[]>([])
 const search = ref(''), draftSearch = ref(''), viewDomain = ref(''), edgeType = ref(''), neighborOnly = ref(false), hit = ref('')
@@ -33,7 +35,17 @@ const edges = computed(() => {
 })
 const visibleDrafts = computed(() => drafts.data.value.filter(draft => matches([draft.name, draft.code, domainLabels[draft.domain], label(draft.status)], draftSearch.value)))
 const related = computed(() => graph.data.value.edges.filter(edge => sameId(edge.sourceId, selected.value?.id) || sameId(edge.targetId, selected.value?.id)).map(edge => ({ ...edge, asset: graph.data.value.nodes.find(node => sameId(node.id, sameId(edge.sourceId, selected.value?.id) ? edge.targetId : edge.sourceId)) })))
-const importOpen = ref(false), importText = ref(''), importing = ref(false), importResults = ref<string[]>([])
+function locate(asset: Asset) {
+  search.value = viewDomain.value = edgeType.value = ''
+  neighborOnly.value = false
+  void router.push({ query: { asset: String(asset.id) } })
+}
+// Let the newly mounted canvas run its initial fit before centering the asset.
+watch(graph.busy, busy => {
+  if (!busy && active.value === 'graph' && selected.value) {
+    requestAnimationFrame(() => requestAnimationFrame(() => { hit.value = `${selected.value?.id}-${Date.now()}` }))
+  }
+}, { flush: 'post' })
 const healthIssues = computed(() => {
   const all = graph.data.value.nodes, links = graph.data.value.edges
   const connected = (asset: Asset) => links.some(edge => sameId(edge.sourceId, asset.id) || sameId(edge.targetId, asset.id))
@@ -54,47 +66,14 @@ const healthTotal = computed(() => healthIssues.value.reduce((sum, issue) => sum
 function exportHealth() {
   download(new Blob([JSON.stringify({ generatedAt: new Date().toISOString(), total: healthTotal.value, issues: healthIssues.value.map(issue => ({ key: issue.key, label: issue.label, count: issue.items.length, assets: issue.items.map(asset => ({ code: asset.code, name: asset.name, domain: asset.domain })) })) }, null, 2)], { type: 'application/json' }), 'eam-modeling-health.json')
 }
-function downloadTemplate() {
-  const rows = ['domain,type,code,name,owner,description', 'BUSINESS,DOMAIN,BD-DEMO,示例业务领域,零售信贷部,批量导入示例', 'APPLICATION,SYSTEM,APP-DEMO,示例应用系统,科技部,批量导入示例']
-  download(new Blob([rows.join(String.fromCharCode(10))], { type: 'text/csv;charset=utf-8' }), 'eam-import-template.csv')
-}
-function pickFile(event: Event) {
-  const file = (event.target as HTMLInputElement).files?.[0]
-  if (!file) return
-  const reader = new FileReader()
-  reader.onload = () => { importText.value = String(reader.result ?? '') }
-  reader.readAsText(file, 'utf-8')
-}
-async function runImport() {
-  if (importing.value) return
-  const lines = importText.value.split(String.fromCharCode(10)).map(line => line.replace(String.fromCharCode(13), '').trim()).filter(Boolean)
-  if (!lines.length) { importResults.value = ['请粘贴 CSV 内容或选择文件。']; return }
-  const header = lines[0].toLowerCase().includes('domain') ? lines.shift() : null
-  const headerNames = header ? header.split(',').map(value => value.trim().toLowerCase()) : ['domain', 'type', 'code', 'name', 'owner', 'description']
-  importing.value = true; importResults.value = []
-  let ok = 0, failed = 0
-  for (const line of lines) {
-    const cells = line.split(',').map(value => value.trim())
-    const row = Object.fromEntries(headerNames.map((name, index) => [name, cells[index] ?? '']))
-    if (!domainKeys.includes(row.domain as Domain) || !row.type || !row.code || !row.name) { failed++; importResults.value.push(`跳过：${line}`); continue }
-    try {
-      await api('/modeling/drafts', { method: 'POST', body: { domain: row.domain, type: row.type, code: row.code, name: row.name, attributes: { owner: row.owner || '', description: row.description || '' } } })
-      ok++; importResults.value.push(`已创建草稿：${row.code} ${row.name}`)
-    } catch (failure) { failed++; importResults.value.push(`失败：${row.code} ${errorText(failure)}`) }
-  }
-  importing.value = false
-  importResults.value.unshift(`导入完成：成功 ${ok} 行，失败 ${failed} 行。草稿可在“我的草稿”继续提交评审。`)
-  await loadDrafts()
-}
 const loadGraph = () => graph.load(() => api('/modeling/graph'))
 const loadDrafts = () => drafts.load(() => getList('/modeling/drafts'))
-watch(active, current => { if (current === 'graph') void loadGraph(); else if (current === 'drafts' && !editing.value) void loadDrafts() }, { immediate: true })
+watch(active, current => { if (current === 'graph' || current === 'freshness') void loadGraph(); else if (current === 'drafts' && !editing.value) void loadDrafts() }, { immediate: true })
 watch(editing, value => { if (!value && active.value === 'drafts') void loadDrafts() })
 watch(() => route.query.domain, value => { viewDomain.value = typeof value === 'string' ? value : '' }, { immediate: true })
 function navigate(tab: string) { void router.push({ query: tab === 'graph' ? {} : { tab } }) }
 function select(node: Asset, locate = false) { void router.replace({ query: { ...route.query, asset: String(node.id) } }); if (locate) hit.value = `${node.id}-${Date.now()}` }
 function exportGraph() { download(new Blob([JSON.stringify({ nodes: nodes.value, edges: edges.value }, null, 2)], { type: 'application/json' }), 'eam-topology.json') }
-async function exportAssets() { try { await exportReport('assets') } catch { /* The export panel reports failures elsewhere. */ } }
 </script>
 
 <template>
@@ -106,8 +85,13 @@ async function exportAssets() { try { await exportReport('assets') } catch { /* 
     <section v-else-if="active === 'drafts'" class="panel"><div class="panel-heading"><div><h2>我的草稿</h2><p>继续编辑或查看已提交的修订。</p></div><button class="button icon-button" aria-label="刷新草稿" :disabled="drafts.busy.value" @click="loadDrafts"><RefreshCw :size="16" /></button></div><div class="filter"><div class="search"><Search :size="16" /><input v-model="draftSearch" aria-label="搜索草稿" placeholder="搜索草稿名称、编码或状态"></div></div>
       <ResourceState :busy="drafts.busy.value" :error="drafts.error.value" :empty="!visibleDrafts.length" :message="draftSearch ? '没有符合筛选条件的草稿' : '暂无草稿'" @retry="loadDrafts"><template #empty><RouterLink class="button" to="/modeling?new=1"><Plus :size="16" />新建草稿</RouterLink></template><div class="table-scroll"><table><thead><tr><th>草稿 / 编码</th><th>架构域</th><th>状态</th><th>修订</th><th>最近保存</th><th>操作</th></tr></thead><tbody><tr v-for="draft in visibleDrafts" :key="draft.id"><td><RouterLink :to="{ query: { tab: 'drafts', draft: draft.id } }" class="link row-name">{{ draft.name }}</RouterLink><small>{{ draft.code }}</small></td><td>{{ domainLabels[draft.domain] }}</td><td><Status :value="draft.status" /></td><td>{{ draft.revision }}</td><td>{{ time(draft.updatedAt) }}</td><td><RouterLink class="link" :to="{ query: { tab: 'drafts', draft: draft.id } }">打开<ArrowRight :size="14" /></RouterLink></td></tr></tbody></table></div></ResourceState>
     </section>
+    <section v-else-if="active === 'freshness'" class="panel">
+      <ResourceState :busy="graph.busy.value" :error="graph.error.value" :empty="!graph.data.value.nodes.length" message="暂无已发布资产" @retry="loadGraph">
+        <AssetFreshness :assets="graph.data.value.nodes" @locate="locate" @refresh="loadGraph" />
+      </ResourceState>
+    </section>
     <section v-else class="panel">
-      <div class="panel-heading"><div><h2>全域拓扑</h2><p>当前生效版本 · {{ nodes.length }} 项资产 · {{ edges.length }} 条关系</p></div><div class="button-row"><button class="button" @click="downloadTemplate"><Download :size="16" />下载模板</button><button class="button" @click="importOpen = true"><Upload :size="16" />批量导入</button><button class="button" @click="exportAssets"><Download :size="16" />导出资产</button><button class="button" :disabled="!nodes.length || graph.busy.value" @click="exportGraph"><Download :size="16" />导出视图</button><button class="button icon-button" aria-label="刷新拓扑" :disabled="graph.busy.value" @click="loadGraph"><RefreshCw :size="16" /></button></div></div>
+      <div class="panel-heading"><div><h2>全域拓扑</h2><p>当前生效版本 · {{ nodes.length }} 项资产 · {{ edges.length }} 条关系</p></div><div class="button-row"><ModelingCsv :graph="graph.data.value" :disabled="graph.busy.value || !!graph.error.value" /><button class="button" :disabled="!nodes.length || graph.busy.value" @click="exportGraph"><Download :size="16" />导出视图</button><button class="button icon-button" aria-label="刷新拓扑" :disabled="graph.busy.value" @click="loadGraph"><RefreshCw :size="16" /></button></div></div>
       <div class="filter"><div class="search"><Search :size="16"/><input v-model="search" placeholder="搜索资产、类型或 L1–L4" aria-label="搜索拓扑资产"></div><select v-model="viewDomain" aria-label="架构域"><option value="">全部架构域</option><option v-for="domain in domainKeys" :key="domain" :value="domain">{{ domainLabels[domain] }}</option></select><select v-model="edgeType" aria-label="关系类型"><option value="">全部关系</option><option v-for="type in edgeTypes" :key="type" :value="type">{{ label(type) }}</option></select><label class="checkbox"><input v-model="neighborOnly" :disabled="!selected" type="checkbox">仅显示相邻资产</label></div>
       <ResourceState :busy="graph.busy.value" :error="graph.error.value" :empty="!nodes.length" :message="search || viewDomain ? '没有符合筛选条件的节点' : '暂无已发布的拓扑节点'" @retry="loadGraph">
         <div class="model-grid"><div class="graph-area"><Topology :nodes="nodes" :edges="edges" :selected="selected?.id" :hit="hit" @select="select" /></div><aside class="graph-details" aria-label="节点详情"><template v-if="selected"><div class="detail-meta"><Status :value="selected.status" /><span>{{ domainLabels[selected.domain] }}</span></div><h3>{{ selected.name }}</h3><p class="muted">{{ selected.code }} · {{ label(selected.type) }} · v{{ selected.version }}</p><div class="button-row"><RouterLink class="button" :to="{ query: { new: '1', asset: selected.id } }"><FilePenLine :size="15" />发起变更</RouterLink></div><h4>已发布关系</h4><ul v-if="related.length" class="compact-list"><li v-for="edge in related" :key="edge.id"><button v-if="edge.asset" class="link" @click="select(edge.asset, true)">{{ edge.asset.name }}</button><span>{{ sameId(edge.sourceId, selected.id) ? '出向' : '入向' }} · {{ label(edge.type) }}</span></li></ul><p v-else class="muted">暂无关联</p></template><template v-else><Network :size="21" class="muted" /><h3>节点详情</h3><p class="muted">选择画布中的资产，查看属性和关系。</p></template></aside></div>
@@ -121,13 +105,6 @@ async function exportAssets() { try { await exportReport('assets') } catch { /* 
         </div>
       </div>
     </section>
-    <el-dialog v-model="importOpen" title="批量导入资产草稿" class="workspace-dialog">
-      <p class="muted">CSV 列：domain,type,code,name,owner,description。导入只生成草稿，仍需走评审与发布流程。</p>
-      <div class="import-row"><input type="file" accept=".csv,text/csv" aria-label="选择 CSV 文件" @change="pickFile"><button class="button" @click="downloadTemplate"><Download :size="15" />下载模板</button></div>
-      <textarea v-model="importText" rows="8" aria-label="CSV 内容" placeholder="domain,type,code,name,owner,description"></textarea>
-      <div v-if="importResults.length" class="import-log" role="status"><p v-for="(line, index) in importResults" :key="index">{{ line }}</p></div>
-      <div class="dialog-actions"><button class="button" @click="importOpen = false">关闭</button><button class="button primary" :disabled="importing" @click="runImport">{{ importing ? '导入中…' : '开始导入' }}</button></div>
-    </el-dialog>
   </template>
 </template>
 
@@ -140,8 +117,4 @@ async function exportAssets() { try { await exportReport('assets') } catch { /* 
 .health-card span { font-size: 13px; font-weight: 600; }
 .health-card small { color: var(--muted); }
 .health-card:disabled { opacity: 0.55; }
-.import-row { display: flex; align-items: center; gap: 10px; margin: 10px 0; flex-wrap: wrap; }
-.import-row input[type='file'] { border: 0; padding: 0; }
-.import-log { max-height: 180px; overflow: auto; background: #fafbfc; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-top: 10px; font-size: 12px; }
-.import-log p { margin: 0 0 4px; }
 </style>
