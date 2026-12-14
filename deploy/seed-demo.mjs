@@ -59,11 +59,18 @@ async function loadAssets() {
   }
 }
 
-async function ensureAsset(spec) {
-  if (assetCache.has(spec.code)) return assetCache.get(spec.code).id;
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value && typeof value === 'object') return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}`;
+  return JSON.stringify(value);
+}
+
+async function publishAsset(spec, existing) {
   const draft = await api('/modeling/drafts', {
     method: 'POST', auth: designer,
-    body: { domain: spec.domain, type: spec.type, code: spec.code, name: spec.name, attributes: spec.attributes ?? {} },
+    body: existing
+      ? { assetId: existing.id, name: spec.name, attributes: spec.attributes ?? {} }
+      : { domain: spec.domain, type: spec.type, code: spec.code, name: spec.name, attributes: spec.attributes ?? {} },
   });
   const relations = (spec.relations ?? []).map(([code, type]) => {
     const target = assetCache.get(code);
@@ -95,7 +102,18 @@ async function ensureAsset(spec) {
   const published = assets.find(asset => asset.code === spec.code);
   assert.ok(published, `published asset not visible for ${spec.code}`);
   assetCache.set(spec.code, published);
-  return published.id;
+  return published;
+}
+
+const synced = new Set();
+async function ensureAsset(spec) {
+  const existing = assetCache.get(spec.code);
+  if (existing) {
+    if (!spec.sync || canonical(existing.attributes) === canonical(spec.attributes ?? {})) return existing.id;
+    synced.add(spec.code);
+    return (await publishAsset(spec, existing)).id;
+  }
+  return (await publishAsset(spec)).id;
 }
 
 const assets = [
@@ -109,9 +127,9 @@ const assets = [
   { code: 'BE-LOAN-CONTRACT', domain: 'BUSINESS', type: 'ENTITY', name: '贷款合同', attributes: { owner: '零售信贷部', core: true }, relations: [['BP-LOAN-APPLY', 'WRITES']] },
   { code: 'BPL-RETAIL-LOAN', domain: 'BUSINESS', type: 'PRODUCT', name: '零售信贷产品线', attributes: { owner: '产品管理部', productTier: '产品线' }, relations: [['BD-RETAIL-LOAN', 'PART_OF']] },
   { code: 'BPG-CONSUMER-LOAN', domain: 'BUSINESS', type: 'PRODUCT', name: '消费信贷产品组', attributes: { owner: '产品管理部', productTier: '产品组', parentCode: 'BPL-RETAIL-LOAN' }, relations: [['BD-RETAIL-LOAN', 'PART_OF']] },
-  { code: 'BPR-CONSUMER-LOAN', domain: 'BUSINESS', type: 'PRODUCT', name: '个人消费贷', attributes: { owner: '产品管理部', productTier: '基础产品', parentCode: 'BPG-CONSUMER-LOAN', rate: '3.45%', limit: '30万元', conditions: '年龄22-60周岁，征信良好' }, relations: [['BD-RETAIL-LOAN', 'PART_OF']] },
+  { code: 'BPR-CONSUMER-LOAN', domain: 'BUSINESS', type: 'PRODUCT', name: '个人消费贷', sync: true, attributes: { owner: '产品管理部', productTier: '基础产品', parentCode: 'BPG-CONSUMER-LOAN', rate: '3.45%', limit: '30万元', conditions: '年龄22-60周岁，征信良好' }, relations: [['BD-RETAIL-LOAN', 'PART_OF']] },
   { code: 'BM-RETAIL', domain: 'BUSINESS', type: 'MARKET', name: '零售客户群', attributes: { owner: '渠道管理部', marketClass: '客户', segment: '个人客户与小微客户' }, relations: [['BD-RETAIL-LOAN', 'PART_OF']] },
-  { code: 'BM-MOBILE-CHANNEL', domain: 'BUSINESS', type: 'MARKET', name: '手机银行渠道', attributes: { owner: '渠道管理部', marketClass: '渠道', parentCode: 'BM-RETAIL', channel: 'MOBILE' }, relations: [['BPR-CONSUMER-LOAN', 'SUPPORTS']] },
+  { code: 'BM-MOBILE-CHANNEL', domain: 'BUSINESS', type: 'MARKET', name: '手机银行渠道', sync: true, attributes: { owner: '渠道管理部', marketClass: '渠道', parentCode: 'BM-RETAIL', channel: 'MOBILE' }, relations: [['BPR-CONSUMER-LOAN', 'SUPPORTS']] },
   { code: 'APP-CREDIT-CORE', domain: 'APPLICATION', type: 'SYSTEM', name: '信贷核心系统', attributes: { owner: '科技部', criticality: 'CORE', vendor: '自研' }, relations: [['BC-CREDIT-APPROVAL', 'SUPPORTS'], ['BP-LOAN-APPLY', 'SUPPORTS']] },
   { code: 'APP-SETTLEMENT', domain: 'APPLICATION', type: 'SYSTEM', name: '资金清算系统', attributes: { owner: '科技部', criticality: 'CORE', vendor: '自研' }, relations: [['BC-SETTLEMENT', 'SUPPORTS'], ['BP-EOD-SETTLE', 'SUPPORTS']] },
   { code: 'APP-CREDIT-SERVICE', domain: 'APPLICATION', type: 'SERVICE', name: '授信审批服务', attributes: { owner: '科技部', runtime: 'Java 17' }, relations: [['APP-CREDIT-CORE', 'PART_OF']] },
@@ -136,7 +154,7 @@ for (const spec of assets) {
   const existed = assetCache.has(spec.code);
   await ensureAsset(spec);
   if (!existed) created++;
-  console.log('asset', spec.code, existed ? 'existing' : 'published');
+  console.log('asset', spec.code, existed ? (synced.has(spec.code) ? 'synced' : 'existing') : 'published');
 }
 console.log(`assets ready: ${assets.length} (new ${created})`);
 
