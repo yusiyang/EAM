@@ -30,7 +30,7 @@ class CoreData {
     }
 
     record Asset(String id, String code, String name, String domain, String type, String status,
-                 int version, String orgId, JsonNode attributes) {}
+                 int version, String orgId, JsonNode attributes, OffsetDateTime updatedAt) {}
     record Edge(String id, String sourceId, String targetId, String type) {}
     record Relation(String targetId, String type) {}
     record Graph(List<Asset> nodes, List<Edge> edges) {}
@@ -41,7 +41,7 @@ class CoreData {
 
     List<Asset> assets(String org, String baseline, String domain) {
         return jdbc.query("""
-                SELECT a.id, a.org_id, a.code, a.domain, a.asset_type, v.asset_name, v.status, v.version_number, v.attributes_json
+                SELECT a.id, a.org_id, a.code, a.domain, a.asset_type, v.asset_name, v.status, v.version_number, v.attributes_json, v.created_at
                 FROM eam_baseline_member m
                 JOIN eam_asset a ON a.org_id = m.org_id AND a.id = m.asset_id
                 JOIN eam_asset_version v ON v.org_id = m.org_id AND v.asset_id = m.asset_id
@@ -54,7 +54,7 @@ class CoreData {
 
     Asset currentAsset(String org, String assetId) {
         return one(jdbc.query("""
-                SELECT a.id, a.org_id, a.code, a.domain, a.asset_type, v.asset_name, v.status, v.version_number, v.attributes_json
+                SELECT a.id, a.org_id, a.code, a.domain, a.asset_type, v.asset_name, v.status, v.version_number, v.attributes_json, v.created_at
                 FROM eam_asset a JOIN eam_asset_version v ON v.org_id = a.org_id AND v.asset_id = a.id
                     AND v.version_number = a.current_version
                 WHERE a.org_id = ? AND a.id = ?
@@ -72,7 +72,7 @@ class CoreData {
 
     Version version(String org, String assetId, int number) {
         Asset asset = one(jdbc.query("""
-                SELECT a.id, a.org_id, a.code, a.domain, a.asset_type, v.asset_name, v.status, v.version_number, v.attributes_json
+                SELECT a.id, a.org_id, a.code, a.domain, a.asset_type, v.asset_name, v.status, v.version_number, v.attributes_json, v.created_at
                 FROM eam_asset a JOIN eam_asset_version v ON v.org_id = a.org_id AND v.asset_id = a.id
                 WHERE a.org_id = ? AND a.id = ? AND v.version_number = ?
                 """, this::assetRow, org, assetId, number), "Asset version");
@@ -82,7 +82,7 @@ class CoreData {
     private Asset assetRow(ResultSet rs, int row) throws SQLException {
         return new Asset(rs.getString("id"), rs.getString("code"), rs.getString("asset_name"), rs.getString("domain"),
                 rs.getString("asset_type"), rs.getString("status"), rs.getInt("version_number"), rs.getString("org_id"),
-                node(rs.getString("attributes_json")));
+                node(rs.getString("attributes_json")), rs.getObject("created_at", OffsetDateTime.class));
     }
 
     List<Relation> relations(String org, String source, int version) {

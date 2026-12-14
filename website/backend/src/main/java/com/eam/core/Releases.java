@@ -76,6 +76,10 @@ class Releases {
             conflict(actor, change, "REFERENCE_BASELINE_CHANGED");
             return;
         }
+        if (!ModelRules.projectAllowsChange(data.projectStatus(org, round.projectId()))) {
+            conflict(actor, change, "PROJECT_INACTIVE");
+            return;
+        }
         var snapshot = round.snapshot();
         var prior = round.previousVersion();
         if (prior != null && prior.version() != data.currentAsset(org, snapshot.assetId()).version()) {

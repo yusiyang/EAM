@@ -106,6 +106,7 @@ class EamApplicationTests {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.assets.length()").value(1));
         mvc.perform(get(API + "/modeling/graph").header(HttpHeaders.AUTHORIZATION, reviewer))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.nodes.length()").value(2))
+                .andExpect(jsonPath("$.nodes[0].updatedAt").isNotEmpty())
                 .andExpect(jsonPath("$.edges[0].targetId").value(firstAsset));
         request(reviewer, "/simulation/runs", Map.of("assetId", secondAsset, "maxDepth", 2, "scenario", "UPGRADE"))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.result.impactedAssets[0].assetId").value(firstAsset));
@@ -160,12 +161,60 @@ class EamApplicationTests {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.assetCount").value(0));
     }
 
+    @Test
+    void incompleteGraphCanBeSavedButCannotFreezeOrReplaceAnEarlierRound() throws Exception {
+        String designer = login("designer"), reviewer = login("reviewer");
+        var incomplete = json.readTree("{\"flow\":{\"nodes\":[],\"edges\":[]}}");
+        var draft = response(request(designer, "/modeling/drafts", Map.of("domain", "BUSINESS", "type", "PROCESS",
+                "code", "FLOW-TEST", "name", "审批流程", "attributes", incomplete)).andExpect(status().isCreated()));
+        String id = draft.path("id").asText();
+        request(designer, "/governance/changes", Map.of("draftId", id, "draftRevision", 1, "reason", "test"))
+                .andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.validation.status").value("FAILED"))
+                .andExpect(jsonPath("$.rule").value("FLOW_STRUCTURE"));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM eam_change WHERE draft_id = ?", Integer.class, id)).isZero();
+        var complete = json.readTree("""
+                {"flow":{"nodes":[{"id":"s","type":"start","name":"开始"},{"id":"e","type":"end","name":"结束"}],
+                "edges":[{"id":"link","from":"s","to":"e"}]}}
+                """);
+        var saved = response(edit(designer, id, Map.of("revision", 1, "attributes", complete)).andExpect(status().isOk()));
+        var change = submit(designer, saved);
+        String changeId = change.path("id").asText();
+        assertThat(change.at("/validation/evidence/FLOW_REACHABILITY/reachable").asInt()).isEqualTo(2);
+        request(reviewer, decisionPath(changeId), Map.of("decision", "RETURN", "comment", "补充"))
+                .andExpect(status().isOk());
+        edit(designer, id, Map.of("revision", 2, "attributes", incomplete)).andExpect(status().isOk());
+        String path = "/governance/changes/" + changeId;
+        request(designer, path + "/retry", Map.of()).andExpect(status().isUnprocessableEntity());
+        request(designer, path + "/submissions", Map.of("draftId", id, "draftRevision", 3, "reason", "test"))
+                .andExpect(status().isUnprocessableEntity());
+        mvc.perform(get(API + path).header(HttpHeaders.AUTHORIZATION, designer)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("RETURNED")).andExpect(jsonPath("$.rounds.length()").value(1))
+                .andExpect(jsonPath("$.rounds[0].validation.evidence.FLOW_REACHABILITY.reachable").value(2));
+        edit(designer, id, Map.of("revision", 3, "attributes", complete)).andExpect(status().isOk());
+    }
+
+    @Test
+    void projectPausedDuringReviewRequiresResubmission() throws Exception {
+        String designer = login("designer"), reviewer = login("reviewer");
+        String project = createProject("core-test-org");
+        var draft = newDraft(designer, "CHECK-PAUSE", "项目状态复核");
+        var change = response(request(designer, "/governance/changes", Map.of("draftId", draft.path("id").asText(),
+                "draftRevision", 1, "reason", "test", "projectId", project)).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.validation.evidence.PROJECT_REFERENCE").value("IMPLEMENTING")));
+        jdbc.update("UPDATE eam_project SET status = 'PAUSED' WHERE id = ?", project);
+        String id = change.path("id").asText();
+        request(reviewer, decisionPath(id), Map.of("decision", "APPROVE")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("RESUBMISSION_REQUIRED"));
+        request(designer, "/governance/changes/" + id + "/retry", Map.of()).andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.rule").value("PROJECT_REFERENCE"));
+    }
+
     private String createProject(String orgId) {
         String id = UUID.randomUUID().toString();
         jdbc.update("""
                 INSERT INTO eam_project (id, org_id, code, name, status, description, data_json, revision, updated_at)
-                VALUES (?, ?, 'PROJECT-1', 'Test project', 'IMPLEMENTING', '', '{}', 1, ?)
-                """, id, orgId, OffsetDateTime.now());
+                VALUES (?, ?, ?, 'Test project', 'IMPLEMENTING', '', '{}', 1, ?)
+                """, id, orgId, "PROJECT-" + id, OffsetDateTime.now());
         return id;
     }
 

@@ -82,12 +82,11 @@ class Simulation {
         return run(org, runId);
     }
 
-    Comparison compare(String org, String baseline, DraftRow draft) {
-        var current = data.graph(org, baseline);
+    Comparison compare(String org, Graph current, DraftRow draft) {
         var proposedNodes = new ArrayList<>(current.nodes());
         proposedNodes.removeIf(asset -> asset.id().equals(draft.assetId()));
         proposedNodes.add(new Asset(draft.assetId(), draft.code(), draft.name(), draft.domain(), draft.type(), "PROPOSED",
-                draft.baseVersion() == null ? 1 : draft.baseVersion() + 1, org, draft.attributes()));
+                draft.baseVersion() == null ? 1 : draft.baseVersion() + 1, org, draft.attributes(), draft.updatedAt()));
         var proposedEdges = new ArrayList<Edge>();
         var removed = new ArrayList<Relation>();
         var retained = new HashSet<Relation>();

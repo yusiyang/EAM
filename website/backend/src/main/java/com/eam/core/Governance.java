@@ -281,7 +281,6 @@ class Governance {
         if (draft.baseVersion() == null) {
             modeling.requireFreeCode(org, draft.domain(), draft.code());
         }
-        data.requireRelationTargets(org, draft.assetId(), draft.relations());
         int next = draft.baseVersion() == null ? 1 : draft.baseVersion() + 1;
         var snapshot = new Snapshot(draft.assetId(), draft.domain(), draft.type(), draft.code(), draft.name(),
                 draft.attributes(), draft.relations(), next);
@@ -292,9 +291,9 @@ class Governance {
             previous = new Snapshot(asset.id(), asset.domain(), asset.type(), asset.code(), asset.name(),
                     asset.attributes(), version.relations(), asset.version());
         }
-        var validation = Map.of("status", "PASSED", "policyVersion", "core-structure-v1", "checks",
-                List.of("REQUIRED_FIELDS", "TENANT_RELATION_TARGETS", "ASSET_IDENTITY", "PROJECT_REFERENCE"));
-        var impact = simulation.compare(org, baseline, draft);
+        var graph = data.graph(org, baseline);
+        var validation = ModelRules.validate(draft, graph, projectStatus);
+        var impact = simulation.compare(org, graph, draft);
         data.jdbc.update("""
                 INSERT INTO eam_change_round (org_id, change_id, round_number, draft_revision, reference_baseline_id,
                     snapshot_json, previous_json, validation_json, impact_json, reason, project_id, project_status, submitted_at)
