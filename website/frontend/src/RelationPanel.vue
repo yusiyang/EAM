@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { GitFork } from 'lucide-vue-next'
+import { GitFork, Maximize2, Minimize2 } from 'lucide-vue-next'
 import { api, errorText, segment, type Asset, type Data } from './api'
 import { label, text } from './ui'
 
@@ -19,7 +19,7 @@ const relationLimit = ref(12)
 const erLimit = ref(20)
 const chartSvg = ref<SVGSVGElement | null>(null)
 const nodePositions = ref<Record<string, { x: number; y: number }>>({})
-const zoom = ref(1), panX = ref(0), panY = ref(0)
+const zoom = ref(1), panX = ref(0), panY = ref(0), chartExpanded = ref(false)
 let dragState: { mode: 'pan' | 'node'; key?: string; startX: number; startY: number; originX: number; originY: number; moved: boolean } | null = null
 
 function query(extra = '') { return `${props.baselineId ? `baselineId=${segment(props.baselineId)}` : ''}${extra ? `&${extra}` : ''}` }
@@ -42,7 +42,7 @@ async function load() {
     occurrences.value = occ
   } catch (failure) { error.value = errorText(failure) } finally { busy.value = false }
 }
-watch(() => [props.assetId, props.baselineId], load, { immediate: true })
+watch(() => [props.assetId, props.baselineId], () => { chartExpanded.value = false; void load() }, { immediate: true })
 
 const endpoint = (rel: ModelRelation) => {
   const outgoing = String(rel.sourceId) === String(props.assetId)
@@ -137,6 +137,7 @@ function onWheel(event: WheelEvent) {
 function zoomBy(factor: number) { zoom.value = Math.min(3, Math.max(0.45, zoom.value * factor)) }
 function selectNeighbor(node: { id: string; name: string; type: string; code: string }) {
   if (node.id === String(props.assetId)) return
+  chartExpanded.value = false
   const domain = node.type === 'ENTITY' || node.type === 'BUSINESS_OBJECT' || node.type === 'PROCESS' || node.type === 'DOMAIN' ? 'BUSINESS' : 'BUSINESS'
   emit('select', { id: node.id, name: node.name, code: node.code, type: node.type === 'SELF' ? 'ENTITY' : node.type, domain, status: 'ACTIVE', version: 0, orgId: '', attributes: {} } as unknown as Asset)
 }
@@ -148,26 +149,32 @@ function clip(value: string, max = 10) { return value.length > max ? value.slice
     <div class="relation-heading"><h4><GitFork :size="16" />关联关系与约束</h4><span v-if="busy" class="muted">加载中…</span></div>
     <p v-if="error" class="inline-error">{{ error }}</p>
     <template v-if="!busy || relations.length || erRelations.length">
-      <div v-if="chartNodes.length > 1" class="relation-chart" aria-label="关联关系图">
-        <div class="chart-tools">
-          <button class="chart-btn" aria-label="缩小关系图" @click="zoomBy(0.85)">−</button>
-          <span class="chart-zoom">{{ Math.round(zoom * 100) }}%</span>
-          <button class="chart-btn" aria-label="放大关系图" @click="zoomBy(1.18)">＋</button>
-          <button class="chart-btn chart-reset" @click="layoutNodes">重置布局</button>
-        </div>
-        <svg ref="chartSvg" viewBox="0 0 420 340" preserveAspectRatio="xMidYMid meet" role="img" @wheel.prevent="onWheel" @pointerdown="onBackgroundDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointercancel="onPointerUp">
-          <g :transform="chartTransform">
-            <line v-for="node in chartNodesPositioned.slice(1)" :key="`line-${node.id}`" x1="210" y1="170" :x2="node.x" :y2="node.y" stroke="#a9b7c1" stroke-width="1.2" />
-            <g v-for="node in chartNodesPositioned" :key="node.id" class="chart-node" :class="{ center: node.id === String(assetId) }" :transform="`translate(${node.x} ${node.y})`" @pointerdown="onNodeDown($event, node)">
-              <circle :r="node.id === String(assetId) ? 29 : 23" :fill="node.id === String(assetId) ? '#11685f' : '#ffffff'" stroke="#11685f" stroke-width="1.6" />
-              <text y="3" text-anchor="middle" :fill="node.id === String(assetId) ? '#fff' : '#23343f'">{{ clip(node.name, node.id === String(assetId) ? 5 : 4) }}</text>
-              <title>{{ node.name }} · {{ node.code }} {{ node.edge ? `· ${node.edge}` : '' }}</title>
+      <Teleport to="body" :disabled="!chartExpanded">
+        <div v-if="chartExpanded" class="chart-backdrop" @click="chartExpanded = false"></div>
+        <div v-if="chartNodes.length > 1" class="relation-chart" :class="{ expanded: chartExpanded }" aria-label="关联关系图">
+          <div class="chart-tools">
+            <button class="chart-btn" aria-label="缩小关系图" @click="zoomBy(0.85)">−</button>
+            <span class="chart-zoom">{{ Math.round(zoom * 100) }}%</span>
+            <button class="chart-btn" aria-label="放大关系图" @click="zoomBy(1.18)">＋</button>
+            <button class="chart-btn chart-reset" @click="layoutNodes">重置布局</button>
+            <button class="chart-btn chart-expand" :aria-label="chartExpanded ? '关闭放大关系图' : '放大关系图'" @click="chartExpanded = !chartExpanded">
+              <Minimize2 v-if="chartExpanded" :size="14" /><Maximize2 v-else :size="14" /><span>{{ chartExpanded ? '关闭' : '放大' }}</span>
+            </button>
+          </div>
+          <svg ref="chartSvg" viewBox="0 0 420 340" preserveAspectRatio="xMidYMid meet" role="img" @wheel.prevent="onWheel" @pointerdown="onBackgroundDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointercancel="onPointerUp">
+            <g :transform="chartTransform">
+              <line v-for="node in chartNodesPositioned.slice(1)" :key="`line-${node.id}`" x1="210" y1="170" :x2="node.x" :y2="node.y" stroke="#a9b7c1" stroke-width="1.2" />
+              <g v-for="node in chartNodesPositioned" :key="node.id" class="chart-node" :class="{ center: node.id === String(assetId) }" :transform="`translate(${node.x} ${node.y})`" @pointerdown="onNodeDown($event, node)">
+                <circle :r="node.id === String(assetId) ? 29 : 23" :fill="node.id === String(assetId) ? '#11685f' : '#ffffff'" stroke="#11685f" stroke-width="1.6" />
+                <text y="3" text-anchor="middle" :fill="node.id === String(assetId) ? '#fff' : '#23343f'">{{ clip(node.name, node.id === String(assetId) ? 5 : 4) }}</text>
+                <title>{{ node.name }} · {{ node.code }} {{ node.edge ? `· ${node.edge}` : '' }}</title>
+              </g>
             </g>
-          </g>
-        </svg>
-        <p class="chart-hint">共 {{ chartNodes.length - 1 }} 个关联节点 · 滚轮缩放 · 拖拽空白平移 · 拖拽节点调整位置</p>
-      </div>
-      <p v-else-if="!busy" class="muted relation-empty">暂无已发布关联关系</p>
+          </svg>
+          <p class="chart-hint">共 {{ chartNodes.length - 1 }} 个关联节点 · 滚轮缩放 · 拖拽空白平移 · 拖拽节点调整位置</p>
+        </div>
+      </Teleport>
+      <p v-if="!busy && chartNodes.length <= 1" class="muted relation-empty">暂无已发布关联关系</p>
       <div v-if="relationsWithConstraint.length" class="relation-cards">
         <article v-for="item in displayedRelations" :key="item.relation.id" class="relation-card">
           <header>
@@ -227,10 +234,17 @@ function clip(value: string, max = 10) { return value.length > max ? value.slice
 .relation-panel { display: flex; flex-direction: column; gap: 10px; }
 .relation-heading { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
 .relation-chart { border: 1px solid var(--line); border-radius: var(--radius-panel); background: #fbfcfd; padding: 4px; position: relative; }
-.relation-chart svg { width: 100%; height: 300px; display: block; cursor: grab; touch-action: none; user-select: none; }
+.relation-chart > svg { width: 100%; height: 300px; display: block; cursor: grab; touch-action: none; user-select: none; }
 .chart-tools { position: absolute; right: 8px; top: 8px; z-index: 2; display: flex; align-items: center; gap: 4px; background: rgba(255,255,255,.92); border: 1px solid var(--line); border-radius: 7px; padding: 2px 4px; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
-.chart-btn { border: 0; background: none; color: var(--ink); min-width: 24px; height: 24px; border-radius: 5px; cursor: pointer; font-size: 14px; padding: 0 5px; }
+.chart-btn { border: 0; background: none; color: var(--ink); min-width: 24px; height: 24px; border-radius: 5px; cursor: pointer; font-size: 14px; padding: 0 5px; display: inline-flex; align-items: center; justify-content: center; }
+.chart-btn svg { width: 14px; height: 14px; flex: 0 0 auto; }
 .chart-btn:hover { background: var(--selected-surface); color: var(--action); }
+.chart-expand { display: inline-flex; align-items: center; gap: 3px; padding: 0 7px; font-size: 11px; }
+.chart-backdrop { position: fixed; inset: 0; z-index: 130; background: rgba(32, 42, 50, .42); }
+.relation-chart.expanded { position: fixed; inset: 20px; z-index: 131; display: flex; flex-direction: column; padding: 8px; background: #fbfcfd; border-radius: 12px; box-shadow: var(--overlay); }
+.relation-chart.expanded > svg { flex: none; width: 100%; height: calc(100vh - 120px); min-height: 420px; }
+.relation-chart.expanded .chart-tools { top: 14px; right: 14px; }
+.relation-chart.expanded .chart-hint { padding: 8px; }
 .chart-reset { font-size: 11px; }
 .chart-zoom { font-size: 11px; color: var(--muted); min-width: 38px; text-align: center; }
 .chart-hint { margin: 0; padding: 4px 8px 6px; font-size: 11px; color: var(--muted); text-align: center; }

@@ -14,6 +14,7 @@ import Status from './Status.vue'
 import BpmnEditor from './BpmnEditor.vue'
 import Pagination from './Pagination.vue'
 import RelationPanel from './RelationPanel.vue'
+import ProcessFlowViewer from './ProcessFlowViewer.vue'
 
 interface VersionRow { version: number; name: string; status: string; createdAt: string }
 
@@ -36,6 +37,8 @@ const page = ref(1), pageSize = ref(50), total = ref(0), searchTimer = ref<numbe
 const availableTypes = ref<string[]>([])
 const detail = useResource<Asset | null>(null)
 const versions = useResource<VersionRow[]>([])
+const processDiagrams = useResource<any[]>([])
+const manualProcessExpanded = ref(false)
 const search = ref(''), type = ref(''), selected = ref('')
 const diffAsset = ref(''), diffA = ref(''), diffB = ref(''), diffRows = ref<{ key: string; before: unknown; after: unknown }[]>([])
 const diffBusy = ref(false), diffError = ref('')
@@ -86,6 +89,9 @@ watch(diffAsset, async value => {
 const operationsTitle = (collection: string) => ({ 'business-templates': '业务模板', 'business-scenarios': '场景架构包', 'business-assessments': '成熟度评估', 'app-migrations': '应用迁移', 'app-assessments': '应用评级', 'data-standards': '数据标准', 'data-quality': '数据质量', 'tech-compatibility': '兼容预检', 'tech-costs': '成本台账', 'tech-roadmaps': '技术路线', 'interface-incidents': '接口异常', 'integration-templates': '集成模板', 'cross-border': '跨区域治理' } as Record<string, string>)[collection] || collection
 async function select(asset: Asset) {
   selected.value = String(asset.id)
+  manualProcessExpanded.value = false
+  if (asset.type === 'PROCESS') void processDiagrams.load(() => api<any[]>(`/modeling/assets/${segment(asset.id)}/process-diagrams`))
+  else processDiagrams.clear()
   await Promise.all([
     detail.load(() => api(`/modeling/assets/${segment(asset.id)}`)),
     versions.load(() => getList(`/modeling/assets/${segment(asset.id)}/versions`)),
@@ -146,14 +152,33 @@ async function runDiff() {
         <Pagination v-if="types.length" :page="page" :page-size="pageSize" :total="total" @update:page="value => { page = value; loadPaged() }" @update:page-size="value => { pageSize = value; page = 1; loadPaged() }" />
       </section>
       <aside v-if="selected" class="panel asset-detail" aria-label="资产详情">
-        <div class="panel-heading"><h2>资产详情</h2><button class="icon-button" aria-label="关闭" @click="selected = ''; detail.clear(); versions.clear()">×</button></div>
+        <div class="panel-heading"><h2>资产详情</h2><button class="icon-button" aria-label="关闭" @click="selected = ''; detail.clear(); versions.clear(); processDiagrams.clear(); manualProcessExpanded = false">×</button></div>
         <ResourceState :busy="detail.busy.value" :error="detail.error.value" @retry="model && select(model)">
           <div v-if="model" class="detail-body">
             <div class="detail-meta"><Status :value="model.status" /><span>{{ label(model.type) }}</span></div>
             <h3>{{ model.name }}</h3><p class="muted">{{ model.code }} · 版本 {{ model.version }}</p>
             <RecordData :value="model.attributes" :fields="fields" :omit="['er','flow']" />
             <template v-if="model.type === 'ENTITY' && model.attributes.er"><h4>实体关系图</h4><ErEditor :key="String(model.id)" :model-value="model.attributes" readonly /></template>
-            <template v-if="model.type === 'PROCESS'"><h4>流程画布</h4><BpmnEditor :model-value="model.attributes" readonly /></template>
+            <template v-if="model.type === 'PROCESS'">
+              <h4>流程画布</h4>
+              <ResourceState :busy="processDiagrams.busy.value" :error="processDiagrams.error.value" @retry="select(model)">
+                <ProcessFlowViewer v-if="processDiagrams.data.value.length" :diagrams="processDiagrams.data.value" :title="model.name" />
+                <template v-else-if="model.attributes.flow">
+                  <div class="process-manual">
+                    <div class="process-manual-tools"><span class="muted">人工维护的 BPMN 流程</span><button class="button" @click="manualProcessExpanded = true">放大查看</button></div>
+                    <BpmnEditor :model-value="model.attributes" readonly />
+                  </div>
+                  <Teleport to="body" :disabled="!manualProcessExpanded">
+                    <div v-if="manualProcessExpanded" class="manual-process-backdrop" @click="manualProcessExpanded = false"></div>
+                    <div v-if="manualProcessExpanded" class="manual-process-layer">
+                      <div class="manual-process-head"><strong>{{ model.name }} · BPMN 流程</strong><button class="button" @click="manualProcessExpanded = false">关闭</button></div>
+                      <div class="manual-process-body"><BpmnEditor :model-value="model.attributes" readonly /></div>
+                    </div>
+                  </Teleport>
+                </template>
+                <p v-else class="muted">当前流程尚无源资料流程图或人工 BPMN 节点。</p>
+              </ResourceState>
+            </template>
             <RelationPanel :asset-id="String(model.id)" :asset-name="model.name" @select="select" />
             <h4><History :size="16" />版本历史</h4>
             <ResourceState :busy="versions.busy.value" :error="versions.error.value" :empty="!versions.data.value.length" message="暂无历史版本" @retry="versions.load(() => getList(`/modeling/assets/${segment(selected)}/versions`))">
@@ -204,6 +229,14 @@ async function runDiff() {
 
 <style scoped>
 .feature-view { display: grid; gap: 16px; }
+.process-manual { display: grid; gap: 8px; }
+.process-manual-tools { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.manual-process-backdrop { position: fixed; inset: 0; z-index: 130; background: rgba(32, 42, 50, .42); }
+.manual-process-layer { position: fixed; inset: 20px; z-index: 131; background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--overlay); display: flex; flex-direction: column; overflow: hidden; }
+.manual-process-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.manual-process-body { flex: 1; min-height: 0; overflow: auto; padding: 12px; }
+.manual-process-body :deep(.bpmn) { border: 1px solid var(--line); }
+.manual-process-body :deep(.viewport) { max-height: none; min-height: 60vh; }
 .feature-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
 .feature-head h2 { font-size: 17px; }
 .feature-head p { color: var(--muted); font-size: 13px; margin-top: 2px; }

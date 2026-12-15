@@ -6,6 +6,7 @@ import static com.eam.core.CoreData.resourceId;
 import com.eam.security.Access;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -34,15 +35,17 @@ class CoreController {
     private final Releases releases;
     private final Simulation simulation;
     private final Reports reports;
+    private final ProcessDiagramService processDiagrams;
 
     CoreController(CoreData data, Modeling modeling, Governance governance, Releases releases, Simulation simulation,
-                   Reports reports) {
+                   Reports reports, ProcessDiagramService processDiagrams) {
         this.data = data;
         this.modeling = modeling;
         this.governance = governance;
         this.releases = releases;
         this.simulation = simulation;
         this.reports = reports;
+        this.processDiagrams = processDiagrams;
     }
 
     @ExceptionHandler(ResponseStatusException.class)
@@ -151,6 +154,23 @@ class CoreController {
         String nl = System.lineSeparator();
         return "CREATE TABLE " + quote + asset.code().toLowerCase() + quote + " (" + nl + "  "
                 + String.join("," + nl + "  ", columns) + nl + ");" + nl;
+    }
+
+    @GetMapping("/modeling/assets/{id}/process-diagrams")
+    List<Map<String, Object>> processDiagrams(@PathVariable String id) {
+        return processDiagrams.diagrams(Access.user(), resourceId(id, "assetId"));
+    }
+
+    @PostMapping("/admin/process-diagrams/rebuild")
+    Map<String, Object> rebuildProcessDiagrams() {
+        Access.require("ADMIN");
+        return processDiagrams.rebuild(Access.user());
+    }
+
+    @GetMapping("/admin/process-diagrams/summary")
+    List<Map<String, Object>> processDiagramSummary() {
+        Access.require("ADMIN");
+        return processDiagrams.summary(Access.user());
     }
 
     @GetMapping("/modeling/assets/{id}/versions")

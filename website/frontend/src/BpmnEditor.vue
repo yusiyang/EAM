@@ -27,6 +27,7 @@ const flow = computed<Flow>(() => {
   return Array.isArray(raw.nodes) && Array.isArray(raw.edges) && (!raw.lanes || Array.isArray(raw.lanes)) ? raw : { nodes: [], edges: [] }
 })
 const unsupported = computed(() => props.modelValue.flow != null && props.modelValue.flow !== flow.value)
+const missing = computed(() => props.readonly && props.modelValue.flow == null)
 const lanes = computed(() => flow.value.lanes || [])
 const nodeById = computed(() => new Map(flow.value.nodes.map(node => [node.id, node])))
 const current = computed(() => nodeById.value.get(selected.value))
@@ -142,6 +143,7 @@ defineExpose({ validate })
 
 <template>
   <p v-if="unsupported" class="feedback warning">无法识别历史流程图，已保留原数据。</p>
+  <p v-else-if="missing" class="muted">暂无人工维护的 BPMN 流程节点。</p>
   <fieldset v-else class="bpmn" :disabled="disabled || readonly">
     <div v-if="!readonly" class="tools">
       <button v-for="(name,type) in names" :key="type" type="button" class="button" @click="addNode(type)"><Plus :size="14"/>{{ name }}</button>
