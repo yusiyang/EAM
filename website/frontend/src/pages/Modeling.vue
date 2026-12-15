@@ -13,12 +13,12 @@ import Status from '../Status.vue'
 import Topology from '../Topology.vue'
 
 const route = useRoute(), router = useRouter()
-const tabs = [{ id: 'graph', label: '全域拓扑' }, { id: 'drafts', label: '我的草稿' }, { id: 'freshness', label: '资产保鲜' }, { id: 'metamodels', label: '元模型' }]
+const tabs = [{ id: 'drafts', label: '我的草稿' }, { id: 'freshness', label: '资产保鲜' }, { id: 'metamodels', label: '元模型' }]
 const graph = useResource<GraphData>({ nodes: [], edges: [] })
 const drafts = useResource<Draft[]>([])
 const search = ref(''), draftSearch = ref(''), viewDomain = ref(''), edgeType = ref(''), neighborOnly = ref(false), hit = ref('')
 const editing = computed(() => route.query.new === '1' || typeof route.query.draft === 'string')
-const active = computed(() => editing.value ? 'drafts' : typeof route.query.tab === 'string' ? route.query.tab : 'graph')
+const active = computed(() => editing.value ? 'drafts' : typeof route.query.tab === 'string' && tabs.some(tab => tab.id === route.query.tab) ? route.query.tab : 'drafts')
 const selected = computed(() => graph.data.value.nodes.find(node => sameId(node.id, route.query.asset)))
 const domainKeys = Object.keys(domainLabels) as Domain[]
 const edgeTypes = computed(() => [...new Set(graph.data.value.edges.map(edge => edge.type))])
@@ -68,10 +68,10 @@ function exportHealth() {
 }
 const loadGraph = () => graph.load(() => api('/modeling/graph'))
 const loadDrafts = () => drafts.load(() => getList('/modeling/drafts'))
-watch(active, current => { if (current === 'graph' || current === 'freshness') void loadGraph(); else if (current === 'drafts' && !editing.value) void loadDrafts() }, { immediate: true })
+watch(active, current => { if (current === 'freshness') void loadGraph(); else if (current === 'drafts' && !editing.value) void loadDrafts() }, { immediate: true })
 watch(editing, value => { if (!value && active.value === 'drafts') void loadDrafts() })
 watch(() => route.query.domain, value => { viewDomain.value = typeof value === 'string' ? value : '' }, { immediate: true })
-function navigate(tab: string) { void router.push({ query: tab === 'graph' ? {} : { tab } }) }
+function navigate(tab: string) { void router.push({ query: { tab } }) }
 function select(node: Asset, locate = false) { void router.replace({ query: { ...route.query, asset: String(node.id) } }); if (locate) hit.value = `${node.id}-${Date.now()}` }
 function exportGraph() { download(new Blob([JSON.stringify({ nodes: nodes.value, edges: edges.value }, null, 2)], { type: 'application/json' }), 'eam-topology.json') }
 </script>
@@ -89,21 +89,6 @@ function exportGraph() { download(new Blob([JSON.stringify({ nodes: nodes.value,
       <ResourceState :busy="graph.busy.value" :error="graph.error.value" :empty="!graph.data.value.nodes.length" message="暂无已发布资产" @retry="loadGraph">
         <AssetFreshness :assets="graph.data.value.nodes" @locate="locate" @refresh="loadGraph" />
       </ResourceState>
-    </section>
-    <section v-else class="panel">
-      <div class="panel-heading"><div><h2>全域拓扑</h2><p>当前生效版本 · {{ nodes.length }} 项资产 · {{ edges.length }} 条关系</p></div><div class="button-row"><ModelingCsv :graph="graph.data.value" :disabled="graph.busy.value || !!graph.error.value" /><button class="button" :disabled="!nodes.length || graph.busy.value" @click="exportGraph"><Download :size="16" />导出视图</button><button class="button icon-button" aria-label="刷新拓扑" :disabled="graph.busy.value" @click="loadGraph"><RefreshCw :size="16" /></button></div></div>
-      <div class="filter"><div class="search"><Search :size="16"/><input v-model="search" placeholder="搜索资产、类型或 L1–L4" aria-label="搜索拓扑资产"></div><select v-model="viewDomain" aria-label="架构域"><option value="">全部架构域</option><option v-for="domain in domainKeys" :key="domain" :value="domain">{{ domainLabels[domain] }}</option></select><select v-model="edgeType" aria-label="关系类型"><option value="">全部关系</option><option v-for="type in edgeTypes" :key="type" :value="type">{{ label(type) }}</option></select><label class="checkbox"><input v-model="neighborOnly" :disabled="!selected" type="checkbox">仅显示相邻资产</label></div>
-      <ResourceState :busy="graph.busy.value" :error="graph.error.value" :empty="!nodes.length" :message="search || viewDomain ? '没有符合筛选条件的节点' : '暂无已发布的拓扑节点'" @retry="loadGraph">
-        <div class="model-grid"><div class="graph-area"><Topology :nodes="nodes" :edges="edges" :selected="selected?.id" :hit="hit" @select="select" /></div><aside class="graph-details" aria-label="节点详情"><template v-if="selected"><div class="detail-meta"><Status :value="selected.status" /><span>{{ domainLabels[selected.domain] }}</span></div><h3>{{ selected.name }}</h3><p class="muted">{{ selected.code }} · {{ label(selected.type) }} · v{{ selected.version }}</p><div class="button-row"><RouterLink class="button" :to="{ query: { new: '1', asset: selected.id } }"><FilePenLine :size="15" />发起变更</RouterLink></div><h4>已发布关系</h4><ul v-if="related.length" class="compact-list"><li v-for="edge in related" :key="edge.id"><button v-if="edge.asset" class="link" @click="select(edge.asset, true)">{{ edge.asset.name }}</button><span>{{ sameId(edge.sourceId, selected.id) ? '出向' : '入向' }} · {{ label(edge.type) }}</span></li></ul><p v-else class="muted">暂无关联</p></template><template v-else><Network :size="21" class="muted" /><h3>节点详情</h3><p class="muted">选择画布中的资产，查看属性和关系。</p></template></aside></div>
-      </ResourceState>
-      <div class="health-block">
-        <div class="card-head"><h2><AlertTriangle :size="16" />建模体检</h2><div class="button-row"><span class="chip" :class="healthTotal ? 'chip-warning' : 'chip-success'">共 {{ healthTotal }} 项待优化</span><button class="button" @click="exportHealth">导出报告</button></div></div>
-        <div class="health-grid">
-          <button v-for="issue in healthIssues" :key="issue.key" class="health-card" :disabled="!issue.items.length" @click="issue.items[0] && select(issue.items[0], true)">
-            <strong>{{ issue.items.length }}</strong><span>{{ issue.label }}</span><small>{{ issue.hint }}</small>
-          </button>
-        </div>
-      </div>
     </section>
   </template>
 </template>

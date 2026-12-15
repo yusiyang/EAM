@@ -49,7 +49,11 @@ export function useResource<T>(initial: T) {
     const attempt = ++generation
     busy.value = true
     error.value = ''
-    try { const result = await fetcher(); if (attempt === generation) data.value = result }
+    try {
+      const result = await fetcher()
+      if (attempt === generation && typeof requestAnimationFrame === 'function') await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+      if (attempt === generation) data.value = result
+    }
     catch (failure) { if (attempt === generation) error.value = errorText(failure) }
     finally { if (attempt === generation) busy.value = false }
   }

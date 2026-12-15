@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { CheckCircle2, Download, FileSpreadsheet, RefreshCw, RotateCcw, Search, Upload, XCircle } from 'lucide-vue-next'
 import { api, downloadAuthorized, errorText, sameId, segment, uploadImport, user } from '../api'
 import { label, text, time } from '../ui'
+import Pagination from '../Pagination.vue'
 
 type Row = Record<string, any>
 const route = useRoute(), router = useRouter()
@@ -12,6 +13,7 @@ const detail = ref<Row | null>(null)
 const issues = ref<Row[]>([]), items = ref<Row[]>([]), links = ref<Row[]>([]), files = ref<Row[]>([]),
   sheets = ref<Row[]>([]), slides = ref<Row[]>([]), reviews = ref<Row[]>([]), rows = ref<Row[]>([])
 const activeTab = ref('issues')
+const issuePage = ref(1), itemPage = ref(1), linkPage = ref(1), slidePage = ref(1), pageSize = ref(20)
 const issueSeverity = ref(''), itemType = ref(''), itemState = ref(''), itemAction = ref(''), keyword = ref('')
 const loading = ref(false), uploading = ref(false), busy = ref(''), message = ref(''), error = ref('')
 const uploadOpen = ref(false), uploadFiles = ref<File[]>([])
@@ -26,6 +28,10 @@ const filteredIssues = computed(() => issues.value.filter(row => (!issueSeverity
 const filteredItems = computed(() => items.value.filter(row => (!itemType.value || row.type === itemType.value) && (!itemState.value || row.state === itemState.value) &&
   (!itemAction.value || row.action === itemAction.value) && (!keyword.value || [row.name, row.code].some(value => String(value || '').toLowerCase().includes(keyword.value.toLowerCase())))))
 const itemTypes = computed(() => [...new Set(items.value.map(row => String(row.type)))])
+const pagedIssues = computed(() => filteredIssues.value.slice((issuePage.value - 1) * pageSize.value, issuePage.value * pageSize.value))
+const pagedItems = computed(() => filteredItems.value.slice((itemPage.value - 1) * pageSize.value, itemPage.value * pageSize.value))
+const pagedLinks = computed(() => links.value.slice((linkPage.value - 1) * pageSize.value, linkPage.value * pageSize.value))
+const pagedSlides = computed(() => slides.value.slice((slidePage.value - 1) * pageSize.value, slidePage.value * pageSize.value))
 const sheetRows = computed(() => rows.value.slice(0, 100))
 const rowColumns = computed(() => [...new Set(rows.value.slice(0, 100).flatMap(row => Object.keys(row.cells || {})))])
 const statRows = computed(() => Object.entries((detail.value?.stats || {}) as Row).filter(([, value]) => value && typeof value === 'object').map(([key, value]) => ({
@@ -44,18 +50,30 @@ async function openBatch(id: string) {
   loading.value = true; error.value = ''; message.value = ''; selectedItem.value = null; rows.value = []; rowsSheet.value = ''; links.value = []; slides.value = []
   try {
     if (String(route.query.batch || '') !== id) await router.replace({ query: { batch: id } })
+    issues.value = []; items.value = []; links.value = []; slides.value = []
+    issuePage.value = 1; itemPage.value = 1; linkPage.value = 1; slidePage.value = 1
     detail.value = await api<Row>(`/imports/${segment(id)}`, { timeout: 120000 })
     sheets.value = detail.value?.sheets || []
     files.value = detail.value?.files || []
     reviews.value = detail.value?.reviews || []
-    await Promise.all([loadIssues(), loadItems()])
+    await new Promise(resolve => requestAnimationFrame(() => resolve(null)))
+    await loadTabData(activeTab.value)
   } catch (failure) { error.value = errorText(failure) } finally { loading.value = false }
 }
 async function loadIssues() { issues.value = await api<Row[]>(`/imports/${segment(activeId.value)}/issues`, { timeout: 120000 }) }
 async function loadItems() { items.value = await api<Row[]>(`/imports/${segment(activeId.value)}/items`, { timeout: 120000 }) }
 async function loadLinks() { links.value = await api<Row[]>(`/imports/${segment(activeId.value)}/links`, { timeout: 120000 }) }
 async function loadSlides() { slides.value = await api<Row[]>(`/imports/${segment(activeId.value)}/slides`, { timeout: 120000 }) }
-watch(activeTab, async tab => { if (!activeId.value) return; try { if (tab === 'links' && !links.value.length) await loadLinks(); if (tab === 'slides' && !slides.value.length) await loadSlides() } catch (failure) { error.value = errorText(failure) } })
+async function loadTabData(tab: string) {
+  if (!activeId.value) return
+  if (tab === 'issues' && !issues.value.length) await loadIssues()
+  else if ((tab === 'items' || tab === 'diff') && !items.value.length) await loadItems()
+  else if (tab === 'links' && !links.value.length) await loadLinks()
+  else if (tab === 'slides' && !slides.value.length) await loadSlides()
+}
+watch(activeTab, async tab => { try { await loadTabData(tab) } catch (failure) { error.value = errorText(failure) } })
+watch([issueSeverity, keyword], () => { issuePage.value = 1; itemPage.value = 1 })
+watch([itemType, itemState, itemAction], () => { itemPage.value = 1 })
 async function refresh() { if (activeId.value) await openBatch(activeId.value); await loadBatchesOnly() }
 async function loadBatchesOnly() { try { batches.value = await api<Row[]>('/imports?limit=100') } catch { /* keep previous */ } }
 function pickFiles(event: Event) { uploadFiles.value = [...((event.target as HTMLInputElement).files || [])] }
@@ -174,25 +192,25 @@ onMounted(loadBatches)
 
     <div class="tabs module-tabs">
       <button v-for="[key, title] in tabs" :key="key" :aria-pressed="activeTab === key" @click="activeTab = key">{{ title }}
-        <small v-if="key === 'issues'">({{ issues.length }})</small><small v-if="key === 'items'">({{ items.length }})</small></button>
+        <small v-if="key === 'issues'">({{ detail.issueCount }})</small><small v-if="key === 'items'">({{ detail.itemCount }})</small></button>
     </div>
 
     <section v-if="activeTab === 'issues'" class="panel">
       <div class="filter"><div class="search"><Search :size="16" /><input v-model="keyword" placeholder="搜索问题说明" /></div>
         <select v-model="issueSeverity"><option value="">全部级别</option><option value="ERROR">阻断 ERROR</option><option value="REVIEW">待确认 REVIEW</option><option value="INFO">提示 INFO</option></select></div>
       <div class="table-scroll"><table><thead><tr><th>级别</th><th>规则</th><th>问题说明</th><th>定位</th><th>状态</th><th>处理</th></tr></thead>
-        <tbody><tr v-for="issue in filteredIssues.slice(0, 500)" :key="issue.id">
+        <tbody><tr v-for="issue in pagedIssues" :key="issue.id">
           <td><span class="chip" :class="issue.severity === 'ERROR' ? 'chip-danger' : issue.severity === 'REVIEW' ? 'chip-warning' : 'chip-neutral'">{{ issue.severity }}</span></td>
           <td>{{ issue.ruleCode }}</td><td>{{ issue.message }}<small v-if="issue.detail">{{ text(issue.detail) }}</small></td>
           <td><small>表 {{ issue.sheetId?.slice(0, 6) || '—' }} · 行 {{ issue.rowNo ?? '—' }} · 页 {{ issue.pageNo ?? '—' }}</small></td><td>{{ label(issue.state) }}</td>
           <td><template v-if="issue.state === 'OPEN' && canEdit"><div class="button-row"><button class="button" :disabled="busy === issue.id" @click="decide(issue, 'RESOLVE')">确认</button><button v-if="issue.itemId" class="button" :disabled="busy === issue.id" @click="decide(issue, 'KEEP_ITEM')">保留资产</button><button v-if="issue.itemId" class="button" :disabled="busy === issue.id" @click="decide(issue, 'SKIP_ITEM')">跳过</button></div></template></td>
         </tr></tbody></table></div>
-      <p class="muted">显示前 {{ Math.min(filteredIssues.length, 500) }} / {{ filteredIssues.length }} 条问题。</p>
+      <Pagination :page="issuePage" :page-size="pageSize" :total="filteredIssues.length" @update:page="issuePage = $event" @update:page-size="value => { pageSize = value; issuePage = 1 }" />
     </section>
 
     <section v-else-if="activeTab === 'diff'" class="panel">
       <div class="table-scroll"><table><thead><tr><th>类型</th><th>编码</th><th>名称</th><th>动作</th><th>状态</th><th>来源位置</th></tr></thead>
-        <tbody><tr v-for="item in items.filter(row => ['NEW','UPDATE','DELETE'].includes(row.action) && row.state === 'READY')" :key="item.id"><td>{{ label(item.type) }}</td><td>{{ item.code }}</td><td>{{ item.name }}</td><td>{{ item.action }}</td><td>{{ label(item.state) }}</td><td><small>行 {{ item.rowNo ?? '—' }}</small></td></tr></tbody></table></div>
+        <tbody><tr v-for="item in items.filter(row => ['NEW','UPDATE','DELETE'].includes(row.action) && row.state === 'READY').slice(0, 200)" :key="item.id"><td>{{ label(item.type) }}</td><td>{{ item.code }}</td><td>{{ item.name }}</td><td>{{ item.action }}</td><td>{{ label(item.state) }}</td><td><small>行 {{ item.rowNo ?? '—' }}</small></td></tr></tbody></table></div>
     </section>
 
     <section v-else-if="activeTab === 'items'" class="panel">
@@ -201,15 +219,15 @@ onMounted(loadBatches)
         <select v-model="itemAction"><option value="">全部动作</option><option value="NEW">新增</option><option value="UPDATE">更新</option><option value="UNCHANGED">无变化</option><option value="DELETE">标记删除</option><option value="SKIP">跳过</option></select>
         <select v-model="itemState"><option value="">全部状态</option><option value="READY">就绪</option><option value="UNCHANGED">无变化</option><option value="BLOCKED">阻断</option><option value="SKIPPED">已跳过</option></select></div>
       <div class="table-scroll"><table><thead><tr><th>类型</th><th>编码</th><th>名称</th><th>动作</th><th>状态</th><th>标记</th><th>原值摘要</th></tr></thead>
-        <tbody><tr v-for="item in filteredItems.slice(0, 1000)" :key="item.id" class="clickable-row" @click="selectedItem = item"><td>{{ label(item.type) }}</td><td>{{ item.code }}</td><td>{{ item.name }}</td><td>{{ item.action }}</td><td>{{ label(item.state) }}</td><td>{{ item.issueCount || 0 }}</td><td><small>{{ item.attributes?.sourceCode || item.attributes?.orderNo || '—' }}</small></td></tr></tbody></table></div>
-      <p class="muted">显示前 {{ Math.min(filteredItems.length, 1000) }} / {{ filteredItems.length }} 项。</p>
+        <tbody><tr v-for="item in pagedItems" :key="item.id" class="clickable-row" @click="selectedItem = item"><td>{{ label(item.type) }}</td><td>{{ item.code }}</td><td>{{ item.name }}</td><td>{{ item.action }}</td><td>{{ label(item.state) }}</td><td>{{ item.issueCount || 0 }}</td><td><small>{{ item.attributes?.sourceCode || item.attributes?.orderNo || '—' }}</small></td></tr></tbody></table></div>
+      <Pagination :page="itemPage" :page-size="pageSize" :total="filteredItems.length" @update:page="itemPage = $event" @update:page-size="value => { pageSize = value; itemPage = 1 }" />
       <div v-if="selectedItem" class="detail-box"><h4>{{ selectedItem.name }} <small>{{ selectedItem.code }} · {{ selectedItem.action }} · {{ label(selectedItem.state) }}</small></h4><pre>{{ JSON.stringify(selectedItem.attributes, null, 2) }}</pre></div>
     </section>
 
     <section v-else-if="activeTab === 'links'" class="panel">
       <div class="table-scroll"><table><thead><tr><th>来源资产</th><th>关系</th><th>关系 ID</th><th>目标</th><th>状态</th><th>来源标记</th></tr></thead>
-        <tbody><tr v-for="link in links.slice(0, 1500)" :key="link.id"><td>{{ link.sourceName }}<small>{{ label(link.sourceType) }}</small></td><td>{{ link.relationType }}<small>{{ link.relationName }}</small></td><td>{{ link.sourceRelationId || '—' }}</td><td>{{ link.targetName || link.targetRef || '—' }}<small>{{ label(link.targetType) }}</small></td><td>{{ label(link.state) }}</td><td>{{ link.sourceLoc }}</td></tr></tbody></table></div>
-      <p class="muted">显示前 {{ Math.min(links.length, 1500) }} / {{ links.length }} 条关系。</p>
+        <tbody><tr v-for="link in pagedLinks" :key="link.id"><td>{{ link.sourceName }}<small>{{ label(link.sourceType) }}</small></td><td>{{ link.relationType }}<small>{{ link.relationName }}</small></td><td>{{ link.sourceRelationId || '—' }}</td><td>{{ link.targetName || link.targetRef || '—' }}<small>{{ label(link.targetType) }}</small></td><td>{{ label(link.state) }}</td><td>{{ link.sourceLoc }}</td></tr></tbody></table></div>
+      <Pagination :page="linkPage" :page-size="pageSize" :total="links.length" @update:page="linkPage = $event" @update:page-size="value => { pageSize = value; linkPage = 1 }" />
     </section>
 
     <section v-else-if="activeTab === 'files'" class="panel">
@@ -226,8 +244,8 @@ onMounted(loadBatches)
 
     <section v-else-if="activeTab === 'slides'" class="panel">
       <div class="table-scroll"><table><thead><tr><th>页面</th><th>文件</th><th>标题</th><th>类型</th><th>文本预览</th></tr></thead>
-        <tbody><tr v-for="slide in slides.slice(0, 300)" :key="slide.id" class="clickable-row" @click="expandedSlide = expandedSlide === slide.id ? '' : slide.id"><td>{{ slide.pageNo }}</td><td>{{ slide.fileName }}</td><td>{{ slide.title || '（无标题）' }}</td><td>{{ slide.pageKind }}</td><td><small>{{ String(slide.textContent || '').slice(0, expandedSlide === slide.id ? 2000 : 140) }}</small></td></tr></tbody></table></div>
-      <p class="muted">显示前 {{ Math.min(slides.length, 300) }} / {{ slides.length }} 页；点击行展开完整文本。</p>
+        <tbody><tr v-for="slide in pagedSlides" :key="slide.id" class="clickable-row" @click="expandedSlide = expandedSlide === slide.id ? '' : slide.id"><td>{{ slide.pageNo }}</td><td>{{ slide.fileName }}</td><td>{{ slide.title || '（无标题）' }}</td><td>{{ slide.pageKind }}</td><td><small>{{ String(slide.textContent || '').slice(0, expandedSlide === slide.id ? 2000 : 140) }}</small></td></tr></tbody></table></div>
+      <Pagination :page="slidePage" :page-size="pageSize" :total="slides.length" @update:page="slidePage = $event" @update:page-size="value => { pageSize = value; slidePage = 1 }" />
     </section>
 
     <section v-else-if="activeTab === 'reviews'" class="panel">

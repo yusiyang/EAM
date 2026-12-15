@@ -4,6 +4,8 @@ import static com.eam.core.CoreData.*;
 
 import com.eam.security.Access.CurrentUser;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -27,6 +29,8 @@ class Reports {
 
     record Overview(int assetCount, long pendingCount, int baselineCount, long riskCount, Map<String, Object> counts,
                     List<Governance.Change> recent, String baselineId, String orgId, OffsetDateTime asOf) {}
+    record ApprovalItem(String id, String source, String title, String status, String author, String authorId,
+                        OffsetDateTime createdAt, String link, int itemCount, int linkCount, int issueCount, String round) {}
     record Export(String kind, String csv) {}
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -43,9 +47,60 @@ class Reports {
         var statuses = new LinkedHashMap<String, Long>();
         changes.forEach(change -> statuses.merge(change.status(), 1L, Long::sum));
         long pending = statuses.getOrDefault(Governance.PENDING_REVIEW, 0L);
+        if (Governance.canReadAll(actor)) {
+            pending += countInReview("eam_import_batch", org) + countInReview("eam_er_import", org);
+        }
         return new Overview(assets.size(), pending, releases.baselines(org).size(), riskCount(org),
                 Map.of("assetsByDomain", domains, "changesByStatus", statuses), changes.stream().limit(8).toList(),
                 baseline, org, now());
+    }
+
+    private long countInReview(String table, String org) {
+        String safe = "eam_er_import".equals(table) ? "eam_er_import" : "eam_import_batch";
+        return data.jdbc.queryForObject("SELECT COUNT(*) FROM " + safe + " WHERE org_id = ? AND state = 'IN_REVIEW'", Long.class, org);
+    }
+
+    List<ApprovalItem> approvals(CurrentUser actor) {
+        if (!Governance.canReadAll(actor)) return List.of();
+        String org = actor.orgId();
+        var items = new ArrayList<ApprovalItem>();
+        for (var change : governance.changes(actor)) {
+            if (Governance.PENDING_REVIEW.equals(change.status()) && !actor.id().equals(change.authorId())) {
+                items.add(new ApprovalItem(change.id(), "CHANGE", change.name() == null || change.name().isBlank() ? change.reason() : change.name(),
+                        change.status(), change.author(), change.authorId(), change.createdAt(), "/governance?change=" + change.id(),
+                        1, 0, 0, String.valueOf(change.round())));
+            }
+        }
+        data.jdbc.query("""
+                SELECT b.id, b.source_set, b.package_version, b.state, b.creator_id, b.created_at, b.item_count, b.link_count,
+                    b.issue_count, u.display_name
+                FROM eam_import_batch b LEFT JOIN eam_user u ON u.id = b.creator_id
+                WHERE b.org_id = ? AND b.state = 'IN_REVIEW' ORDER BY b.created_at DESC
+                """, rs -> {
+            String version = rs.getString("package_version");
+            String title = rs.getString("source_set") + (version == null || version.isBlank() ? "" : " · " + version);
+            String author = rs.getString("display_name");
+            items.add(new ApprovalItem(rs.getString("id"), "IMPORT", title, rs.getString("state"),
+                    author == null ? rs.getString("creator_id") : author, rs.getString("creator_id"),
+                    rs.getObject("created_at", OffsetDateTime.class), "/imports?batch=" + rs.getString("id"),
+                    rs.getInt("item_count"), rs.getInt("link_count"), rs.getInt("issue_count"), null));
+        }, org);
+        data.jdbc.query("""
+                SELECT b.id, b.source_set, b.package_version, b.state, b.creator_id, b.created_at, b.card_count, b.edge_count,
+                    b.issue_count, b.round_number, u.display_name
+                FROM eam_er_import b LEFT JOIN eam_user u ON u.id = b.creator_id
+                WHERE b.org_id = ? AND b.state = 'IN_REVIEW' ORDER BY b.created_at DESC
+                """, rs -> {
+            String version = rs.getString("package_version");
+            String title = "ER图 · " + rs.getString("source_set") + (version == null || version.isBlank() ? "" : " · " + version);
+            String author = rs.getString("display_name");
+            items.add(new ApprovalItem(rs.getString("id"), "ER_IMPORT", title, rs.getString("state"),
+                    author == null ? rs.getString("creator_id") : author, rs.getString("creator_id"),
+                    rs.getObject("created_at", OffsetDateTime.class), "/er?tab=batches&batch=" + rs.getString("id"),
+                    rs.getInt("card_count"), rs.getInt("edge_count"), rs.getInt("issue_count"), String.valueOf(rs.getInt("round_number"))));
+        }, org);
+        items.sort(Comparator.comparing(ApprovalItem::createdAt, Comparator.nullsLast(Comparator.reverseOrder())));
+        return items;
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)

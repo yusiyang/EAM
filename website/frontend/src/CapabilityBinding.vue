@@ -1,21 +1,21 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { RefreshCw, Save, ShieldCheck } from 'lucide-vue-next'
-import { api, errorText, getList, sameId, type Asset, type Edge, type GraphData } from './api'
-import { label, useResource } from './ui'
+import { api, errorText, sameId, type Asset } from './api'
+import { label } from './ui'
 import ResourceState from './ResourceState.vue'
 import Status from './Status.vue'
 
-const graph = useResource<GraphData>({ nodes: [], edges: [] })
+const applications = ref<Asset[]>([]), capabilities = ref<Asset[]>([])
+const appRelations = ref<{ targetId: string; type: string }[]>([])
+const busy = ref(false), loadError = ref('')
 const selected = ref('')
 const bound = ref<string[]>([])
 const saving = ref(false), scoring = ref(false), feedback = ref(''), failure = ref('')
-const applications = computed(() => graph.data.value.nodes.filter((node: Asset) => node.domain === 'APPLICATION' && ['SYSTEM', 'SERVICE'].includes(node.type)))
-const capabilities = computed(() => graph.data.value.nodes.filter((node: Asset) => node.domain === 'BUSINESS' && node.type === 'CAPABILITY'))
 const app = computed(() => applications.value.find((node: Asset) => sameId(node.id, selected.value)) || null)
 const boundCount = computed(() => bound.value.length)
 const coverage = computed(() => capabilities.value.length ? Math.round(boundCount.value / capabilities.value.length * 100) : 0)
-const dependencies = computed(() => app.value ? graph.data.value.edges.filter((edge: Edge) => sameId(edge.sourceId, app.value?.id) && edge.type !== 'SUPPORTS').length : 0)
+const dependencies = computed(() => appRelations.value.filter(edge => edge.type !== 'SUPPORTS').length)
 const score = computed(() => {
   const ownership = app.value?.attributes?.owner ? 100 : 60
   const dependencyScore = Math.max(40, 100 - dependencies.value * 8)
@@ -23,15 +23,36 @@ const score = computed(() => {
 })
 const grade = computed(() => score.value >= 85 ? '优秀' : score.value >= 70 ? '良好' : score.value >= 55 ? '预警' : '高危')
 
-async function load() {
-  await graph.load(() => api('/modeling/graph'))
-  if (!selected.value && applications.value.length) select(applications.value[0].id)
+async function loadAllAssets(query: string) {
+  const all: Asset[] = []
+  for (let page = 1; page <= 100; page++) {
+    const result = await api<{ items: Asset[]; total: number }>(`/modeling/assets?${query}&page=${page}&pageSize=200`)
+    all.push(...(result.items || []))
+    if (all.length >= (result.total || 0) || !(result.items || []).length) break
+    await new Promise(resolve => requestAnimationFrame(() => resolve(null)))
+  }
+  return all
 }
-function select(id: unknown) {
+async function load() {
+  busy.value = true; loadError.value = ''
+  try {
+    const [apps, caps] = await Promise.all([
+      loadAllAssets('domain=APPLICATION&types=SYSTEM,SERVICE'),
+      loadAllAssets('domain=BUSINESS&types=CAPABILITY'),
+    ])
+    applications.value = apps
+    capabilities.value = caps
+    if (!selected.value && applications.value.length) await select(applications.value[0].id)
+  } catch (failure) { loadError.value = errorText(failure) } finally { busy.value = false }
+}
+async function select(id: unknown) {
   selected.value = String(id)
   feedback.value = ''; failure.value = ''
-  const target = applications.value.find((node: Asset) => sameId(node.id, id))
-  bound.value = target ? graph.data.value.edges.filter((edge: Edge) => sameId(edge.sourceId, target.id) && edge.type === 'SUPPORTS').map((edge: Edge) => String(edge.targetId)).filter((id: string) => capabilities.value.some((capability: Asset) => sameId(capability.id, id))) : []
+  try {
+    const rels = await api<{ targetId: string; type: string }[]>(`/modeling/relations?assetId=${encodeURIComponent(String(id))}`)
+    appRelations.value = rels.map(edge => ({ targetId: String(edge.targetId), type: edge.type }))
+    bound.value = appRelations.value.filter(edge => edge.type === 'SUPPORTS').map(edge => edge.targetId).filter(targetId => capabilities.value.some(capability => sameId(capability.id, targetId)))
+  } catch (error) { failure.value = errorText(error); appRelations.value = []; bound.value = [] }
 }
 function toggle(id: string) {
   bound.value = bound.value.includes(id) ? bound.value.filter(item => item !== id) : [...bound.value, id]
@@ -40,9 +61,7 @@ async function saveBinding() {
   if (!app.value || saving.value) return
   saving.value = true; failure.value = ''; feedback.value = ''
   try {
-    const relations = graph.data.value.edges
-      .filter((edge: Edge) => sameId(edge.sourceId, app.value?.id) && edge.type !== 'SUPPORTS')
-      .map((edge: Edge) => ({ targetId: String(edge.targetId), type: edge.type }))
+    const relations = appRelations.value.filter(edge => edge.type !== 'SUPPORTS').map(edge => ({ targetId: edge.targetId, type: edge.type }))
     for (const id of bound.value) relations.push({ targetId: id, type: 'SUPPORTS' })
     const draft = await api<{ id: string; revision: number }>('/modeling/drafts', { method: 'POST', body: { assetId: app.value.id, name: app.value.name, attributes: app.value.attributes } })
     const edited = await api<{ revision: number }>(`/modeling/drafts/${draft.id}`, { method: 'PATCH', body: { revision: draft.revision, name: app.value.name, attributes: app.value.attributes, relations } })
@@ -66,8 +85,8 @@ onMounted(load)
 
 <template>
   <section class="panel">
-    <div class="panel-heading"><div><h2>应用能力绑定与评分</h2><p>选择应用系统，绑定其承载的业务能力，并生成覆盖评分。</p></div><button class="button icon-button" aria-label="刷新" :disabled="graph.busy.value" @click="load"><RefreshCw :size="16" /></button></div>
-    <ResourceState :busy="graph.busy.value" :error="graph.error.value" @retry="load">
+    <div class="panel-heading"><div><h2>应用能力绑定与评分</h2><p>选择应用系统，绑定其承载的业务能力，并生成覆盖评分。</p></div><button class="button icon-button" aria-label="刷新" :disabled="busy" @click="load"><RefreshCw :size="16" /></button></div>
+    <ResourceState :busy="busy" :error="loadError" @retry="load">
       <div class="binding-layout">
         <div class="binding-main">
           <div class="filter"><label class="field"><span>应用系统</span><select :value="selected" aria-label="应用系统" @change="select(($event.target as HTMLSelectElement).value)"><option v-for="item in applications" :key="item.id" :value="String(item.id)">{{ item.name }} · {{ item.code }}</option></select></label><span class="muted">已绑定 {{ boundCount }} / {{ capabilities.length }} 项能力</span></div>

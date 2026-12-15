@@ -7,7 +7,6 @@ import {
   RefreshCw, Route, Server, Settings2, ShieldAlert, Star, Workflow,
 } from 'lucide-vue-next'
 import { api, errorText, getList, sameId, segment, user, type Data, type RecordRow } from '../api'
-import ArchitectureGraph from '../ArchitectureGraph.vue'
 import { favorites } from '../favorites'
 import { domainLabels, label, time } from '../ui'
 import Chart from '../Chart.vue'
@@ -24,10 +23,12 @@ interface Overview {
   asOf?: string
 }
 interface AuditRow extends Data { id?: string; action?: string; actor?: string; entityType?: string; entityId?: string; createdAt?: string }
+interface ApprovalItem { id: string; source: string; title: string; status: string; author: string; authorId?: string; createdAt?: string; link: string; itemCount?: number; linkCount?: number; issueCount?: number; round?: string }
 
 const route = useRoute()
 const overview = ref<Overview | null>(null)
 const changes = ref<RecordRow[]>([])
+const approvals = ref<ApprovalItem[]>([])
 const risks = ref<RecordRow[]>([])
 const projects = ref<RecordRow[]>([])
 const retirements = ref<RecordRow[]>([])
@@ -69,6 +70,13 @@ function actionable(change: RecordRow) {
     && Number.isInteger(change.round) && Number(change.round) > 0
 }
 const pendingChanges = computed(() => changes.value.filter(actionable))
+const pendingApprovals = computed<ApprovalItem[]>(() => approvals.value.length ? approvals.value : pendingChanges.value.map(change => ({
+  id: String(change.id), source: 'CHANGE', title: String(change.name || change.reason || change.id), status: String(change.status),
+  author: String(change.author || ''), authorId: String(change.authorId || ''), createdAt: change.createdAt ? String(change.createdAt) : undefined,
+  link: `/governance?change=${change.id}`, round: String(change.round ?? ''),
+})))
+const importApprovals = computed(() => approvals.value.filter(item => item.source !== 'CHANGE'))
+const sourceLabel = (source: string) => ({ CHANGE: '架构变更', IMPORT: '六模型导入', ER_IMPORT: 'ER图导入' } as Record<string, string>)[source] || source
 const returnedChanges = computed(() => changes.value.filter(change => change.status === 'RETURNED' && sameId(change.authorId, user.value?.id)))
 const projectsInReview = computed(() => catalogReviewer.value ? projects.value.filter(project => project.status === 'PRE_REVIEW') : [])
 const retirementsInReview = computed(() => catalogReviewer.value ? retirements.value.filter(item => item.status === 'IN_REVIEW') : [])
@@ -79,7 +87,7 @@ const myRemediations = computed(() => remediations.value.filter(item => {
     && [actor.id, actor.username, actor.displayName].some(value => sameId(value, item.data?.owner))
 }))
 const todoRows = computed(() => [
-  { label: '架构变更审批', count: pendingChanges.value.length, to: { path: route.path, query: { tab: 'pending' } }, icon: ClipboardCheck },
+  { label: '我的审批', count: pendingApprovals.value.length, to: { path: route.path, query: { tab: 'pending' } }, icon: ClipboardCheck },
   { label: '项目立项预审', count: projectsInReview.value.length, to: '/projects', icon: FolderOpen },
   { label: '风险整改工单', count: myRemediations.value.length, to: '/governance?tab=remediations', icon: ShieldAlert },
   { label: '资产处置审批', count: retirementsInReview.value.length, to: '/governance?tab=retirements', icon: Layers3 },
@@ -209,9 +217,10 @@ async function load() {
   busy.value = true
   error.value = ''
   try {
-    const [summary, changeRows, riskRows, projectRows, retirementRows, auditRows, releases, tasks] = await Promise.all([
+    const [summary, changeRows, approvalRows, riskRows, projectRows, retirementRows, auditRows, releases, tasks] = await Promise.all([
       api<Overview>('/workbench/overview'),
       getList<RecordRow>('/governance/changes'),
+      getList<ApprovalItem>('/workbench/approvals'),
       getList<RecordRow>('/operations/risks'),
       getList<RecordRow>('/projects'),
       getList<RecordRow>('/operations/retirements'),
@@ -225,6 +234,7 @@ async function load() {
     selectedIds.value = []
     overview.value = summary
     changes.value = changeRows
+    approvals.value = approvalRows
     risks.value = riskRows
     projects.value = projectRows
     retirements.value = retirementRows
@@ -260,9 +270,18 @@ onMounted(load)
 
   <ResourceState :busy="busy && !overview" :error="error" @retry="load">
     <section v-if="pendingTab" class="panel">
-      <div class="panel-heading"><div><h2>评审待办</h2><p>当前等待处理的架构变更工单。</p></div><RouterLink to="/governance" class="link">全部工单</RouterLink></div>
-      <div v-if="pendingChanges.length" class="table-scroll"><table><thead><tr><th>变更资产</th><th>状态</th><th>轮次</th><th>申请人</th><th>提交时间</th></tr></thead><tbody><tr v-for="change in pendingChanges" :key="change.id"><td><RouterLink class="link row-name" :to="{ path: '/governance', query: { change: change.id } }">{{ change.name || change.id }}</RouterLink><small>{{ change.reason }}</small></td><td><Status :value="change.status" /></td><td>{{ change.round }}</td><td>{{ change.author }}</td><td>{{ time(change.createdAt) }}</td></tr></tbody></table></div>
-      <p v-else class="empty-mini">当前没有待评审工单。</p>
+      <div class="panel-heading"><div><h2>我的审批</h2><p>当前等待处理的架构变更、六模型导入与 ER 图评审批次。</p></div><RouterLink to="/governance" class="link">全部工单</RouterLink></div>
+      <div v-if="pendingApprovals.length" class="table-scroll"><table><thead><tr><th>类型</th><th>待审批内容</th><th>状态</th><th>提交人</th><th>规模</th><th>提交时间</th><th>操作</th></tr></thead><tbody>
+        <tr v-for="item in pendingApprovals" :key="`${item.source}-${item.id}`">
+          <td><span class="chip chip-neutral">{{ sourceLabel(item.source) }}</span></td>
+          <td><RouterLink class="link row-name" :to="item.link">{{ item.title }}</RouterLink><small v-if="item.round">第 {{ item.round }} 轮</small></td>
+          <td><Status :value="item.status" /></td><td>{{ item.author || '—' }}</td>
+          <td><small>{{ item.source === 'CHANGE' ? '1 项资产变更' : `${item.itemCount || 0} 项 / ${item.linkCount || 0} 关系 / ${item.issueCount || 0} 问题` }}</small></td>
+          <td>{{ time(item.createdAt) }}</td>
+          <td><RouterLink class="button primary" :to="item.link">进入评审</RouterLink></td>
+        </tr>
+      </tbody></table></div>
+      <p v-else class="empty-mini">当前没有待审批内容。</p>
     </section>
 
     <section class="kpi-grid" aria-label="架构资产概况">
@@ -284,7 +303,6 @@ onMounted(load)
             <Chart :option="trendOption" height="238px" label="近六个月变更提交与发布趋势" />
           </section>
         </div>
-        <ArchitectureGraph :refresh="refresh" />
       </div>
 
       <aside class="dash-rail">
@@ -362,6 +380,12 @@ onMounted(load)
     <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
     <p v-if="batchError" class="inline-error" role="alert">{{ batchError }}</p>
     <div class="table-scroll"><table><thead><tr><th>选择</th><th>变更资产</th><th>状态</th><th>申请人</th><th>提交时间</th></tr></thead><tbody><tr v-for="row in approvalRows" :key="row.id"><td><input v-if="approvalTab === 'pending' && actionable(row)" :disabled="batchBusy || busy || !!error" v-model="selectedIds" type="checkbox" :value="String(row.id)" :aria-label="`选择 ${row.name}`"></td><td><RouterLink class="link" :to="{ path: '/governance', query: { change: row.id } }">{{ row.name || row.id }}</RouterLink><small>{{ row.reason }}</small></td><td><Status :value="row.status" /></td><td>{{ row.author }}</td><td>{{ time(row.createdAt) }}</td></tr><tr v-if="!approvalRows.length"><td colspan="5" class="muted">该分类暂无工单。</td></tr></tbody></table></div>
+    <template v-if="approvalTab === 'pending' && importApprovals.length">
+      <h4 style="margin: 14px 0 6px;">六模型导入与 ER 图评审批次</h4>
+      <div class="table-scroll"><table><thead><tr><th>类型</th><th>待审批批次</th><th>状态</th><th>提交人</th><th>规模</th><th>提交时间</th><th>操作</th></tr></thead><tbody>
+        <tr v-for="item in importApprovals" :key="item.id"><td><span class="chip chip-neutral">{{ sourceLabel(item.source) }}</span></td><td>{{ item.title }}</td><td><Status :value="item.status" /></td><td>{{ item.author }}</td><td><small>{{ item.itemCount || 0 }} 项 / {{ item.linkCount || 0 }} 关系 / {{ item.issueCount || 0 }} 问题</small></td><td>{{ time(item.createdAt) }}</td><td><RouterLink class="button primary" :to="item.link">去评审</RouterLink></td></tr>
+      </tbody></table></div>
+    </template>
     <div class="dialog-actions">
       <button class="button" :disabled="batchBusy" @click="approvalOpen = false">关闭</button>
       <template v-if="reviewer && approvalTab === 'pending' && !error">

@@ -298,6 +298,11 @@ class CoreController {
         return reports.overview(Access.user());
     }
 
+    @GetMapping("/workbench/approvals")
+    List<Reports.ApprovalItem> approvals() {
+        return reports.approvals(Access.user());
+    }
+
     @GetMapping("/reporting/exports")
     ResponseEntity<byte[]> export(@RequestParam String kind) {
         var report = reports.export(Access.user(), kind);

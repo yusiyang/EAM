@@ -270,3 +270,10 @@ tr.selected { background: var(--selected-surface); box-shadow: inset 3px 0 0 var
   .app-shell .quick-rail.side-nav { position: fixed; left: 0; top: 60px; bottom: 0; height: auto; z-index: 45; }
   .nav-mobile-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 8px; border-bottom: 1px solid var(--line); margin-bottom: 2px; }
 }
+
+.global-loading-bar { position: fixed; left: 0; top: 0; right: 0; height: 3px; z-index: 120; background: linear-gradient(90deg, transparent, #fff3, transparent); overflow: hidden; pointer-events: none; }
+.global-loading-bar::after { content: ''; position: absolute; inset: 0; width: 38%; background: #fff; animation: eam-loading 1.1s ease-in-out infinite; opacity: .85; }
+@keyframes eam-loading { 0% { transform: translateX(-120%); } 100% { transform: translateX(360%); } }
+.nav-module-toggle { border: 0; background: none; cursor: pointer; text-align: left; font-family: inherit; }
+.nav-chevron { margin-left: auto; color: var(--muted); transition: transform .16s ease; flex: 0 0 auto; }
+.nav-chevron.open { transform: rotate(180deg); }

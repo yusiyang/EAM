@@ -130,6 +130,10 @@ class ErImportFlowTest {
                         .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(Map.of("action", "SUBMIT"))))
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk()));
         assertThat(submitted.path("state").asText()).isEqualTo("IN_REVIEW");
+        JsonNode pendingApprovals = node(mvc.perform(get(API + "/workbench/approvals").header(HttpHeaders.AUTHORIZATION, "Bearer " + reviewer)));
+        assertThat(pendingApprovals.findValuesAsText("source")).contains("ER_IMPORT");
+        JsonNode reviewerOverview = node(mvc.perform(get(API + "/workbench/overview").header(HttpHeaders.AUTHORIZATION, "Bearer " + reviewer)));
+        assertThat(reviewerOverview.path("pendingCount").asLong()).isGreaterThanOrEqualTo(1);
         // Self review endpoint is rejected for designer role before create check.
         mvc.perform(post(API + "/er/imports/" + batchId + "/reviews").header(HttpHeaders.AUTHORIZATION, "Bearer " + designer)
                         .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(Map.of("decision", "APPROVE"))))

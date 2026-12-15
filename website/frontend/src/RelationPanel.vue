@@ -17,6 +17,10 @@ const relations = ref<ModelRelation[]>([]), erRelations = ref<ErRelation[]>([]),
 const busy = ref(false), error = ref('')
 const relationLimit = ref(12)
 const erLimit = ref(20)
+const chartSvg = ref<SVGSVGElement | null>(null)
+const nodePositions = ref<Record<string, { x: number; y: number }>>({})
+const zoom = ref(1), panX = ref(0), panY = ref(0)
+let dragState: { mode: 'pan' | 'node'; key?: string; startX: number; startY: number; originX: number; originY: number; moved: boolean } | null = null
 
 function query(extra = '') { return `${props.baselineId ? `baselineId=${segment(props.baselineId)}` : ''}${extra ? `&${extra}` : ''}` }
 async function load() {
@@ -62,7 +66,6 @@ const chartNodes = computed(() => {
   map.set(String(props.assetId), { id: String(props.assetId), name: props.assetName || '当前资产', code: '当前资产', type: 'SELF', edge: '' })
   for (const item of relationsWithConstraint.value) {
     if (!item.endpoint.id || map.has(String(item.endpoint.id))) continue
-    if (map.size >= 13) break
     map.set(String(item.endpoint.id), { id: String(item.endpoint.id), name: item.endpoint.name, code: item.endpoint.code, type: item.endpoint.type, edge: label(item.relation.type) })
   }
   for (const er of erRelations.value) {
@@ -72,14 +75,66 @@ const chartNodes = computed(() => {
   }
   return [...map.values()]
 })
-const chartNodesPositioned = computed(() => {
-  const nodes = chartNodes.value, radius = 136, center = 180
-  return nodes.map((node, index) => {
-    if (index === 0) return { ...node, x: center, y: center }
-    const angle = ((index - 1) / Math.max(1, nodes.length - 1)) * Math.PI * 2 - Math.PI / 2
-    return { ...node, x: center + Math.cos(angle) * radius, y: center + Math.sin(angle) * radius }
+const chartNodesPositioned = computed(() => chartNodes.value.map(node => ({ ...node, x: nodePositions.value[node.id]?.x ?? 210, y: nodePositions.value[node.id]?.y ?? 170 })))
+const chartTransform = computed(() => `translate(${210 + panX.value} ${170 + panY.value}) scale(${zoom.value}) translate(-210 -170)`)
+function layoutNodes() {
+  const nodes = chartNodes.value, positions: Record<string, { x: number; y: number }> = {}
+  const centerX = 210, centerY = 170
+  nodes.forEach((node, index) => {
+    if (index === 0) { positions[node.id] = { x: centerX, y: centerY }; return }
+    const zeroBased = index - 1
+    const ring = Math.floor(zeroBased / 12)
+    const ringCount = Math.max(1, Math.min(12, nodes.length - 1 - ring * 12))
+    const slot = zeroBased % 12
+    const radius = Math.min(168, 76 + ring * 48 + Math.min(ringCount, 6) * 4)
+    const angle = (slot / ringCount) * Math.PI * 2 - Math.PI / 2 + ring * 0.38
+    positions[node.id] = { x: centerX + Math.cos(angle) * radius, y: centerY + Math.sin(angle) * radius }
   })
-})
+  nodePositions.value = positions
+  zoom.value = 1; panX.value = 0; panY.value = 0
+}
+watch(() => [props.assetId, chartNodes.value.map(node => node.id).join('|')], layoutNodes, { immediate: true })
+function unitsPerPixel() {
+  const rect = chartSvg.value?.getBoundingClientRect()
+  if (!rect?.width || !rect?.height) return 1
+  return 1 / Math.min(rect.width / 420, rect.height / 340)
+}
+function onBackgroundDown(event: PointerEvent) {
+  if (event.button !== 0) return
+  dragState = { mode: 'pan', startX: event.clientX, startY: event.clientY, originX: panX.value, originY: panY.value, moved: false }
+  chartSvg.value?.setPointerCapture?.(event.pointerId)
+}
+function onNodeDown(event: PointerEvent, node: { id: string }) {
+  if (event.button !== 0) return
+  event.stopPropagation()
+  const position = nodePositions.value[node.id] || { x: 210, y: 170 }
+  dragState = { mode: 'node', key: node.id, startX: event.clientX, startY: event.clientY, originX: position.x, originY: position.y, moved: false }
+  chartSvg.value?.setPointerCapture?.(event.pointerId)
+}
+function onPointerMove(event: PointerEvent) {
+  if (!dragState) return
+  const dx = (event.clientX - dragState.startX) * unitsPerPixel()
+  const dy = (event.clientY - dragState.startY) * unitsPerPixel()
+  if (Math.abs(dx) + Math.abs(dy) > 1.5) dragState.moved = true
+  if (dragState.mode === 'pan') { panX.value = dragState.originX + dx; panY.value = dragState.originY + dy }
+  else if (dragState.key) {
+    nodePositions.value = { ...nodePositions.value, [dragState.key]: { x: dragState.originX + dx / zoom.value, y: dragState.originY + dy / zoom.value } }
+  }
+}
+function onPointerUp(event: PointerEvent) {
+  const state = dragState
+  dragState = null
+  chartSvg.value?.releasePointerCapture?.(event.pointerId)
+  if (state?.mode === 'node' && !state.moved && state.key) {
+    const node = chartNodes.value.find(item => item.id === state.key)
+    if (node) selectNeighbor(node)
+  }
+}
+function onWheel(event: WheelEvent) {
+  event.preventDefault()
+  zoom.value = Math.min(3, Math.max(0.45, zoom.value * (event.deltaY < 0 ? 1.12 : 0.9)))
+}
+function zoomBy(factor: number) { zoom.value = Math.min(3, Math.max(0.45, zoom.value * factor)) }
 function selectNeighbor(node: { id: string; name: string; type: string; code: string }) {
   if (node.id === String(props.assetId)) return
   const domain = node.type === 'ENTITY' || node.type === 'BUSINESS_OBJECT' || node.type === 'PROCESS' || node.type === 'DOMAIN' ? 'BUSINESS' : 'BUSINESS'
@@ -94,14 +149,23 @@ function clip(value: string, max = 10) { return value.length > max ? value.slice
     <p v-if="error" class="inline-error">{{ error }}</p>
     <template v-if="!busy || relations.length || erRelations.length">
       <div v-if="chartNodes.length > 1" class="relation-chart" aria-label="关联关系图">
-        <svg viewBox="0 0 360 360" role="img">
-          <line v-for="node in chartNodesPositioned.slice(1)" :key="`line-${node.id}`" :x1="180" :y1="180" :x2="node.x" :y2="node.y" stroke="#a9b7c1" stroke-width="1.4" />
-          <g v-for="node in chartNodesPositioned" :key="node.id" class="chart-node" :class="{ center: node.id === String(assetId) }" @click="selectNeighbor(node)">
-            <circle :cx="node.x" :cy="node.y" :r="node.id === String(assetId) ? 31 : 24" :fill="node.id === String(assetId) ? '#11685f' : '#ffffff'" stroke="#11685f" stroke-width="1.6" />
-            <text :x="node.x" :y="node.y + 4" text-anchor="middle" :fill="node.id === String(assetId) ? '#fff' : '#23343f'">{{ clip(node.name, node.id === String(assetId) ? 5 : 4) }}</text>
-            <title>{{ node.name }} · {{ node.code }} {{ node.edge ? `· ${node.edge}` : '' }}</title>
+        <div class="chart-tools">
+          <button class="chart-btn" aria-label="缩小关系图" @click="zoomBy(0.85)">−</button>
+          <span class="chart-zoom">{{ Math.round(zoom * 100) }}%</span>
+          <button class="chart-btn" aria-label="放大关系图" @click="zoomBy(1.18)">＋</button>
+          <button class="chart-btn chart-reset" @click="layoutNodes">重置布局</button>
+        </div>
+        <svg ref="chartSvg" viewBox="0 0 420 340" preserveAspectRatio="xMidYMid meet" role="img" @wheel.prevent="onWheel" @pointerdown="onBackgroundDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointercancel="onPointerUp">
+          <g :transform="chartTransform">
+            <line v-for="node in chartNodesPositioned.slice(1)" :key="`line-${node.id}`" x1="210" y1="170" :x2="node.x" :y2="node.y" stroke="#a9b7c1" stroke-width="1.2" />
+            <g v-for="node in chartNodesPositioned" :key="node.id" class="chart-node" :class="{ center: node.id === String(assetId) }" :transform="`translate(${node.x} ${node.y})`" @pointerdown="onNodeDown($event, node)">
+              <circle :r="node.id === String(assetId) ? 29 : 23" :fill="node.id === String(assetId) ? '#11685f' : '#ffffff'" stroke="#11685f" stroke-width="1.6" />
+              <text y="3" text-anchor="middle" :fill="node.id === String(assetId) ? '#fff' : '#23343f'">{{ clip(node.name, node.id === String(assetId) ? 5 : 4) }}</text>
+              <title>{{ node.name }} · {{ node.code }} {{ node.edge ? `· ${node.edge}` : '' }}</title>
+            </g>
           </g>
         </svg>
+        <p class="chart-hint">共 {{ chartNodes.length - 1 }} 个关联节点 · 滚轮缩放 · 拖拽空白平移 · 拖拽节点调整位置</p>
       </div>
       <p v-else-if="!busy" class="muted relation-empty">暂无已发布关联关系</p>
       <div v-if="relationsWithConstraint.length" class="relation-cards">
@@ -162,11 +226,18 @@ function clip(value: string, max = 10) { return value.length > max ? value.slice
 <style scoped>
 .relation-panel { display: flex; flex-direction: column; gap: 10px; }
 .relation-heading { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
-.relation-chart { border: 1px solid var(--line); border-radius: var(--radius-panel); background: #fbfcfd; padding: 4px; }
-.relation-chart svg { width: 100%; height: 260px; display: block; }
-.chart-node { cursor: pointer; }
+.relation-chart { border: 1px solid var(--line); border-radius: var(--radius-panel); background: #fbfcfd; padding: 4px; position: relative; }
+.relation-chart svg { width: 100%; height: 300px; display: block; cursor: grab; touch-action: none; user-select: none; }
+.chart-tools { position: absolute; right: 8px; top: 8px; z-index: 2; display: flex; align-items: center; gap: 4px; background: rgba(255,255,255,.92); border: 1px solid var(--line); border-radius: 7px; padding: 2px 4px; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+.chart-btn { border: 0; background: none; color: var(--ink); min-width: 24px; height: 24px; border-radius: 5px; cursor: pointer; font-size: 14px; padding: 0 5px; }
+.chart-btn:hover { background: var(--selected-surface); color: var(--action); }
+.chart-reset { font-size: 11px; }
+.chart-zoom { font-size: 11px; color: var(--muted); min-width: 38px; text-align: center; }
+.chart-hint { margin: 0; padding: 4px 8px 6px; font-size: 11px; color: var(--muted); text-align: center; }
+.chart-node { cursor: grab; }
+.chart-node:active { cursor: grabbing; }
 .chart-node text { font-size: 9px; pointer-events: none; }
-.chart-node:hover circle { stroke-width: 3; }
+.chart-node:hover circle { stroke-width: 2.6; }
 .relation-cards { display: flex; flex-direction: column; gap: 8px; }
 .relation-card { border: 1px solid var(--line); border-radius: var(--radius-controls); padding: 10px; background: #fff; display: flex; flex-direction: column; gap: 5px; }
 .relation-card header { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }

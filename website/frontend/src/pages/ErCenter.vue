@@ -23,6 +23,8 @@ const batches = ref<Row[]>([]), activeBatch = ref<Row | null>(null)
 const activeBatchId = ref(typeof route.query.batch === 'string' ? route.query.batch : '')
 const issues = ref<Row[]>([]), candidates = ref<Row[]>([]), files = ref<Row[]>([]), reviews = ref<Row[]>([]), reconciliation = ref<Row | null>(null)
 const batchTab = ref('issues'), issueRule = ref(''), candidateKind = ref(''), candidateKeyword = ref('')
+const candPage = ref(1), candPageSize = ref(20), candTotal = ref(0), candLoading = ref(false), issuesLoading = ref(false)
+let candidateTimer: number | undefined
 let pollTimer: number | undefined
 
 const groupedIssues = computed(() => {
@@ -61,27 +63,56 @@ async function submitUpload() {
 async function loadBatches() {
   try { batches.value = await api<Row[]>('/er/imports?limit=100') } catch (failure) { error.value = errorText(failure); return }
   if (!activeBatchId.value && batches.value.length) activeBatchId.value = String(batches.value[0].id)
-  if (activeBatchId.value) await refreshBatch()
+  if (activeBatchId.value) await refreshBatch(true)
 }
 async function openBatch(id: string) {
-  activeBatchId.value = id; syncQuery({ tab: 'batches', batch: id }); await refreshBatch()
+  activeBatchId.value = id; syncQuery({ tab: 'batches', batch: id }); await refreshBatch(true)
   if (['PROCESSING', 'PARSING'].includes(activeBatch.value?.state || '')) startPolling()
 }
-async function refreshBatch() {
+async function refreshBatch(reset = false) {
   if (!activeBatchId.value) return
   try {
     activeBatch.value = await api<Row>(`/er/imports/${segment(activeBatchId.value)}`, { timeout: 120000 })
-    const [issueRows, candidateRows, fileRows, reviewRows, recon] = await Promise.all([
-      api<Row[]>(`/er/imports/${segment(activeBatchId.value)}/issues`, { timeout: 120000 }),
-      api<Row[]>(`/er/imports/${segment(activeBatchId.value)}/candidates`, { timeout: 120000 }),
+    if (reset) { issues.value = []; candidates.value = []; candPage.value = 1; candTotal.value = 0; candidateKind.value = ''; candidateKeyword.value = '' }
+    const [fileRows, reviewRows, recon] = await Promise.all([
       api<Row[]>(`/er/imports/${segment(activeBatchId.value)}/files`, { timeout: 120000 }),
       api<Row[]>(`/er/imports/${segment(activeBatchId.value)}/reviews`, { timeout: 120000 }),
       api<Row>(`/er/imports/${segment(activeBatchId.value)}/reconciliation`, { timeout: 120000 }),
     ])
-    issues.value = issueRows; candidates.value = candidateRows; files.value = fileRows; reviews.value = reviewRows; reconciliation.value = recon
+    files.value = fileRows; reviews.value = reviewRows; reconciliation.value = recon
+    await loadBatchTab(batchTab.value)
     if (!['PROCESSING', 'PARSING'].includes(activeBatch.value?.state || '')) stopPolling()
   } catch (failure) { error.value = errorText(failure) }
 }
+async function loadIssues() {
+  if (!activeBatchId.value || issuesLoading.value) return
+  issuesLoading.value = true
+  try {
+    const rows = await api<Row[]>(`/er/imports/${segment(activeBatchId.value)}/issues`, { timeout: 120000 })
+    await new Promise(resolve => requestAnimationFrame(() => resolve(null)))
+    issues.value = rows
+  } finally { issuesLoading.value = false }
+}
+async function loadCandidates() {
+  if (!activeBatchId.value || candLoading.value) return
+  candLoading.value = true
+  try {
+    const params = new URLSearchParams({ page: String(candPage.value), pageSize: String(candPageSize.value) })
+    if (candidateKind.value) params.set('kind', candidateKind.value)
+    if (candidateKeyword.value.trim()) params.set('keyword', candidateKeyword.value.trim())
+    const result = await api<Row[] | { items: Row[]; total: number }>(`/er/imports/${segment(activeBatchId.value)}/candidates?${params}`, { timeout: 120000 })
+    await new Promise(resolve => requestAnimationFrame(() => resolve(null)))
+    if (Array.isArray(result)) { candidates.value = result; candTotal.value = result.length }
+    else { candidates.value = result.items || []; candTotal.value = result.total || 0 }
+  } finally { candLoading.value = false }
+}
+async function loadBatchTab(tab: string) {
+  if (tab === 'issues') await loadIssues()
+  else if (tab === 'candidates') await loadCandidates()
+}
+watch(batchTab, async tab => { if (!activeBatchId.value) return; try { await loadBatchTab(tab) } catch (failure) { error.value = errorText(failure) } })
+watch([candidateKind, candPage, candPageSize], () => { if (batchTab.value === 'candidates') void loadCandidates() })
+watch(candidateKeyword, () => { window.clearTimeout(candidateTimer); candidateTimer = window.setTimeout(() => { candPage.value = 1; if (batchTab.value === 'candidates') void loadCandidates() }, 250) })
 function startPolling() {
   stopPolling()
   pollTimer = window.setInterval(async () => {
@@ -273,11 +304,14 @@ onBeforeUnmount(stopPolling)
               <ul class="issue-items"><li v-for="issue in group.items" :key="issue.id"><span class="chip" :class="stateClass(issue.state)">{{ label(issue.state) }}</span><span>{{ issue.message }}</span><small v-if="issue.diagramKey">{{ issue.diagramKey }}<template v-if="issue.pageNo"> · 第{{ issue.pageNo }}页</template></small></li></ul>
             </details>
           </article>
-          <p v-if="!groupedIssues.length" class="muted">当前没有待处理问题。</p>
+          <p v-if="issuesLoading" class="muted">正在加载质量问题…</p>
+          <p v-else-if="!groupedIssues.length" class="muted">当前没有待处理问题。</p>
         </div>
         <div v-else-if="batchTab === 'candidates'" class="padded">
-          <div class="filter-inline"><div class="search"><Search :size="16" /><input v-model="candidateKeyword" aria-label="搜索候选" placeholder="搜索名称、稳定键或目标ID" /></div><select v-model="candidateKind"><option value="">全部类型</option><option v-for="kind in candidateKinds" :key="kind" :value="kind">{{ kind }}</option></select><span class="muted">共 {{ filteredCandidates.length }} 条候选（页面仅查看批次候选，不修改正式资产）</span></div>
-          <div class="table-scroll er-table"><table><thead><tr><th>类型</th><th>名称</th><th>建议动作</th><th>状态</th><th>目标资产</th><th>来源摘要</th></tr></thead><tbody><tr v-for="candidate in filteredCandidates.slice(0, 1000)" :key="candidate.id"><td>{{ candidate.kind }}</td><td>{{ candidate.name }}</td><td>{{ label(candidate.action) }}</td><td><span class="chip" :class="stateClass(candidate.state)">{{ label(candidate.state) }}</span></td><td><code v-if="candidate.targetId">{{ String(candidate.targetId).slice(0, 12) }}…</code><span v-else class="muted">—</span></td><td class="muted">{{ candidate.proposed?.cardinality ? `基数 ${candidate.proposed.cardinality}` : candidate.proposed?.pk !== undefined ? `${candidate.proposed.pk ? 'PK ' : ''}${candidate.proposed.fk ? 'FK' : ''}` : '' }}</td></tr></tbody></table></div>
+          <div class="filter-inline"><div class="search"><Search :size="16" /><input v-model="candidateKeyword" aria-label="搜索候选" placeholder="搜索名称、稳定键或目标ID" /></div><select v-model="candidateKind"><option value="">全部类型</option><option v-for="kind in candidateKinds" :key="kind" :value="kind">{{ kind }}</option></select><span class="muted">共 {{ candTotal }} 条候选（分页加载，不修改正式资产）</span></div>
+          <div v-if="candLoading" class="muted padded">正在加载候选数据…</div>
+          <div class="table-scroll er-table"><table><thead><tr><th>类型</th><th>名称</th><th>建议动作</th><th>状态</th><th>目标资产</th><th>来源摘要</th></tr></thead><tbody><tr v-for="candidate in candidates" :key="candidate.id"><td>{{ candidate.kind }}</td><td>{{ candidate.name }}</td><td>{{ label(candidate.action) }}</td><td><span class="chip" :class="stateClass(candidate.state)">{{ label(candidate.state) }}</span></td><td><code v-if="candidate.targetId">{{ String(candidate.targetId).slice(0, 12) }}…</code><span v-else class="muted">—</span></td><td class="muted">{{ candidate.proposed?.cardinality ? `基数 ${candidate.proposed.cardinality}` : candidate.proposed?.pk !== undefined ? `${candidate.proposed.pk ? 'PK ' : ''}${candidate.proposed.fk ? 'FK' : ''}` : '' }}</td></tr></tbody></table></div>
+          <Pagination :page="candPage" :page-size="candPageSize" :total="candTotal" @update:page="value => { candPage = value }" @update:page-size="value => { candPageSize = value; candPage = 1 }" />
         </div>
         <div v-else-if="batchTab === 'files'" class="padded">
           <div class="table-scroll"><table><thead><tr><th>文件</th><th>专题</th><th>状态</th><th>大小</th><th>操作</th></tr></thead><tbody><tr v-for="file in files" :key="file.id"><td>{{ file.relativePath }}<small v-if="file.errorMessage" class="inline-error-text">{{ file.errorMessage }}</small></td><td>{{ file.topic || '—' }}</td><td><span class="chip" :class="stateClass(file.state)">{{ label(file.state) }}</span></td><td>{{ Math.round((file.sizeBytes || 0) / 1024) }} KB</td><td><button class="link" @click="downloadFile(file)"><Download :size="14" />下载原件</button></td></tr></tbody></table></div>

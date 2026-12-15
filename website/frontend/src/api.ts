@@ -37,29 +37,35 @@ const errorMessages: Record<number, string> = {
   412: '草稿修订已变化，请查看服务端最新版本。', 422: '校验未通过，请检查提交内容。', 429: '请求过于频繁，请稍后重试。',
 }
 export const BASE = '/api/v1'
+export const apiBusy = ref(0)
 export async function api<T>(path: string, options: { method?: string; body?: unknown; revision?: number; idempotencyKey?: string; file?: boolean; timeout?: number } = {}): Promise<T> {
-  const headers = new Headers({ Accept: options.file ? '*/*' : 'application/json' })
-  if (token) headers.set('Authorization', `Bearer ${token}`)
-  if (options.body !== undefined) headers.set('Content-Type', 'application/json')
-  if (options.revision !== undefined) headers.set('If-Match', `"${options.revision}"`)
-  if (options.idempotencyKey) headers.set('Idempotency-Key', options.idempotencyKey)
-  const requestToken = token
-  let response: Response
+  apiBusy.value++
   try {
-    response = await fetch(`${BASE}${path}`, { method: options.method, headers, body: options.body === undefined ? undefined : JSON.stringify(options.body), signal: AbortSignal.timeout(options.timeout ?? 20000) })
-  } catch (error) {
-    throw new Error(error instanceof DOMException && error.name === 'TimeoutError' ? '请求超时，请重试或刷新确认服务端状态。' : '无法连接服务，请检查网络后重试。')
+    const headers = new Headers({ Accept: options.file ? '*/*' : 'application/json' })
+    if (token) headers.set('Authorization', `Bearer ${token}`)
+    if (options.body !== undefined) headers.set('Content-Type', 'application/json')
+    if (options.revision !== undefined) headers.set('If-Match', `"${options.revision}"`)
+    if (options.idempotencyKey) headers.set('Idempotency-Key', options.idempotencyKey)
+    const requestToken = token
+    let response: Response
+    try {
+      response = await fetch(`${BASE}${path}`, { method: options.method, headers, body: options.body === undefined ? undefined : JSON.stringify(options.body), signal: AbortSignal.timeout(options.timeout ?? 20000) })
+    } catch (error) {
+      throw new Error(error instanceof DOMException && error.name === 'TimeoutError' ? '请求超时，请重试或刷新确认服务端状态。' : '无法连接服务，请检查网络后重试。')
+    }
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({})) as Data
+      if (response.status === 401 && path !== '/session/login' && requestToken === token) { clearSession(); expired?.() }
+      const fallback = path === '/session/login' && response.status === 401 ? '用户名或密码错误。' : errorMessages[response.status]
+      throw new ApiError(response.status, payload, typeof payload.message === 'string' && response.status !== 403 && response.status !== 404 ? payload.message : fallback || `服务请求失败（${response.status}），请稍后重试。`)
+    }
+    if (response.status === 204) return undefined as T
+    if (options.file) return { blob: await response.blob(), disposition: response.headers.get('content-disposition') } as T
+    if (!response.headers.get('content-type')?.includes('json')) throw new Error('服务返回了无法读取的响应，请检查 API 连接。')
+    return await response.json() as T
+  } finally {
+    apiBusy.value = Math.max(0, apiBusy.value - 1)
   }
-  if (!response.ok) {
-    const payload = await response.json().catch(() => ({})) as Data
-    if (response.status === 401 && path !== '/session/login' && requestToken === token) { clearSession(); expired?.() }
-    const fallback = path === '/session/login' && response.status === 401 ? '用户名或密码错误。' : errorMessages[response.status]
-    throw new ApiError(response.status, payload, typeof payload.message === 'string' && response.status !== 403 && response.status !== 404 ? payload.message : fallback || `服务请求失败（${response.status}），请稍后重试。`)
-  }
-  if (response.status === 204) return undefined as T
-  if (options.file) return { blob: await response.blob(), disposition: response.headers.get('content-disposition') } as T
-  if (!response.headers.get('content-type')?.includes('json')) throw new Error('服务返回了无法读取的响应，请检查 API 连接。')
-  return response.json() as Promise<T>
 }
 export const segment = (value: Id) => encodeURIComponent(String(value))
 export const sameId = (a: unknown, b: unknown) => a != null && b != null && String(a) === String(b)

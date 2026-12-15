@@ -87,7 +87,7 @@ class ErController {
     }
 
     @GetMapping("/imports/{id}/{collection}")
-    List<Map<String, Object>> collection(@PathVariable String id, @PathVariable String collection,
+    Object collection(@PathVariable String id, @PathVariable String collection,
                                          @RequestParam Map<String, String> params) {
         if (List.of("progress", "reconciliation", "decisions", "actions").contains(collection)) {
             throw new ResponseStatusException(BAD_REQUEST, "Unsupported GET collection");

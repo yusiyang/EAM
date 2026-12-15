@@ -1088,7 +1088,7 @@ class ErImportService {
 
     // ------------------------------------------------------------------ read APIs & decisions
 
-    List<Map<String, Object>> collection(CurrentUser actor, String batchId, String collection, Map<String, String> params) {
+    Object collection(CurrentUser actor, String batchId, String collection, Map<String, String> params) {
         Batch batch = batch(actor.orgId(), batchId);
         String org = batch.orgId();
         return switch (collection == null ? "" : collection) {
@@ -1124,9 +1124,7 @@ class ErImportService {
                 issue.put("resolvedAt", rs.getObject("resolved_at", OffsetDateTime.class));
                 return issue;
             }, org, batch.id());
-            case "candidates" -> jdbc.query("""
-                    SELECT * FROM eam_er_candidate WHERE org_id = ? AND batch_id = ? ORDER BY kind, name, id
-                    """, (rs, row) -> candidateView(rs), org, batch.id());
+            case "candidates" -> candidateCollection(batch, params);
             case "reviews" -> jdbc.query("""
                     SELECT * FROM eam_er_review WHERE org_id = ? AND batch_id = ? ORDER BY created_at DESC, id
                     """, (rs, row) -> mapOfNonNull("id", rs.getString("id"), "roundNumber", rs.getInt("round_number"),
@@ -1135,6 +1133,43 @@ class ErImportService {
             case "diagrams" -> collectionDiagrams(batch);
             default -> throw error(BAD_REQUEST, "不支持的 ER 批次集合：" + collection);
         };
+    }
+
+    private Object candidateCollection(Batch batch, Map<String, String> params) {
+        String kind = params == null ? "" : params.getOrDefault("kind", "").strip();
+        String keyword = params == null ? "" : params.getOrDefault("keyword", params.getOrDefault("search", "")).strip().toLowerCase(Locale.ROOT);
+        StringBuilder where = new StringBuilder(" WHERE org_id = ? AND batch_id = ?");
+        var args = new ArrayList<Object>();
+        args.add(batch.orgId());
+        args.add(batch.id());
+        if (!kind.isBlank()) { where.append(" AND kind = ?"); args.add(kind); }
+        if (!keyword.isBlank()) {
+            where.append(" AND (LOWER(COALESCE(name, '')) LIKE ? OR LOWER(COALESCE(stable_key, '')) LIKE ? OR LOWER(COALESCE(target_id, '')) LIKE ?)");
+            String like = "%" + keyword + "%";
+            args.add(like); args.add(like); args.add(like);
+        }
+        boolean paged = params != null && (params.containsKey("page") || params.containsKey("pageSize"));
+        if (!paged) {
+            return jdbc.query("SELECT * FROM eam_er_candidate" + where + " ORDER BY kind, name, id", (rs, row) -> candidateView(rs), args.toArray());
+        }
+        int page = Math.max(1, intParam(params, "page", 1));
+        int size = Math.max(1, Math.min(200, intParam(params, "pageSize", 50)));
+        Long total = jdbc.queryForObject("SELECT COUNT(*) FROM eam_er_candidate" + where, Long.class, args.toArray());
+        var pageArgs = new ArrayList<>(args);
+        pageArgs.add(size);
+        pageArgs.add((page - 1) * size);
+        var items = jdbc.query("SELECT * FROM eam_er_candidate" + where + " ORDER BY kind, name, id LIMIT ? OFFSET ?", (rs, row) -> candidateView(rs), pageArgs.toArray());
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("items", items);
+        result.put("total", total == null ? 0 : total);
+        result.put("page", page);
+        result.put("pageSize", size);
+        return result;
+    }
+
+    private static int intParam(Map<String, String> params, String key, int fallback) {
+        try { return Integer.parseInt(String.valueOf(params.get(key)).strip()); }
+        catch (Exception ex) { return fallback; }
     }
 
     private Map<String, Object> candidateView(ResultSet rs) throws SQLException {
@@ -1173,29 +1208,24 @@ class ErImportService {
         return result;
     }
 
+    private Map<String, Long> groupedCounts(String sql, Object... args) {
+        Map<String, Long> result = new LinkedHashMap<>();
+        jdbc.query(sql, (RowCallbackHandler) rs -> result.put(rs.getString("label"), rs.getLong("total")), args);
+        return result;
+    }
+
     Map<String, Object> reconciliation(CurrentUser actor, String batchId) {
         Batch batch = batch(actor.orgId(), batchId);
-        List<Map<String, Object>> candidates = collection(actor, batchId, "candidates", Map.of());
-        List<Map<String, Object>> issues = collection(actor, batchId, "issues", Map.of());
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("batchId", batch.id());
         result.put("state", batch.state());
         result.put("baseBaselineId", batch.baseBaselineId());
         result.put("publishedBaselineId", batch.publishedBaselineId());
-        Map<String, Long> byKind = new LinkedHashMap<>();
-        Map<String, Long> byAction = new LinkedHashMap<>();
-        Map<String, Long> byState = new LinkedHashMap<>();
-        for (Map<String, Object> c : candidates) {
-            byKind.merge(String.valueOf(c.get("kind")), 1L, Long::sum);
-            byAction.merge(String.valueOf(c.get("action")), 1L, Long::sum);
-            byState.merge(String.valueOf(c.get("state")), 1L, Long::sum);
-        }
-        Map<String, Long> issueByRule = new LinkedHashMap<>();
-        Map<String, Long> openBySeverity = new LinkedHashMap<>();
-        for (Map<String, Object> issue : issues) {
-            issueByRule.merge(String.valueOf(issue.get("ruleCode")), 1L, Long::sum);
-            if ("OPEN".equals(issue.get("state"))) openBySeverity.merge(String.valueOf(issue.get("severity")), 1L, Long::sum);
-        }
+        Map<String, Long> byKind = groupedCounts("SELECT kind AS label, COUNT(*) AS total FROM eam_er_candidate WHERE org_id = ? AND batch_id = ? GROUP BY kind", batch.orgId(), batch.id());
+        Map<String, Long> byAction = groupedCounts("SELECT action AS label, COUNT(*) AS total FROM eam_er_candidate WHERE org_id = ? AND batch_id = ? GROUP BY action", batch.orgId(), batch.id());
+        Map<String, Long> byState = groupedCounts("SELECT state AS label, COUNT(*) AS total FROM eam_er_candidate WHERE org_id = ? AND batch_id = ? GROUP BY state", batch.orgId(), batch.id());
+        Map<String, Long> issueByRule = groupedCounts("SELECT rule_code AS label, COUNT(*) AS total FROM eam_er_issue WHERE org_id = ? AND batch_id = ? GROUP BY rule_code", batch.orgId(), batch.id());
+        Map<String, Long> openBySeverity = groupedCounts("SELECT severity AS label, COUNT(*) AS total FROM eam_er_issue WHERE org_id = ? AND batch_id = ? AND state = 'OPEN' GROUP BY severity", batch.orgId(), batch.id());
         result.put("candidatesByKind", byKind);
         result.put("candidatesByAction", byAction);
         result.put("candidatesByState", byState);

@@ -6,7 +6,7 @@ import {
   ChevronRight, ClipboardCheck, Database, Layers3, LayoutDashboard, LogOut, Menu, Network, Plus, Route,
   Server, Settings2, ShieldCheck, Workflow, X,
 } from 'lucide-vue-next'
-import { api, logout, user } from './api'
+import { api, apiBusy, logout, user } from './api'
 import { recents } from './recents'
 import { domainLabels, roleLabel } from './ui'
 
@@ -69,7 +69,7 @@ const modules: NavModule[] = [
   },
   {
     key: 'modeling', label: '智能建模', path: '/modeling', icon: Workflow, children: [
-      child('graph', '全域拓扑', '/modeling?tab=graph'), child('drafts', '我的草稿', '/modeling?tab=drafts'),
+      child('drafts', '我的草稿', '/modeling?tab=drafts'),
       child('freshness', '资产保鲜', '/modeling?tab=freshness'), child('metamodels', '元模型', '/modeling?tab=metamodels'),
     ],
   },
@@ -93,7 +93,7 @@ const modules: NavModule[] = [
   },
   {
     key: 'reports', label: '统计分析', path: '/reports', icon: ChartNoAxesColumnIncreasing, children: [
-      child('summary', '治理指标', '/reports?tab=summary'), child('matrix', '关系矩阵', '/reports?tab=matrix'),
+      child('summary', '治理指标', '/reports?tab=summary'),
       child('report-schedules', '报表计划', '/reports?tab=report-schedules'), child('designer', '看板设计器', '/reports?tab=designer'),
       child('report-dashboards', '已保存看板', '/reports?tab=report-dashboards'),
     ],
@@ -166,9 +166,20 @@ function isExpanded(key: string) { return expanded.value.includes(key) }
 function toggleExpand(key: string) {
   expanded.value = isExpanded(key) ? expanded.value.filter(item => item !== key) : [...expanded.value, key]
 }
-function openModule(module: NavModule) {
+function handleModuleClick(module: NavModule) {
+  if (!module.children?.length) {
+    railOpen.value = false
+    void router.push(module.path)
+    return
+  }
+  const active = isModuleActive(module)
+  if (active && isExpanded(module.key)) {
+    toggleExpand(module.key)
+    return
+  }
+  if (!isExpanded(module.key)) expanded.value = [...expanded.value, module.key]
+  if (!active) void router.push(module.path)
   railOpen.value = false
-  if (module.children?.length && !isExpanded(module.key)) expanded.value = [...expanded.value, module.key]
 }
 function hideModule(key: string) {
   if (!hiddenKeys.value.includes(key)) hiddenKeys.value = [...hiddenKeys.value, key]
@@ -231,6 +242,7 @@ async function signOut() {
 <template>
   <RouterView v-if="route.path === '/login' || !user" />
   <div v-else class="app-shell">
+    <div v-if="apiBusy > 0" class="global-loading-bar" aria-hidden="true"></div>
     <a class="skip" href="#workspace">跳到主内容</a>
     <header class="top-nav">
       <RouterLink to="/workbench" class="top-brand">
@@ -286,12 +298,13 @@ async function signOut() {
           <nav class="nav-modules" aria-label="功能导航">
             <div v-for="module in visibleModules" :key="module.key" class="nav-module" :class="{ active: isModuleActive(module) }">
               <div class="nav-module-row">
-                <RouterLink :to="module.path" class="nav-module-link" @click="openModule(module)">
+                <button v-if="module.children?.length" class="nav-module-link nav-module-toggle" :class="{ active: isModuleActive(module) }" :aria-expanded="isExpanded(module.key)" @click="handleModuleClick(module)">
+                  <component :is="module.icon" :size="17" /><span>{{ module.label }}</span>
+                  <ChevronDown class="nav-chevron" :class="{ open: isExpanded(module.key) }" :size="14" />
+                </button>
+                <RouterLink v-else :to="module.path" class="nav-module-link" :class="{ active: isModuleActive(module) }" @click="railOpen = false">
                   <component :is="module.icon" :size="17" /><span>{{ module.label }}</span>
                 </RouterLink>
-                <button v-if="module.children?.length" class="nav-expand" :aria-expanded="isExpanded(module.key)" :aria-label="`展开或折叠${module.label}`" @click="toggleExpand(module.key)">
-                  <ChevronDown v-if="isExpanded(module.key)" :size="14" /><ChevronRight v-else :size="14" />
-                </button>
                 <button v-if="editingNav" class="nav-remove" :aria-label="`移除模块 ${module.label}`" @click="hideModule(module.key)"><X :size="13" /></button>
               </div>
               <div v-if="module.children?.length && isExpanded(module.key)" class="nav-submenu">

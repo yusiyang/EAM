@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, CheckCircle2, GitBranch, Plus, Save, Send, Trash2 } from 'lucide-vue-next'
-import { api, newId, ApiError, errorText, getList, isData, sameId, segment, user, type Asset, type Data, type Domain, type Draft, type GraphData, type Id, type RecordRow } from './api'
+import { api, newId, ApiError, errorText, getList, isData, sameId, segment, user, type Asset, type Data, type Domain, type Draft, type Id, type RecordRow } from './api'
 import { assetFields, domainTypes, fieldLabels } from './fields'
 import { differences, domainLabels, label, text, time, useResource } from './ui'
 import FieldEditor from './FieldEditor.vue'
@@ -18,7 +18,6 @@ const assetId = computed(() => typeof route.query.asset === 'string' ? route.que
 const projectIdInRoute = computed(() => typeof route.query.project === 'string' ? route.query.project : '')
 const draft = ref<Draft | null>(null), original = ref<Asset | null>(null)
 const loaded = useResource<true | null>(null)
-const graph = useResource<GraphData>({ nodes: [], edges: [] })
 const projects = useResource<RecordRow[]>([])
 const domainKeys = Object.keys(domainLabels) as Domain[]
 const domain = ref<Domain>(domainKeys.find(key => key === route.query.domain) || 'BUSINESS')
@@ -26,6 +25,8 @@ const type = ref(typeof route.query.type === 'string' ? route.query.type : domai
 const code = ref(''), name = ref(''), attributes = ref<Data>({}), relations = ref<Relation[]>([])
 const reason = ref(''), project = ref(projectIdInRoute.value), projectChange = ref(!!projectIdInRoute.value)
 const relationTarget = ref(''), relationType = ref('DEPENDS_ON')
+const targets = ref<Asset[]>([]), targetSearch = ref(''), targetLoading = ref(false), relationNames = ref<Record<string, string>>({}), originalRelations = ref<Relation[]>([])
+let targetTimer: number | undefined
 const relationTypes = ['DEPENDS_ON', 'CALLS', 'PROVIDES', 'WRITES', 'READS', 'SUPPORTS', 'HOSTS', 'RELATES_TO', 'PART_OF', 'FLOWS_TO', 'MAPS_TO', 'SEQUENCE', 'PARALLEL', 'EXCLUSIVE']
 const feedback = ref(''), failure = ref(''), checking = ref(false), busy = ref(false), submitOpen = ref(false), conflict = ref<Draft | null>(null)
 const conflictLoading = ref(false), needsRebase = ref(false), allowNavigation = ref(false)
@@ -37,19 +38,41 @@ const types = computed(() => [...new Set([...domainTypes[domain.value], type.val
 const locked = computed(() => !!draft.value && !['DRAFT', 'EDITABLE', 'RETURNED'].includes(draft.value.status))
 const form = computed<Data>(() => ({ domain: domain.value, type: type.value, code: code.value.trim(), name: name.value.trim(), attributes: attributes.value, relations: relations.value }))
 const dirty = computed(() => !locked.value && differences(savedForm.value, form.value).length > 0)
-const targets = computed(() => graph.data.value.nodes.filter(node => !sameId(node.id, draft.value?.assetId || assetId.value)))
 const parentOptions = computed(() => ({ parentCode: Object.fromEntries(targets.value
   .filter(node => node.domain === domain.value && node.type === type.value)
   .map(node => [node.code, `${node.code} · ${node.name}`])) }))
 const eligibleProjects = computed(() => projects.data.value.filter(row => ['ACTIVE', 'IMPLEMENTING', 'IN_PROGRESS'].includes(row.status || '')))
-const sourceRelations = computed(() => graph.data.value.edges.filter(edge => sameId(edge.sourceId, draft.value?.assetId || assetId.value)).map(edge => ({ targetId: edge.targetId, type: edge.type })))
+const sourceRelations = computed(() => originalRelations.value)
 const delta = computed(() => differences({ name: original.value?.name, ...original.value?.attributes, relations: sourceRelations.value }, { name: name.value.trim(), ...attributes.value, relations: relations.value }))
 const serverDelta = computed(() => conflict.value ? differences({ name: name.value, ...attributes.value, relations: relations.value }, { name: conflict.value.name, ...conflict.value.attributes, relations: conflict.value.relations || [] }) : [])
 function assign(next: Draft) {
   draft.value = next; domain.value = next.domain; type.value = next.type; code.value = next.code; name.value = next.name; attributes.value = { ...next.attributes }; relations.value = (next.relations || []).map(({ targetId, type }) => ({ targetId, type })); savedForm.value = form.value
 }
-const loadGraph = () => graph.load(() => api('/modeling/graph'))
 const loadProjects = () => projects.load(() => getList('/projects'))
+async function loadTargets() {
+  if (targetLoading.value) return
+  targetLoading.value = true
+  try {
+    const params = new URLSearchParams({ page: '1', pageSize: '100' })
+    if (targetSearch.value.trim()) params.set('keyword', targetSearch.value.trim())
+    const result = await api<{ items: Asset[]; total: number }>(`/modeling/assets?${params}`)
+    targets.value = (result.items || []).filter(node => !sameId(node.id, draft.value?.assetId || assetId.value))
+    for (const item of targets.value) relationNames.value[String(item.id)] = item.name
+  } catch { targets.value = [] } finally { targetLoading.value = false }
+}
+async function loadRelationNames() {
+  const ids = [...new Set(relations.value.map(item => String(item.targetId)))].filter(id => !relationNames.value[id]).slice(0, 40)
+  for (const targetId of ids) {
+    try { const asset = await api<Asset>(`/modeling/assets/${segment(targetId)}`); relationNames.value[targetId] = asset.name } catch { /* keep id */ }
+  }
+}
+async function loadOriginalRelations(sourceId: string) {
+  try {
+    const rows = await api<{ targetId: string; type: string }[]>(`/modeling/relations?assetId=${segment(sourceId)}`)
+    originalRelations.value = rows.map(row => ({ targetId: row.targetId, type: row.type }))
+  } catch { originalRelations.value = [] }
+}
+watch(targetSearch, () => { window.clearTimeout(targetTimer); targetTimer = window.setTimeout(() => { void loadTargets() }, 250) })
 async function loadDraft() {
   await loaded.load(async () => {
     if (id.value) {
@@ -59,7 +82,9 @@ async function loadDraft() {
       assign(current)
       if (current.assetId) {
         try { original.value = await api<Asset>(`/modeling/assets/${segment(current.assetId)}`) } catch { original.value = null }
+        await loadOriginalRelations(String(current.assetId))
       }
+      void loadRelationNames()
       try {
         const records = await getList<RecordRow>('/governance/changes')
         change.value = records.find(row => sameId(row.draftId, id.value)) || null
@@ -72,22 +97,22 @@ async function loadDraft() {
     } else if (assetId.value) {
       const asset = await api<Asset>(`/modeling/assets/${segment(assetId.value)}`)
       original.value = asset; domain.value = asset.domain; type.value = asset.type; code.value = asset.code; name.value = asset.name; attributes.value = { ...asset.attributes }
-      await loadGraph()
-      relations.value = sourceRelations.value
+      await loadOriginalRelations(String(asset.id))
+      relations.value = sourceRelations.value.map(item => ({ ...item }))
       savedForm.value = form.value
     }
     return true
   })
 }
 void loadDraft()
-if (id.value || !assetId.value) void loadGraph()
+void loadTargets()
 function changeDomain() { type.value = domainTypes[domain.value][0] }
 function addRelation() {
   if (!relationTarget.value) return
   if (relations.value.some(row => sameId(row.targetId, relationTarget.value) && row.type === relationType.value)) { failure.value = '此目标和关系类型已存在。'; return }
   relations.value = [...relations.value, { targetId: relationTarget.value, type: relationType.value }]; relationTarget.value = ''; failure.value = ''; checking.value = false
 }
-function relationText(row: Relation) { return graph.data.value.nodes.find(item => sameId(item.id, row.targetId))?.name || String(row.targetId) }
+function relationText(row: Relation) { return relationNames.value[String(row.targetId)] || String(row.targetId) }
 const diagram = ref<{ validate: () => string } | null>(null)
 watch(form, () => { checking.value = false; feedback.value = '' }, { flush: 'sync' })
 function valid(checkDiagram = true) {
@@ -195,7 +220,7 @@ watch(projectChange, enabled => { if (!enabled) project.value = '' })
     <section v-if="conflict" class="panel conflict-panel"><div class="panel-heading"><div><h2>修订冲突</h2><p>本地修订 {{ draft?.revision }} · 服务端修订 {{ conflict.revision }}</p></div></div><div class="table-scroll"><table><thead><tr><th>字段</th><th>本地</th><th>服务端</th></tr></thead><tbody><tr v-for="row in serverDelta" :key="row.key"><td>{{ labels[row.key] || row.key }}</td><td>{{ text(row.before) }}</td><td>{{ text(row.after) }}</td></tr></tbody></table></div><div class="dialog-actions"><button class="button" @click="resolveConflict(false)">使用服务端版本</button><button v-if="['DRAFT', 'EDITABLE', 'RETURNED'].includes(conflict.status)" class="button primary" @click="resolveConflict(true)">在新修订上保留本地修改</button></div></section>
     <div class="draft-grid"><section class="panel"><div class="panel-heading"><h2>资产属性</h2><RouterLink v-if="change" class="link" :to="{ path: '/governance', query: { change: change.id } }">查看关联工单</RouterLink></div><form class="detail-body" @submit.prevent="save()"><div class="form-grid"><label class="field"><span>架构域</span><select v-model="domain" :disabled="!!draft || !!assetId || busy" @change="changeDomain"><option v-for="entry in domainKeys" :key="entry" :value="entry">{{ domainLabels[entry] }}</option></select></label><label class="field"><span>资产类型</span><select v-model="type" :disabled="!!draft || !!assetId || busy"><option v-for="entry in types" :key="entry" :value="entry">{{ label(entry) }}</option></select></label><label class="field"><span>资产编码</span><input v-model="code" maxlength="64" required :disabled="!!draft || !!assetId || busy"></label><label class="field"><span>名称</span><input v-model="name" maxlength="200" required :disabled="locked || busy"></label></div><FieldEditor v-model="attributes" :fields="knownFields" :suggestions="parentOptions" :disabled="locked || busy" /></form></section>
     <section class="panel"><div class="panel-heading"><div><h2>出向关系</h2><p>关系从当前资产指向目标资产。</p></div><GitBranch :size="18" class="muted" /></div><div class="detail-body">
-      <form v-if="!locked" class="relation-form" @submit.prevent="addRelation"><ResourceState :busy="graph.busy.value" :error="graph.error.value" @retry="loadGraph"><label class="field"><span>目标资产</span><select v-model="relationTarget" :disabled="busy || !targets.length" required><option value="">{{ targets.length ? '选择已生效资产' : '暂无可关联资产' }}</option><option v-for="item in targets" :key="item.id" :value="String(item.id)">{{ item.name }} · {{ item.code }}</option></select></label><label class="field"><span>关系类型</span><select v-model="relationType" :disabled="busy"><option v-for="item in relationTypes" :key="item" :value="item">{{ label(item) }}</option></select></label><button class="button" :disabled="!relationTarget || busy"><Plus :size="16" />添加关系</button></ResourceState></form>
+      <form v-if="!locked" class="relation-form" @submit.prevent="addRelation"><label class="field"><span>搜索目标资产</span><input v-model="targetSearch" placeholder="输入名称或编码搜索，分页加载" /></label><label class="field"><span>目标资产</span><select v-model="relationTarget" :disabled="busy || !targets.length" required><option value="">{{ targetLoading ? '加载中…' : targets.length ? '选择已生效资产' : '没有匹配资产' }}</option><option v-for="item in targets" :key="item.id" :value="String(item.id)">{{ item.name }} · {{ item.code }}</option></select></label><label class="field"><span>关系类型</span><select v-model="relationType" :disabled="busy"><option v-for="item in relationTypes" :key="item" :value="item">{{ label(item) }}</option></select></label><button class="button" :disabled="!relationTarget || busy"><Plus :size="16" />添加关系</button></form>
       <ul v-if="relations.length" class="compact-list relation-list"><li v-for="(item, index) in relations" :key="`${item.type}:${item.targetId}`"><div><strong>{{ relationText(item) }}</strong><small>{{ label(item.type) }}</small></div><button v-if="!locked" class="icon-button" :disabled="busy" :aria-label="`删除到 ${relationText(item)} 的关系`" @click="relations = relations.filter((_, i) => i !== index)"><Trash2 :size="16" /></button></li></ul><p v-else class="muted">暂无出向关系。</p></div>
     </section></div>
     <section v-if="type === 'ENTITY' || type === 'PROCESS'" class="panel">

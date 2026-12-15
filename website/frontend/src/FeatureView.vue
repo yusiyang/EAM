@@ -4,16 +4,14 @@ import { useRoute } from 'vue-router'
 import ErEditor from './ErEditor.vue'
 import { user } from './api'
 import { Download, History, Plus, RefreshCw, Search } from 'lucide-vue-next'
-import { api, errorText, exportReport, getList, sameId, segment, type Asset, type Domain, type Edge, type GraphData } from './api'
+import { api, errorText, exportReport, getList, sameId, segment, type Asset, type Domain } from './api'
 import { assetFields, fieldLabels, type Collection } from './fields'
 import { domainLabels, differences, label, matches, text, time, useResource } from './ui'
 import Operations from './Operations.vue'
 import RecordData from './RecordData.vue'
 import ResourceState from './ResourceState.vue'
 import Status from './Status.vue'
-import Topology from './Topology.vue'
 import BpmnEditor from './BpmnEditor.vue'
-import LineageExplorer from './LineageExplorer.vue'
 import Pagination from './Pagination.vue'
 import RelationPanel from './RelationPanel.vue'
 
@@ -36,7 +34,6 @@ const diffDone = ref(false)
 const assets = useResource<{ items: Asset[]; total: number }>({ items: [], total: 0 })
 const page = ref(1), pageSize = ref(50), total = ref(0), searchTimer = ref<number | undefined>()
 const availableTypes = ref<string[]>([])
-const graphData = useResource<GraphData>({ nodes: [], edges: [] })
 const detail = useResource<Asset | null>(null)
 const versions = useResource<VersionRow[]>([])
 const search = ref(''), type = ref(''), selected = ref('')
@@ -48,38 +45,14 @@ const versionsForDiff = ref<VersionRow[]>([])
 
 const filtered = computed(() => assets.data.value.items || [])
 const types = computed(() => availableTypes.value.length ? availableTypes.value : props.types)
-const graphFiltered = computed(() => graphData.data.value.nodes.filter(asset => asset.domain === props.domain &&
-  (!props.types.length || props.types.includes(asset.type)) && (!type.value || asset.type === type.value) &&
-  matches([asset.name, asset.code, asset.attributes?.owner], search.value)))
-const domainNodes = computed(() => {
-  const { nodes, edges } = graphData.data.value
-  const roots = new Set(graphFiltered.value.map(node => String(node.id)))
-  const ids = new Set(roots)
-  for (const edge of edges) {
-    if (roots.has(String(edge.sourceId))) ids.add(String(edge.targetId))
-    if (roots.has(String(edge.targetId))) ids.add(String(edge.sourceId))
-  }
-  return nodes.filter(node => ids.has(String(node.id)))
-})
-const domainEdges = computed(() => {
-  const ids = new Set(domainNodes.value.map(node => String(node.id)))
-  return graphData.data.value.edges.filter(edge => ids.has(String(edge.sourceId)) && ids.has(String(edge.targetId)))
-})
 const model = computed(() => detail.data.value)
 const fields = computed(() => fieldLabels(assetFields(model.value?.domain ?? props.domain, model.value?.type ?? '')))
-const neighbors = computed(() => graphData.data.value.edges.filter((edge: Edge) => sameId(edge.sourceId, selected.value) || sameId(edge.targetId, selected.value)).map(edge => {
-  const outgoing = sameId(edge.sourceId, selected.value)
-  return { edge, outgoing, asset: graphData.data.value.nodes.find((node: Asset) => sameId(node.id, outgoing ? edge.targetId : edge.sourceId)) }
-}))
 const newLink = computed(() => ({ path: '/modeling', query: { new: '1', domain: props.domain, ...(props.newType ? { type: props.newType } : {}) } }))
 
 async function load() {
   selected.value = ''; diffAsset.value = ''
   detail.clear(); versions.clear()
-  const tasks: Promise<unknown>[] = []
-  if (props.types.length) tasks.push(loadPaged())
-  if (props.graph) tasks.push(graphData.load(() => api('/modeling/graph')))
-  await Promise.all(tasks)
+  if (props.types.length) await loadPaged()
   if (typeof route.query.asset === 'string' && route.query.asset) {
     try { const asset = await api<Asset>(`/modeling/assets/${segment(route.query.asset)}`); await select(asset) } catch { /* keep list visible for inaccessible deep links */ }
   }
@@ -116,7 +89,6 @@ async function select(asset: Asset) {
   await Promise.all([
     detail.load(() => api(`/modeling/assets/${segment(asset.id)}`)),
     versions.load(() => getList(`/modeling/assets/${segment(asset.id)}/versions`)),
-    graphData.data.value.nodes.length ? Promise.resolve() : graphData.load(() => api('/modeling/graph')),
   ])
 }
 async function exportAssets() { try { await exportReport('assets') } catch { /* handled by the export panel */ } }
@@ -157,7 +129,7 @@ async function runDiff() {
     <header class="feature-head"><div><h2>{{ title }}</h2><p v-if="description">{{ description }}</p></div><div class="button-row">
       <RouterLink v-if="types.length && canEdit" :to="newLink" class="button primary"><Plus :size="16" />新建{{ newType ? label(newType) : '资产' }}</RouterLink>
       <button v-if="types.length" class="button" @click="exportAssets"><Download :size="16" />导出资产</button>
-      <button class="button icon-button" aria-label="刷新" :disabled="assets.busy.value || graphData.busy.value" @click="load"><RefreshCw :size="16" /></button>
+      <button class="button icon-button" aria-label="刷新" :disabled="assets.busy.value" @click="load"><RefreshCw :size="16" /></button>
     </div></header>
 
     <div v-if="types.length || selected" :class="{ 'asset-grid': types.length, 'has-detail': selected && types.length }">
@@ -165,8 +137,9 @@ async function runDiff() {
         <div class="filter">
           <div class="search"><Search :size="16" /><input v-model="search" aria-label="搜索资产" placeholder="搜索资产编码、名称或责任人"></div>
           <select v-model="type" aria-label="资产类型"><option value="">全部类型</option><option v-for="item in types" :key="item" :value="item">{{ label(item) }}</option></select>
+          <RouterLink v-if="types.length && canEdit" :to="newLink" class="button primary"><Plus :size="15" />新建{{ newType ? label(newType) : '资产' }}</RouterLink>
         </div>
-        <ResourceState :busy="(graph ? graphData : assets).busy.value" :error="(graph ? graphData : assets).error.value" :empty="!filtered.length" message="暂无已生效资产" @retry="load">
+        <ResourceState :busy="assets.busy.value" :error="assets.error.value" :empty="!filtered.length" message="暂无已生效资产" @retry="load">
           <div class="table-scroll"><table><thead><tr><th>资产名称 / 编码</th><th>类型</th><th>状态</th><th>版本</th><th></th></tr></thead><tbody><tr v-for="asset in filtered" :key="asset.id" class="clickable-row" :class="{ selected: sameId(asset.id, selected) }" @click="select(asset)"><td><button class="link row-name">{{ asset.name }}</button><small>{{ asset.code }}</small></td><td>{{ label(asset.type) }}</td><td><Status :value="asset.status" /></td><td>{{ asset.version }}</td><td><span class="muted">›</span></td></tr></tbody></table></div>
           <div class="table-foot">共 {{ total }} 项资产</div>
         </ResourceState>
@@ -196,15 +169,6 @@ async function runDiff() {
         </ResourceState>
       </aside>
     </div>
-
-    <section v-if="graph" class="panel">
-      <div class="panel-heading"><div><h2>{{ domainLabels[domain] }}关系图</h2><p>当前生效版本中的资产与关系，可拖拽、缩放并点击节点查看。</p></div></div>
-      <ResourceState :busy="graphData.busy.value" :error="graphData.error.value" :empty="!domainNodes.length" message="暂无关系数据" @retry="graphData.load(() => api('/modeling/graph'))">
-        <Topology :nodes="domainNodes" :edges="domainEdges" :selected="selected" @select="select" />
-      </ResourceState>
-    </section>
-
-    <LineageExplorer v-if="domain === 'DATA' && graph" :nodes="graphData.data.value.nodes" :edges="graphData.data.value.edges" />
 
     <section v-if="collections.length" class="panel">
       <div v-if="collections.length > 1" class="tabs" aria-label="专项功能"><button v-for="(item, index) in collections" :key="item" :aria-pressed="activeCollection === index" @click="activeCollection = index">{{ operationsTitle(item) }}</button></div>

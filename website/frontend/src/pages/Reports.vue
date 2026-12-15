@@ -9,7 +9,6 @@ import Operations from '../Operations.vue'
 import ResourceState from '../ResourceState.vue'
 
 import { useRoute, useRouter } from 'vue-router'
-import ArchitectureGraph from '../ArchitectureGraph.vue'
 
 const route = useRoute(), router = useRouter(), refresh = ref(0)
 const tab = computed({
@@ -20,7 +19,7 @@ const kind = ref('assets'), exporting = ref(false), notice = ref(''), failure = 
 const summary = ref<(Overview & { baselineId?: string }) | null>(null)
 const changes = ref<RecordRow[]>([]), risks = ref<RecordRow[]>([])
 const busy = ref(false), error = ref('')
-const tabs = [{ key: 'summary', label: '治理指标' }, { key: 'matrix', label: '关系矩阵' }, { key: 'report-schedules', label: '报表计划' }, { key: 'designer', label: '看板设计器' }, { key: 'report-dashboards', label: '已保存看板' }] as const
+const tabs = [{ key: 'summary', label: '治理指标' }, { key: 'report-schedules', label: '报表计划' }, { key: 'designer', label: '看板设计器' }, { key: 'report-dashboards', label: '已保存看板' }] as const
 interface Widget { id: string; type: string; title: string }
 const widgets = ref<Widget[]>(loadWidgets())
 const dragIndex = ref<number | null>(null)
@@ -117,10 +116,9 @@ async function download() { exporting.value = true; failure.value = ''; notice.v
 </script>
 
 <template>
-  <header class="page-heading"><div><h1>统计分析</h1><p>查看当前授权范围内的资产与治理指标，并导出相同口径的明细。</p></div><button class="button" :disabled="busy" @click="tab === 'matrix' ? refresh++ : load()"><RefreshCw :size="16" />刷新</button></header>
+  <header class="page-heading"><div><h1>统计分析</h1><p>查看当前授权范围内的资产与治理指标，并导出相同口径的明细。</p></div><button class="button" :disabled="busy" @click="load()"><RefreshCw :size="16" />刷新</button></header>
   <div class="tabs module-tabs" aria-label="统计报表"><button v-for="item in tabs" :key="item.key" :aria-pressed="tab === item.key" @click="tab = item.key">{{ item.label }}</button></div>
-  <ArchitectureGraph v-if="tab === 'matrix'" matrix :refresh="refresh" />
-  <Operations v-else-if="tab === 'report-schedules'" collection="report-schedules" />
+  <Operations v-if="tab === 'report-schedules'" collection="report-schedules" />
   <Operations v-else-if="tab === 'report-dashboards'" collection="report-dashboards" />
   <section v-else-if="tab === 'designer'" class="panel">
     <div class="panel-heading"><div><h2>看板设计器</h2><p>拖拽排序组件，配置后保存为报表看板。</p></div><div class="button-row"><button class="button primary" :disabled="savingDashboard || !widgets.length" @click="saveDashboard">{{ savingDashboard ? '保存中…' : '保存看板' }}</button></div></div>
