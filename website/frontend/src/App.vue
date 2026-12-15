@@ -35,6 +35,7 @@ const navGroups = [
       { path: '/simulation', label: '影响仿真' },
       { path: '/projects', label: '项目联动' },
       { path: '/imports', label: '咨询成果导入' },
+      { path: '/er', label: 'ER图纸与实体模型' },
     ],
   },
 ]
@@ -46,9 +47,9 @@ const quickLinks = [
   { to: '/governance?tab=risks', label: '风险整改', icon: AlertTriangle },
   { to: '/modeling', label: '资产查询', icon: Search },
   { to: '/imports', label: '咨询成果导入', icon: Boxes },
-  { to: '/modeling', label: '图纸中心', icon: Boxes },
+  { to: '/er?tab=diagrams', label: 'ER图纸中心', icon: Boxes },
 ]
-const groupFor = computed(() => (['/modeling', '/governance', '/simulation', '/projects', '/imports'].some(path => route.path.startsWith(path)) ? 'governance' : ''))
+const groupFor = computed(() => (['/modeling', '/governance', '/simulation', '/projects', '/imports', '/er'].some(path => route.path.startsWith(path)) ? 'governance' : ''))
 const orgLabel = computed(() => {
   const org = user.value?.orgId
   if (!org) return '当前机构'

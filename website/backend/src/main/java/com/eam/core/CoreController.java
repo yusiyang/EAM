@@ -53,8 +53,39 @@ class CoreController {
     }
 
     @GetMapping("/modeling/assets")
-    List<CoreData.Asset> assets(@RequestParam(required = false) String domain) {
-        return modeling.assets(Access.user().orgId(), domain);
+    Object assets(@RequestParam(required = false) String domain,
+                  @RequestParam(required = false) Integer page,
+                  @RequestParam(required = false) Integer pageSize,
+                  @RequestParam(required = false) String keyword,
+                  @RequestParam(required = false) String type,
+                  @RequestParam(required = false) String status) {
+        String org = Access.user().orgId();
+        String baseline = data.baseline(org, false);
+        List<CoreData.Asset> rows = data.assets(org, baseline, domain == null ? "" : CoreData.domain(domain));
+        boolean paged = page != null || pageSize != null || (keyword != null && !keyword.isBlank())
+                || (type != null && !type.isBlank()) || (status != null && !status.isBlank());
+        if (!paged) return rows;
+        String needle = keyword == null ? "" : keyword.strip().toLowerCase(java.util.Locale.ROOT);
+        List<CoreData.Asset> filtered = rows.stream().filter(asset -> {
+            if (type != null && !type.isBlank() && !type.equals(asset.type())) return false;
+            if (status != null && !status.isBlank() && !status.equals(asset.status())) return false;
+            if (needle.isBlank()) return true;
+            String owner = asset.attributes() == null ? "" : asset.attributes().path("owner").asText("");
+            String level = asset.attributes() == null ? "" : asset.attributes().path("level").asText("");
+            return java.util.Arrays.asList(asset.name(), asset.code(), owner, level, asset.type()).stream()
+                    .filter(java.util.Objects::nonNull).anyMatch(value -> value.toLowerCase(java.util.Locale.ROOT).contains(needle));
+        }).toList();
+        int p = Math.max(1, page == null ? 1 : page);
+        int size = Math.max(1, Math.min(200, pageSize == null ? 50 : pageSize));
+        int from = Math.min((p - 1) * size, filtered.size());
+        int to = Math.min(from + size, filtered.size());
+        var result = new java.util.LinkedHashMap<String, Object>();
+        result.put("items", new java.util.ArrayList<>(filtered.subList(from, to)));
+        result.put("total", filtered.size());
+        result.put("page", p);
+        result.put("pageSize", size);
+        result.put("baselineId", baseline);
+        return result;
     }
 
     @GetMapping("/modeling/assets/{id}")
@@ -152,7 +183,7 @@ class CoreController {
                 JOIN eam_asset ta ON ta.org_id = r.org_id AND ta.id = r.target_id
                 JOIN eam_asset_version tv ON tv.org_id = r.org_id AND tv.asset_id = r.target_id AND tv.version_number = tm.version_number
                 WHERE r.org_id = ?""" + filter + """
-                 ORDER BY r.source_id, r.relation_type, r.target_id, r.id LIMIT 2000
+                 ORDER BY r.source_id, r.relation_type, r.target_id, r.id
                 """, (rs, row) -> new RelationView(rs.getString("id"), rs.getString("source_id"), rs.getString("source_code"),
                 rs.getString("source_name"), rs.getString("source_type"), rs.getString("target_id"), rs.getString("target_code"),
                 rs.getString("target_name"), rs.getString("target_type"), rs.getString("relation_type"),

@@ -262,7 +262,9 @@ td .link { font-size: 14px; font-weight: 500; }
 .busy-state { padding: 26px 18px; color: var(--muted); display: flex; gap: 8px; align-items: center; justify-content: center; }
 
 .asset-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
-.asset-grid.has-detail { grid-template-columns: minmax(0, 1.7fr) minmax(320px, 1fr); }
+.asset-grid.has-detail { grid-template-columns: minmax(0, 1.7fr) minmax(320px, 1fr); height: calc(100vh - 190px); min-height: 540px; align-items: stretch; }
+.asset-grid.has-detail .asset-ledger, .asset-grid.has-detail .asset-detail { height: 100%; max-height: 100%; overflow-y: auto; overscroll-behavior: contain; }
+.pagination-bar select { border: 1px solid var(--line); border-radius: var(--radius-controls); padding: 4px 8px; background: var(--surface); color: var(--ink); }
 .asset-ledger { min-height: 420px; }
 .asset-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; padding: 14px 18px; }
 .asset-card { border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--surface); padding: 12px; display: flex; flex-direction: column; gap: 6px; text-align: left; color: var(--ink); }
@@ -270,7 +272,7 @@ td .link { font-size: 14px; font-weight: 500; }
 .asset-card[aria-pressed='true'] { border-color: var(--action); background: var(--selected-surface); }
 .asset-card svg { color: var(--action); }
 .asset-card strong { font-weight: 500; }
-.asset-detail { position: sticky; top: 76px; }
+.asset-detail { position: static; }
 .detail-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; }
 .detail-meta { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
 .detail-buttons { flex-wrap: wrap; }
@@ -336,7 +338,8 @@ td .link { font-size: 14px; font-weight: 500; }
 
 @media (max-width: 1080px) {
   .workbench-grid { grid-template-columns: minmax(0, 1fr); }
-  .asset-grid.has-detail { grid-template-columns: minmax(0, 1fr); }
+  .asset-grid.has-detail { grid-template-columns: minmax(0, 1fr); height: auto; min-height: 0; }
+  .asset-grid.has-detail .asset-ledger, .asset-grid.has-detail .asset-detail { height: auto; max-height: none; overflow: visible; }
   .asset-detail { position: static; }
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

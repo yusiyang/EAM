@@ -127,6 +127,12 @@ class Releases {
         data.jdbc.update("""
                 INSERT INTO eam_baseline_member (org_id, baseline_id, asset_id, version_number) VALUES (?, ?, ?, ?)
                 """, org, baseline, snapshot.assetId(), snapshot.version());
+        // ER模型扩展成员属于统一基线，普通发布必须无损继承。
+        data.jdbc.update("""
+                INSERT INTO eam_er_baseline_member (org_id, baseline_id, object_kind, object_id, version_no)
+                SELECT org_id, ?, object_kind, object_id, version_no FROM eam_er_baseline_member
+                WHERE org_id = ? AND baseline_id = ?
+                """, baseline, org, currentBaseline);
         data.jdbc.update("UPDATE eam_org_scope SET current_baseline_id = ? WHERE org_id = ?", baseline, org);
         data.jdbc.update("UPDATE eam_change SET status = 'RELEASED', baseline_id = ? WHERE org_id = ? AND id = ?",
                 baseline, org, change.id());

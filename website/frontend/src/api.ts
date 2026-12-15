@@ -101,6 +101,26 @@ export async function exportReport(kind: string) {
   download(blob, encoded ? decodeURIComponent(encoded) : plain || `eam-${kind}.${blob.type.includes('json') ? 'json' : 'csv'}`)
   return '文件已下载。'
 }
+export async function uploadErImport(files: File[], fields: Record<string, string> = {}) {
+  const form = new FormData()
+  for (const [key, value] of Object.entries(fields)) if (value) form.set(key, value)
+  for (const file of files) form.append('files', file, file.name)
+  const headers = new Headers({ Accept: 'application/json' })
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  let response: Response
+  try {
+    response = await fetch(`${BASE}/er/imports`, { method: 'POST', headers, body: form, signal: AbortSignal.timeout(600000) })
+  } catch {
+    throw new Error('上传或解析超时，请在 ER 导入批次中刷新查看。')
+  }
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({})) as Data
+    const message = typeof payload.message === 'string' ? payload.message : `上传失败（${response.status}）`
+    throw new ApiError(response.status, payload, message)
+  }
+  return await response.json() as Data
+}
+
 export async function uploadImport(files: File[], fields: Record<string, string> = {}) {
   const form = new FormData()
   for (const [key, value] of Object.entries(fields)) if (value) form.set(key, value)

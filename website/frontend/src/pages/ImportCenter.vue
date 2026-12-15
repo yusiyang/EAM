@@ -114,7 +114,7 @@ onMounted(loadBatches)
 <template>
   <header class="page-heading">
     <div><h1>咨询成果导入</h1><p>上传高阶模型压缩包或 Excel / PPT，完成解析、质量检查、人工裁决、批量评审与基线发布。</p></div>
-    <button v-if="canEdit" class="button primary" @click="uploadOpen = !uploadOpen"><Upload :size="16" />上传资料</button>
+    <div class="button-row"><RouterLink class="button" to="/er">ER图增量导入</RouterLink><button v-if="canEdit" class="button primary" @click="uploadOpen = !uploadOpen"><Upload :size="16" />上传资料</button></div>
   </header>
   <p v-if="error" role="alert" class="problem">{{ error }}</p>
   <p v-if="message" role="status" class="notice">{{ message }}</p>

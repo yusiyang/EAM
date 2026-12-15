@@ -10,6 +10,8 @@ import { differences, domainLabels, label, matches, text, time, useResource } fr
 import Operations from '../Operations.vue'
 import RecordData from '../RecordData.vue'
 import ResourceState from '../ResourceState.vue'
+import Pagination from '../Pagination.vue'
+import RelationPanel from '../RelationPanel.vue'
 import Status from '../Status.vue'
 import Topology from '../Topology.vue'
 
@@ -23,16 +25,18 @@ const domain = computed<Domain>(() => business.value ? 'BUSINESS' : itDomains.fi
 const tabs = computed(() => domainOperations[domain.value])
 const collection = computed(() => tabs.value.find(value => value === route.query.tab))
 const search = ref(''), type = ref(''), level = ref(''), status = ref(''), display = ref<'list' | 'cards' | 'graph'>('list')
-const assets = useResource<Asset[]>([])
+const assets = useResource<{ items: Asset[]; total: number }>({ items: [], total: 0 })
+const page = ref(1), pageSize = ref(50), total = ref(0), searchTimer = ref<number | undefined>()
 const detail = useResource<Asset | null>(null)
 const graph = useResource<GraphData>({ nodes: [], edges: [] })
 const versions = useResource<VersionRow[]>([])
 const versionDetail = useResource<VersionDetail | null>(null)
 const versionOpen = ref(false), versionMode = ref<'view' | 'diff'>('view'), versionRow = ref<VersionRow | null>(null), versionError = ref('')
 const selected = computed(() => typeof route.query.asset === 'string' ? route.query.asset : '')
-const statusOptions = computed(() => [...new Set(assets.data.value.map(row => row.status).filter(Boolean))])
-const types = computed(() => [...new Set([...domainTypes[domain.value], ...assets.data.value.map(row => row.type)])])
-const filtered = computed(() => assets.data.value.filter(row => (!type.value || row.type === type.value) && (!status.value || row.status === status.value) && (!level.value || row.attributes?.level === level.value) && matches([row.name, row.code, row.attributes?.owner, row.attributes?.parentCode], search.value)))
+const rows = computed(() => assets.data.value.items || [])
+const statusOptions = computed(() => [...new Set(rows.value.map(row => row.status).filter(Boolean))])
+const types = computed(() => [...new Set([...domainTypes[domain.value], ...rows.value.map(row => row.type)])])
+const filtered = computed(() => rows.value.filter(row => !level.value || row.attributes?.level === level.value))
 const model = computed(() => detail.data.value)
 const fields = computed(() => fieldLabels(assetFields(domain.value, model.value?.type ?? '')))
 const neighbors = computed(() => graph.data.value.edges.filter(edge => sameId(edge.sourceId, selected.value) || sameId(edge.targetId, selected.value)).map(edge => {
@@ -60,7 +64,15 @@ const versionDiff = computed(() => {
   return rows
 })
 const hints: Record<Domain, string> = { BUSINESS: '浏览领域、流程、实体、产品、市场和能力，沿用统一的变更发布流程。', APPLICATION: '查看系统、服务与组件，追溯业务承载和应用依赖。', DATA: '查看业务概念、逻辑模型和物理对象，追溯关系与标准。', TECHNOLOGY: '管理基础设施和技术组件，查看部署关系与维保属性。', INTEGRATION: '查看接口、报文及集成流程，追溯调用方与提供方。' }
-const reload = () => assets.load(() => getList(`/modeling/assets?domain=${domain.value}`))
+const reload = () => assets.load(async () => {
+  const params = new URLSearchParams({ domain: domain.value, page: String(page.value), pageSize: String(pageSize.value) })
+  if (search.value.trim()) params.set('keyword', search.value.trim())
+  if (type.value) params.set('type', type.value)
+  if (status.value) params.set('status', status.value)
+  const result = await api<{ items: Asset[]; total: number }>(`/modeling/assets?${params}`)
+  total.value = result.total
+  return result
+})
 const loadGraph = () => graph.load(() => api('/modeling/graph'))
 function loadAsset() {
   detail.clear(); versions.clear()
@@ -70,7 +82,10 @@ function loadAsset() {
     void loadGraph()
   }
 }
-watch(domain, () => { search.value = ''; type.value = ''; status.value = ''; level.value = ''; assets.clear(); void reload() }, { immediate: true })
+watch(domain, () => { search.value = ''; type.value = ''; status.value = ''; level.value = ''; page.value = 1; assets.clear(); void reload() }, { immediate: true })
+watch([type, status], () => { page.value = 1; void reload() })
+watch(search, () => { window.clearTimeout(searchTimer.value); searchTimer.value = window.setTimeout(() => { page.value = 1; void reload() }, 250) })
+watch(level, () => { page.value = 1; void reload() })
 watch(selected, loadAsset, { immediate: true })
 watch(display, value => { if (value === 'graph') void loadGraph() })
 function setDomain(newDomain: Domain) { void router.push({ query: { domain: newDomain } }) }
@@ -122,15 +137,16 @@ async function restore(row: VersionRow) {
         <div v-if="display === 'graph'" class="asset-graph"><Topology :nodes="domainNodes" :edges="domainEdges" :selected="selected" @select="select" /></div>
         <div v-else-if="display === 'list'" class="table-scroll"><table><thead><tr><th>资产名称 / 编码</th><th>类型</th><th>状态</th><th>版本</th><th><span class="sr-only">操作</span></th></tr></thead><tbody><tr v-for="asset in filtered" :key="asset.id" class="clickable-row" :class="{ selected: sameId(asset.id, selected) }" @click="select(asset)"><td><button class="link row-name" :aria-current="sameId(asset.id, selected) ? 'true' : undefined" @click="select(asset)">{{ asset.name }}</button><small>{{ asset.code }}<span v-if="asset.attributes?.level"> · {{ asset.attributes.level }}</span></small></td><td>{{ label(asset.type) }}</td><td><Status :value="asset.status" /></td><td>{{ asset.version }}</td><td><button class="icon-button" :aria-label="`查看 ${asset.name}`" @click="select(asset)"><ChevronRight :size="17" /></button></td></tr></tbody></table></div>
         <div v-else class="asset-cards"><button v-for="asset in filtered" :key="asset.id" class="asset-card" :aria-pressed="sameId(asset.id, selected)" @click="select(asset)"><Boxes :size="20" /><strong>{{ asset.name }}</strong><small>{{ asset.code }} · {{ label(asset.type) }}</small><Status :value="asset.status" /></button></div>
-        <div class="table-foot">共 {{ display === 'graph' ? domainNodes.length : filtered.length }} 项资产</div>
+        <div class="table-foot">共 {{ display === 'graph' ? domainNodes.length : total }} 项资产</div>
       </ResourceState>
+      <Pagination v-if="display !== 'graph'" :page="page" :page-size="pageSize" :total="total" @update:page="value => { page = value; reload() }" @update:page-size="value => { pageSize = value; page = 1; reload() }" />
     </section>
     <aside v-if="selected && display !== 'graph'" class="panel asset-detail" aria-label="资产详情"><div class="panel-heading"><h2>资产详情</h2><div class="button-row"><button class="icon-button" :class="{ starred }" :aria-label="starred ? '取消收藏' : '收藏资产'" :aria-pressed="starred" @click="star"><Star :size="18" :fill="starred ? 'currentColor' : 'none'" /></button><button class="icon-button" aria-label="关闭资产详情" @click="select()"><X :size="19" /></button></div></div>
       <ResourceState :busy="detail.busy.value" :error="detail.error.value" @retry="loadAsset">
         <div v-if="model" class="detail-body"><div class="detail-meta"><Status :value="model.status" /><span>{{ label(model.type) }}</span></div><h3>{{ model.name }}</h3><p class="muted">{{ model.code }} · 版本 {{ model.version }}</p>
         <div class="button-row detail-buttons"><RouterLink class="button primary" :to="{ path: '/modeling', query: { new: '1', asset: model.id, domain } }">发起变更</RouterLink><RouterLink class="button" :to="{ path: '/modeling', query: { asset: model.id } }"><Network :size="16" />定位拓扑</RouterLink></div>
         <h4>基本属性</h4><RecordData :value="model.attributes" :fields="fields"/><p class="muted" v-if="model.updatedAt">更新于 {{ time(model.updatedAt) }}</p>
-        <h4><GitFork :size="16" />关联资产</h4><ResourceState :busy="graph.busy.value" :error="graph.error.value" :empty="!neighbors.length" message="暂无已发布关系" @retry="loadGraph"><ul class="compact-list"><li v-for="item in neighbors" :key="item.edge.id"><RouterLink v-if="item.asset" class="link" :to="{ path: item.asset.domain === 'BUSINESS' ? '/business' : '/it', query: { domain: item.asset.domain, asset: item.asset.id } }">{{ item.asset.name }}<ArrowUpRight :size="13" /></RouterLink><span>{{ item.outgoing ? '出向' : '入向' }} · {{ label(item.edge.type) }}</span></li></ul></ResourceState>
+        <RelationPanel :asset-id="String(model.id)" :asset-name="model.name" @select="select" />
         <h4><History :size="16" />版本历史</h4><ResourceState :busy="versions.busy.value" :error="versions.error.value" :empty="!versions.data.value.length" message="暂无历史版本" @retry="loadAsset"><ul class="compact-list version-list"><li v-for="row in versions.data.value" :key="row.version"><div><strong>v{{ row.version }} · {{ row.name }}</strong><small>{{ time(row.createdAt) }} · {{ label(row.status) }}</small></div><div class="button-row"><button class="link" @click="openVersion(row, 'view')">查看</button><button class="link" @click="openVersion(row, 'diff')">对比当前</button><button v-if="row.version !== model.version" class="link" @click="restore(row)">恢复</button></div></li></ul></ResourceState>
         <div class="button-row detail-buttons"><RouterLink class="button" :to="{ path: '/governance', query: { tab: 'baselines', asset: model.id } }"><History :size="16" />历史基线</RouterLink><RouterLink class="button" :to="{ path: '/simulation', query: { asset: model.id } }"><CircleHelp :size="16" />分析影响</RouterLink></div></div>
       </ResourceState>

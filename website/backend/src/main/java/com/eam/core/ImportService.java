@@ -2454,12 +2454,26 @@ class ImportService {
         if (currentBaseline != null) {
             jdbc.update("""
                     INSERT INTO eam_baseline_member (org_id, baseline_id, asset_id, version_number)
-                    SELECT org_id, ?, asset_id, version_number FROM eam_baseline_member WHERE org_id = ? AND baseline_id = ?
+                    SELECT org_id, ?, asset_id, version_number FROM eam_baseline_member
+                    WHERE org_id = ? AND baseline_id = ?
+                      AND NOT EXISTS (
+                        SELECT 1 FROM eam_baseline_member dup
+                        WHERE dup.org_id = eam_baseline_member.org_id AND dup.baseline_id = ? AND dup.asset_id = eam_baseline_member.asset_id
+                      )
+                    """, baseline, org, currentBaseline, baseline);
+            jdbc.update("""
+                    INSERT INTO eam_er_baseline_member (org_id, baseline_id, object_kind, object_id, version_no)
+                    SELECT org_id, ?, object_kind, object_id, version_no FROM eam_er_baseline_member
+                    WHERE org_id = ? AND baseline_id = ?
                     """, baseline, org, currentBaseline);
         }
         var memberRows = new ArrayList<Object[]>();
         for (var entry : publishedVersion.entrySet()) {
             memberRows.add(new Object[] {org, baseline, entry.getKey(), entry.getValue()});
+        }
+        // Existing assets keep their identity but use the newly published version in this baseline.
+        for (var entry : publishedVersion.entrySet()) {
+            jdbc.update("DELETE FROM eam_baseline_member WHERE org_id = ? AND baseline_id = ? AND asset_id = ?", org, baseline, entry.getKey());
         }
         batchUpdate("INSERT INTO eam_baseline_member (org_id, baseline_id, asset_id, version_number) VALUES (?, ?, ?, ?)", memberRows);
         jdbc.update("UPDATE eam_org_scope SET current_baseline_id = ? WHERE org_id = ?", baseline, org);
