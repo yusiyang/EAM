@@ -106,5 +106,10 @@ class ProcessDiagramServiceTest {
         assertThat((List<?>) flow.get("edges")).hasSize(2);
         assertThat((List<?>) flow.get("lanes")).hasSize(1);
         assertThat(flow.toString()).contains("受理申请", "审核申请", "开始事件");
+        Map<String, Object> bpmn = (Map<String, Object>) diagrams.get(0).get("bpmn");
+        assertThat((List<?>) bpmn.get("nodes")).hasSize(3);
+        assertThat((List<?>) bpmn.get("edges")).hasSize(2);
+        assertThat((List<?>) bpmn.get("lanes")).hasSize(1);
+        assertThat(bpmn.toString()).contains("start", "task", "受理申请", "角色A");
     }
 }

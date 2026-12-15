@@ -3,7 +3,7 @@ import { computed, ref, useId } from 'vue'
 import { ArrowRight, Plus, Trash2 } from 'lucide-vue-next'
 import { newId, type Data } from './api'
 
-interface FlowNode { id: string; type: 'start' | 'task' | 'gateway' | 'end'; name: string; x: number; y: number; laneId?: string }
+interface FlowNode { id: string; type: 'start' | 'task' | 'gateway' | 'event' | 'end'; name: string; x: number; y: number; laneId?: string }
 interface FlowEdge { id: string; from: string; to: string; label?: string }
 interface Lane { id: string; name: string }
 interface Flow { nodes: FlowNode[]; edges: FlowEdge[]; lanes?: Lane[] }
@@ -11,7 +11,7 @@ const props = defineProps<{ modelValue: Data; disabled?: boolean; readonly?: boo
 const emit = defineEmits<{ 'update:modelValue': [value: Data] }>()
 const selected = ref(''), linkFrom = ref(''), linkTo = ref('')
 const marker = useId()
-const names = { start: '开始', task: '任务', gateway: '网关', end: '结束' }
+const names = { start: '开始', task: '任务', gateway: '网关', event: '事件', end: '结束' }
 const nodeWidth = 124, nodeHeight = 44, laneHeight = 174
 const initial: Flow = {
   nodes: [
@@ -200,6 +200,7 @@ text { fill: #994900; font-size: 12px; stroke: white; stroke-width: 4px; paint-o
 .bpmn-node { position: absolute; border: 1.5px solid #f0b37a; background: #fff7ef; color: #303133; border-radius: 6px; font-size: 12px; cursor: grab; padding: 4px 8px; touch-action: none; opacity: 1; }
 .bpmn-node span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .start,.end { border-radius: 50%; background: #e9f8ef; border-color: #1f9d55; }
+.event { border-radius: 50%; background: #fff2cc; border-color: #d48806; }
 .end { border: 3px double #1f9d55; }
 .gateway { background: #ffd391; clip-path: polygon(50% 0,100% 50%,50% 100%,0 50%); padding-inline: 28px; }
 .selected,.bpmn-node:focus-visible { box-shadow: 0 0 0 3px #f5822040; border-color: #f58220; background: #ffddbe; }

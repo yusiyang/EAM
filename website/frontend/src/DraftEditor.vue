@@ -21,12 +21,21 @@ const draft = ref<Draft | null>(null), original = ref<Asset | null>(null)
 const loaded = useResource<true | null>(null)
 const projects = useResource<RecordRow[]>([])
 const processDiagrams = useResource<any[]>([])
+const showSourceFlow = ref(false)
 const domainKeys = Object.keys(domainLabels) as Domain[]
 const domain = ref<Domain>(domainKeys.find(key => key === route.query.domain) || 'BUSINESS')
 const type = ref(typeof route.query.type === 'string' ? route.query.type : domainTypes[domain.value][0])
 const code = ref(''), name = ref(''), attributes = ref<Data>({}), relations = ref<Relation[]>([])
 const reason = ref(''), project = ref(projectIdInRoute.value), projectChange = ref(!!projectIdInRoute.value)
 const processAssetId = computed(() => draft.value?.assetId || assetId.value || '')
+const processBpmnFlow = computed(() => {
+  const rows = processDiagrams.data.value || []
+  return rows.find((row: any) => row.bpmn && Array.isArray(row.bpmn.nodes) && row.bpmn.nodes.length)?.bpmn || null
+})
+const editorAttributes = computed<Data>({
+  get: () => attributes.value.flow ? attributes.value : (processBpmnFlow.value ? { ...attributes.value, flow: processBpmnFlow.value } : attributes.value),
+  set: value => { attributes.value = value },
+})
 const relationTarget = ref(''), relationType = ref('DEPENDS_ON')
 const targets = ref<Asset[]>([]), targetSearch = ref(''), targetLoading = ref(false), relationNames = ref<Record<string, string>>({}), originalRelations = ref<Relation[]>([])
 let targetTimer: number | undefined
@@ -237,18 +246,21 @@ watch(projectChange, enabled => { if (!enabled) project.value = '' })
         <ErEditor v-if="type === 'ENTITY'" ref="diagram" v-model="attributes" :readonly="locked" :disabled="busy" />
         <template v-else>
           <div class="source-process-block">
-            <h3>源资料真实流程图</h3>
-            <ResourceState :busy="processDiagrams.busy.value" :error="processDiagrams.error.value" @retry="loadProcessDiagrams">
-              <ProcessFlowViewer v-if="processDiagrams.data.value.length" :diagrams="processDiagrams.data.value" :title="name || original?.name || '流程画布'" />
-              <p v-else class="muted">当前流程未匹配到源资料流程图，可在下方维护人工 BPMN 流程节点。</p>
-            </ResourceState>
-          </div>
-          <details class="manual-bpmn-details" :open="!processDiagrams.data.value.length || !!attributes.flow">
-            <summary>人工维护 / 编辑 BPMN 流程节点</summary>
-            <div class="manual-bpmn-body">
-              <BpmnEditor ref="diagram" v-model="attributes" :readonly="locked" :disabled="busy" />
+            <div class="process-bpmn-head">
+              <h3>系统 BPMN 流程画布（由源资料自动解析转换，可继续编辑）</h3>
+              <button v-if="processDiagrams.data.value.length" type="button" class="button" @click="showSourceFlow = !showSourceFlow">{{ showSourceFlow ? '隐藏源图对照' : '查看源图对照' }}</button>
             </div>
-          </details>
+            <p v-if="processDiagrams.busy.value" class="muted">正在加载源资料 BPMN 流程…</p>
+            <p v-else-if="processDiagrams.error.value" class="inline-error">{{ processDiagrams.error.value }}</p>
+            <BpmnEditor ref="diagram" v-model="editorAttributes" :readonly="locked" :disabled="busy" />
+            <p v-if="!processDiagrams.busy.value && !processBpmnFlow && !attributes.flow" class="muted">当前流程尚无源资料 BPMN 流程，可在上方画布手动建模。</p>
+            <details v-if="processDiagrams.data.value.length" class="source-compare-details" :open="showSourceFlow">
+              <summary @click.prevent="showSourceFlow = !showSourceFlow">源资料流程图对照</summary>
+              <div v-if="showSourceFlow" class="source-compare-body">
+                <ProcessFlowViewer :diagrams="processDiagrams.data.value" :title="name || original?.name || '流程画布'" />
+              </div>
+            </details>
+          </div>
         </template>
       </div>
     </section>
@@ -264,7 +276,8 @@ watch(projectChange, enabled => { if (!enabled) project.value = '' })
 <style scoped>
 .source-process-block { display: grid; gap: 8px; }
 .source-process-block h3 { margin: 0; font-size: 13px; color: var(--muted); font-weight: 600; }
-.manual-bpmn-details { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: #fff; }
-.manual-bpmn-details summary { cursor: pointer; font-size: 13px; color: var(--ink); font-weight: 600; }
-.manual-bpmn-body { padding-top: 10px; }
+.process-bpmn-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.source-compare-details { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: #fff; }
+.source-compare-details summary { cursor: pointer; font-size: 13px; color: var(--ink); font-weight: 600; }
+.source-compare-body { padding-top: 10px; }
 </style>

@@ -39,6 +39,17 @@ const detail = useResource<Asset | null>(null)
 const versions = useResource<VersionRow[]>([])
 const processDiagrams = useResource<any[]>([])
 const manualProcessExpanded = ref(false)
+const showSourceFlow = ref(false)
+const processBpmnFlow = computed(() => {
+  const rows = processDiagrams.data.value || []
+  const match = rows.find((row: any) => row.bpmn && Array.isArray(row.bpmn.nodes) && row.bpmn.nodes.length)
+  return match?.bpmn || null
+})
+const processFlowModel = computed(() => {
+  const attrs = model.value?.attributes || {}
+  const flow = attrs.flow || processBpmnFlow.value
+  return flow ? { ...attrs, flow } : attrs
+})
 const search = ref(''), type = ref(''), selected = ref('')
 const diffAsset = ref(''), diffA = ref(''), diffB = ref(''), diffRows = ref<{ key: string; before: unknown; after: unknown }[]>([])
 const diffBusy = ref(false), diffError = ref('')
@@ -90,6 +101,7 @@ const operationsTitle = (collection: string) => ({ 'business-templates': '业务
 async function select(asset: Asset) {
   selected.value = String(asset.id)
   manualProcessExpanded.value = false
+  showSourceFlow.value = false
   if (asset.type === 'PROCESS') void processDiagrams.load(() => api<any[]>(`/modeling/assets/${segment(asset.id)}/process-diagrams`))
   else processDiagrams.clear()
   await Promise.all([
@@ -151,7 +163,7 @@ async function runDiff() {
         <Pagination v-if="types.length" :page="page" :page-size="pageSize" :total="total" @update:page="value => { page = value; loadPaged() }" @update:page-size="value => { pageSize = value; page = 1; loadPaged() }" />
       </section>
       <aside v-if="selected" class="panel asset-detail" aria-label="资产详情">
-        <div class="panel-heading"><h2>资产详情</h2><button class="icon-button" aria-label="关闭" @click="selected = ''; detail.clear(); versions.clear(); processDiagrams.clear(); manualProcessExpanded = false">×</button></div>
+        <div class="panel-heading"><h2>资产详情</h2><button class="icon-button" aria-label="关闭" @click="selected = ''; detail.clear(); versions.clear(); processDiagrams.clear(); manualProcessExpanded = false; showSourceFlow = false">×</button></div>
         <ResourceState :busy="detail.busy.value" :error="detail.error.value" @retry="model && select(model)">
           <div v-if="model" class="detail-body">
             <div class="detail-meta"><Status :value="model.status" /><span>{{ label(model.type) }}</span></div>
@@ -161,21 +173,30 @@ async function runDiff() {
             <template v-if="model.type === 'PROCESS'">
               <h4>流程画布</h4>
               <ResourceState :busy="processDiagrams.busy.value" :error="processDiagrams.error.value" @retry="select(model)">
-                <ProcessFlowViewer v-if="processDiagrams.data.value.length" :diagrams="processDiagrams.data.value" :title="model.name" />
-                <template v-else-if="model.attributes.flow">
+                <template v-if="processBpmnFlow || model.attributes.flow">
                   <div class="process-manual">
-                    <div class="process-manual-tools"><span class="muted">人工维护的 BPMN 流程</span><button class="button" @click="manualProcessExpanded = true">放大查看</button></div>
-                    <BpmnEditor :model-value="model.attributes" readonly />
-                  </div>
-                  <Teleport to="body" :disabled="!manualProcessExpanded">
-                    <div v-if="manualProcessExpanded" class="manual-process-backdrop" @click="manualProcessExpanded = false"></div>
-                    <div v-if="manualProcessExpanded" class="manual-process-layer">
-                      <div class="manual-process-head"><strong>{{ model.name }} · BPMN 流程</strong><button class="button" @click="manualProcessExpanded = false">关闭</button></div>
-                      <div class="manual-process-body"><BpmnEditor :model-value="model.attributes" readonly /></div>
+                    <div class="process-manual-tools">
+                      <span class="muted">{{ processBpmnFlow && !model.attributes.flow ? '系统 BPMN 流程（由源资料自动解析转换）' : 'BPMN 流程画布' }}</span>
+                      <div class="button-row">
+                        <button class="button" @click="manualProcessExpanded = true">放大查看</button>
+                        <button v-if="processDiagrams.data.value.length" class="button" @click="showSourceFlow = !showSourceFlow">{{ showSourceFlow ? '隐藏源图对照' : '查看源图对照' }}</button>
+                      </div>
                     </div>
-                  </Teleport>
+                    <BpmnEditor :model-value="processFlowModel" readonly />
+                    <Teleport to="body" :disabled="!manualProcessExpanded">
+                      <div v-if="manualProcessExpanded" class="manual-process-backdrop" @click="manualProcessExpanded = false"></div>
+                      <div v-if="manualProcessExpanded" class="manual-process-layer">
+                        <div class="manual-process-head"><strong>{{ model.name }} · BPMN 流程</strong><button class="button" @click="manualProcessExpanded = false">关闭</button></div>
+                        <div class="manual-process-body"><BpmnEditor :model-value="processFlowModel" readonly /></div>
+                      </div>
+                    </Teleport>
+                    <div v-if="showSourceFlow && processDiagrams.data.value.length" class="process-source-compare">
+                      <h5>源资料流程图对照</h5>
+                      <ProcessFlowViewer :diagrams="processDiagrams.data.value" :title="model.name" />
+                    </div>
+                  </div>
                 </template>
-                <p v-else class="muted">当前流程尚无源资料流程图或人工 BPMN 节点。</p>
+                <p v-else class="muted">当前流程尚无源资料 BPMN 流程或人工 BPMN 节点。</p>
               </ResourceState>
             </template>
             <RelationPanel :asset-id="String(model.id)" :asset-name="model.name" @select="select" />
@@ -229,7 +250,9 @@ async function runDiff() {
 <style scoped>
 .feature-view { display: grid; gap: 16px; }
 .process-manual { display: grid; gap: 8px; }
-.process-manual-tools { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.process-manual-tools { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.process-source-compare { display: grid; gap: 6px; padding-top: 6px; border-top: 1px dashed var(--line); }
+.process-source-compare h5 { margin: 0; font-size: 12px; color: var(--muted); }
 .manual-process-backdrop { position: fixed; inset: 0; z-index: 130; background: rgba(32, 42, 50, .42); }
 .manual-process-layer { position: fixed; inset: 20px; z-index: 131; background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--overlay); display: flex; flex-direction: column; overflow: hidden; }
 .manual-process-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--line); }

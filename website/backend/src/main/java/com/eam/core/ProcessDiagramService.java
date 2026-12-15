@@ -77,7 +77,8 @@ class ProcessDiagramService {
 
     record RawShape(String id, String shape, String text, double x, double y, double w, double h,
                     double fontSize, boolean bold, String fill, String stroke, String dash,
-                    String stId, String enId, Integer stIdx, Integer enIdx, boolean arrowStart, boolean arrowEnd) {}
+                    String stId, String enId, Integer stIdx, Integer enIdx, boolean arrowStart, boolean arrowEnd,
+                    double rotation, boolean flipH, boolean flipV) {}
 
     record FlowResult(String title, Map<String, Object> flow, int nodeCount, int edgeCount) {}
 
@@ -118,12 +119,13 @@ class ProcessDiagramService {
                     flow.put("sourceFileName", file.get("file_name"));
                     flow.put("sourcePath", file.get("relative_path"));
                     flow.put("topic", topic);
+                    Map<String, Object> bpmn = toBpmn(flow);
                     rows.add(new Object[] {UUID.randomUUID().toString(), org, target == null ? null : target.id(), topic,
                             truncate(result.title(), 390), file.get("id"), truncate(String.valueOf(file.get("file_name")), 390),
                             file.get("relative_path"), slideNo, "ACTIVITY_TASK_CHART",
                             ((Number) flow.getOrDefault("width", 1280)).doubleValue(),
                             ((Number) flow.getOrDefault("height", 720)).doubleValue(),
-                            data.encode(flow), ts, ts});
+                            data.encode(flow), data.encode(bpmn), ts, ts});
                 }
             } catch (Exception ex) {
                 failedSlides++;
@@ -135,8 +137,8 @@ class ProcessDiagramService {
         jdbc.update("DELETE FROM eam_process_diagram WHERE org_id = ?", org);
         String sql = """
                 INSERT INTO eam_process_diagram (id, org_id, asset_id, topic, title, source_file_id, source_file_name,
-                    relative_path, slide_no, page_kind, width, height, flow_json, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    relative_path, slide_no, page_kind, width, height, flow_json, bpmn_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """;
         for (int offset = 0; offset < rows.size(); offset += 100) jdbc.batchUpdate(sql, rows.subList(offset, Math.min(rows.size(), offset + 100)));
         for (Object[] row : rows) stored++;
@@ -159,7 +161,7 @@ class ProcessDiagramService {
         String org = actor.orgId();
         return jdbc.query("""
                 SELECT id, asset_id, topic, title, source_file_id, source_file_name, relative_path, slide_no,
-                    page_kind, width, height, flow_json, updated_at
+                    page_kind, width, height, flow_json, bpmn_json, updated_at
                 FROM eam_process_diagram WHERE org_id = ? AND asset_id = ?
                 ORDER BY source_file_name, slide_no, id
                 """, (rs, row) -> {
@@ -177,7 +179,9 @@ class ProcessDiagramService {
             item.put("height", rs.getDouble("height"));
             item.put("updatedAt", rs.getObject("updated_at", OffsetDateTime.class));
             Map<String, Object> flow = data.decode(rs.getString("flow_json"), Map.class);
+            String bpmnJson = rs.getString("bpmn_json");
             item.put("flow", flow);
+            item.put("bpmn", bpmnJson == null || bpmnJson.isBlank() ? toBpmn(flow) : data.decode(bpmnJson, Map.class));
             return item;
         }, org, assetId);
     }
@@ -333,7 +337,7 @@ class ProcessDiagramService {
                     if (box != null) {
                         shapes.add(new RawShape(shapeId(element), "group", text, box[0], box[1], box[2], box[3],
                                 maxFontSize(element), isBold(element), colorOf(childElement(element, "grpSpPr"), true),
-                                colorOf(childElement(element, "grpSpPr"), false), null, null, null, null, null, false, false));
+                                colorOf(childElement(element, "grpSpPr"), false), null, null, null, null, null, false, false, 0, false, false));
                     }
                 } else if (xfrm != null) {
                     Element off = childElement(xfrm, "off"), ext = childElement(xfrm, "ext"),
@@ -364,7 +368,7 @@ class ProcessDiagramService {
                 String stroke = colorOf(spPr, false);
                 String dash = dashOf(spPr);
                 shapes.add(new RawShape(shapeId(element), shape, extractText(element), box[0], box[1], box[2], box[3],
-                        maxFontSize(element), isBold(element), fill, stroke, dash, null, null, null, null, false, false));
+                        maxFontSize(element), isBold(element), fill, stroke, dash, null, null, null, null, false, false, 0, false, false));
             } else if ("cxnSp".equals(tag)) {
                 Element st = firstByLocal(element, "stCxn");
                 Element en = firstByLocal(element, "endCxn");
@@ -379,8 +383,14 @@ class ProcessDiagramService {
                 Element spPr = childElement(element, "spPr");
                 Element geom = childElement(spPr, "prstGeom");
                 String prst = geom == null ? "" : geom.getAttribute("prst");
-                connectors.add(new RawShape(shapeId(element), prst, "", 0, 0, 0, 0, 10, false, null, null, dashOf(spPr),
-                        stId, enId, stIdx, enIdx, arrowStart, arrowEnd));
+                Element xfrm = childElement(spPr, "xfrm");
+                double[] box = boxFromXfrm(xfrm, ox, oy, sx, sy);
+                double rotation = xfrm == null ? 0 : numberAttr(xfrm, "rot") / 60000.0;
+                boolean flipH = xfrm != null && ("1".equals(xfrm.getAttribute("flipH")) || "true".equalsIgnoreCase(xfrm.getAttribute("flipH")));
+                boolean flipV = xfrm != null && ("1".equals(xfrm.getAttribute("flipV")) || "true".equalsIgnoreCase(xfrm.getAttribute("flipV")));
+                connectors.add(new RawShape(shapeId(element), prst, "", box == null ? 0 : box[0], box == null ? 0 : box[1],
+                        box == null ? 0 : box[2], box == null ? 0 : box[3], 10, false, null, null, dashOf(spPr),
+                        stId, enId, stIdx, enIdx, arrowStart, arrowEnd, rotation, flipH, flipV));
             }
         }
     }
@@ -623,8 +633,14 @@ class ProcessDiagramService {
         Map<String, Integer> inDegree = new HashMap<>(), outDegree = new HashMap<>();
         int edgeNo = 0;
         for (RawShape connector : connectors) {
-            if (connector.stId() == null || connector.enId() == null) continue;
-            String from = rawIdToNodeId.get(connector.stId()), to = rawIdToNodeId.get(connector.enId());
+            String stId = connector.stId(), enId = connector.enId();
+            if ((stId == null || stId.isBlank() || enId == null || enId.isBlank()) && connector.w() <= 220 && connector.h() <= 220) {
+                String[] inferred = inferEndpoints(connector, shapes, referenced);
+                if (stId == null || stId.isBlank()) stId = inferred[0];
+                if (enId == null || enId.isBlank()) enId = inferred[1];
+            }
+            if (stId == null || enId == null) continue;
+            String from = rawIdToNodeId.get(stId), to = rawIdToNodeId.get(enId);
             if (from == null || to == null || from.equals(to)) continue;
             Map<String, Object> edge = new LinkedHashMap<>();
             edgeNo++;
@@ -714,6 +730,195 @@ class ProcessDiagramService {
     private static String safeId(String id) {
         String value = id == null ? "" : id.replaceAll("[^A-Za-z0-9_-]", "");
         return value.isBlank() ? UUID.randomUUID().toString().substring(0, 8) : value;
+    }
+
+    private Map<String, Object> toBpmn(Map<String, Object> flow) {
+        List<Map<String, Object>> sourceLanes = listOfMaps(flow.get("lanes"));
+        List<Map<String, Object>> sourceNodes = listOfMaps(flow.get("nodes"));
+        List<Map<String, Object>> sourceEdges = listOfMaps(flow.get("edges"));
+        List<Map<String, Object>> sourceAnnotations = listOfMaps(flow.get("annotations"));
+        double laneHeight = 174, nodeHeight = 44;
+        List<Map<String, Object>> lanes = new ArrayList<>();
+        Map<String, Map<String, Object>> laneById = new HashMap<>();
+        Map<String, Integer> laneIndex = new HashMap<>();
+        for (int i = 0; i < sourceLanes.size(); i++) {
+            Map<String, Object> source = sourceLanes.get(i);
+            String id = String.valueOf(source.getOrDefault("id", "lane-" + i));
+            Map<String, Object> lane = new LinkedHashMap<>();
+            lane.put("id", id);
+            lane.put("name", cleanSingleLine(String.valueOf(source.getOrDefault("name", "泳道" + (i + 1)))));
+            lanes.add(lane);
+            laneById.put(id, source);
+            laneIndex.put(id, i);
+        }
+        Map<String, Map<String, Object>> sourceNodeById = new LinkedHashMap<>();
+        for (Map<String, Object> node : sourceNodes) sourceNodeById.put(String.valueOf(node.get("id")), node);
+        List<Map<String, Object>> nodes = new ArrayList<>();
+        List<Map<String, Object>> placed = new ArrayList<>();
+        for (Map<String, Object> source : sourceNodes) {
+            String id = String.valueOf(source.get("id"));
+            String sourceType = String.valueOf(source.getOrDefault("type", "task")).toLowerCase(Locale.ROOT);
+            String type = switch (sourceType) {
+                case "start", "end", "gateway", "event" -> sourceType;
+                default -> "task";
+            };
+            double sx = number(source.get("x")), sy = number(source.get("y")), sw = number(source.get("w")), sh = number(source.get("h"));
+            String laneId = source.get("laneId") == null ? null : String.valueOf(source.get("laneId"));
+            if ((laneId == null || !laneById.containsKey(laneId)) && !lanes.isEmpty()) {
+                double centerY = sy + sh / 2;
+                double best = Double.MAX_VALUE;
+                for (Map.Entry<String, Map<String, Object>> entry : laneById.entrySet()) {
+                    Map<String, Object> lane = entry.getValue();
+                    double ly = number(lane.get("y")), lh = Math.max(1, number(lane.get("h")));
+                    double distance = centerY < ly ? ly - centerY : centerY > ly + lh ? centerY - (ly + lh) : 0;
+                    if (distance < best) { best = distance; laneId = entry.getKey(); }
+                }
+            }
+            double nx = Math.max(20, sx * 1.32);
+            double ny;
+            Map<String, Object> laneSource = laneId == null ? null : laneById.get(laneId);
+            if (laneSource != null && laneIndex.containsKey(laneId)) {
+                int index = laneIndex.get(laneId);
+                double ly = number(laneSource.get("y")), lh = Math.max(1, number(laneSource.get("h")));
+                double relative = Math.max(0, Math.min(1, (sy + sh / 2 - ly) / lh));
+                ny = index * laneHeight + 38 + relative * 84;
+            } else {
+                ny = Math.max(20, sy * 0.85 + 30);
+            }
+            // Avoid stacking two BPMN nodes directly on top of each other after px conversion.
+            final String resolvedLane = laneId;
+            int guard = 0;
+            while (guard++ < 20 && overlaps(placed, resolvedLane, nx, ny)) {
+                ny += 52;
+                if (ny > (laneSource != null && laneIndex.containsKey(laneId) ? laneIndex.get(laneId) * laneHeight + laneHeight - nodeHeight - 6 : 2000)) {
+                    ny = laneSource != null && laneIndex.containsKey(laneId) ? laneIndex.get(laneId) * laneHeight + 38 : 30;
+                    nx += 145;
+                }
+            }
+            Map<String, Object> node = new LinkedHashMap<>();
+            node.put("id", id);
+            node.put("type", type);
+            String label = cleanSingleLine(String.valueOf(source.getOrDefault("name", "任务")));
+            node.put("name", label.isBlank() ? "任务" : truncate(label, 160));
+            node.put("x", round(nx));
+            node.put("y", round(ny));
+            if (laneId != null && laneById.containsKey(laneId)) node.put("laneId", laneId);
+            nodes.add(node);
+            placed.add(node);
+        }
+        List<Map<String, Object>> annotations = new ArrayList<>();
+        for (Map<String, Object> source : sourceAnnotations) {
+            String text = cleanSingleLine(String.valueOf(source.getOrDefault("text", "")));
+            if (!text.isBlank() && text.length() <= 12) annotations.add(source);
+        }
+        Set<String> usedAnnotations = new HashSet<>();
+        List<Map<String, Object>> edges = new ArrayList<>();
+        Set<String> edgeIds = new HashSet<>();
+        int edgeSequence = 0;
+        for (Map<String, Object> source : sourceEdges) {
+            String from = String.valueOf(source.get("from")), to = String.valueOf(source.get("to"));
+            if (!sourceNodeById.containsKey(from) || !sourceNodeById.containsKey(to) || from.equals(to)) continue;
+            edgeSequence++;
+            String baseId = source.get("id") == null ? "e-" + edgeSequence : String.valueOf(source.get("id"));
+            if (baseId.isBlank()) baseId = "e-" + edgeSequence;
+            String edgeId = baseId;
+            int suffix = 1;
+            while (!edgeIds.add(edgeId)) edgeId = baseId + "-" + (suffix++);
+            Map<String, Object> edge = new LinkedHashMap<>();
+            edge.put("id", edgeId);
+            edge.put("from", from);
+            edge.put("to", to);
+            String label = nearestConditionLabel(sourceNodeById.get(from), sourceNodeById.get(to), annotations, usedAnnotations);
+            if (!label.isBlank()) edge.put("label", label);
+            edges.add(edge);
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("lanes", lanes);
+        result.put("nodes", nodes);
+        result.put("edges", edges);
+        return result;
+    }
+
+    private static String[] inferEndpoints(RawShape connector, List<RawShape> shapes, Set<String> referenced) {
+        double w = connector.w(), h = connector.h();
+        if (w <= 0 && h <= 0) return new String[] {null, null};
+        double cx = connector.x() + w / 2, cy = connector.y() + h / 2;
+        double rotation = Math.toRadians(connector.rotation());
+        double cos = Math.cos(rotation), sin = Math.sin(rotation);
+        double startX = connector.flipH() ? w : 0, startY = connector.flipV() ? h : 0;
+        double endX = connector.flipH() ? 0 : w, endY = connector.flipV() ? 0 : h;
+        double localSx = startX - w / 2, localSy = startY - h / 2;
+        double localEx = endX - w / 2, localEy = endY - h / 2;
+        double[] start = {cx + localSx * cos - localSy * sin, cy + localSx * sin + localSy * cos};
+        double[] end = {cx + localEx * cos - localEy * sin, cy + localEx * sin + localEy * cos};
+        RawShape startShape = nearestShape(start[0], start[1], shapes, referenced, null);
+        RawShape endShape = nearestShape(end[0], end[1], shapes, referenced, startShape == null ? null : startShape.id());
+        return new String[] {startShape == null ? null : startShape.id(), endShape == null ? null : endShape.id()};
+    }
+
+    private static RawShape nearestShape(double x, double y, List<RawShape> shapes, Set<String> referenced, String excludeId) {
+        RawShape best = null;
+        double bestDistance = Double.MAX_VALUE;
+        for (RawShape shape : shapes) {
+            if (shape.id().isBlank() || shape.id().equals(excludeId) || !referenced.contains(shape.id())) continue;
+            if (shape.w() > 320 || shape.h() > 120) continue;
+            double dx = x < shape.x() ? shape.x() - x : x > shape.x() + shape.w() ? x - (shape.x() + shape.w()) : 0;
+            double dy = y < shape.y() ? shape.y() - y : y > shape.y() + shape.h() ? y - (shape.y() + shape.h()) : 0;
+            double distance = Math.hypot(dx, dy);
+            if (distance <= 24 && distance < bestDistance) { bestDistance = distance; best = shape; }
+        }
+        return best;
+    }
+
+    private static boolean laneIdEquals(String a, String b) { return a == null ? b == null : a.equals(b); }
+
+    private static boolean overlaps(List<Map<String, Object>> placed, String laneId, double x, double y) {
+        for (Map<String, Object> other : placed) {
+            if (!laneIdEquals(other.get("laneId") == null ? null : String.valueOf(other.get("laneId")), laneId)) continue;
+            if (Math.abs(number(other.get("x")) - x) < 128 && Math.abs(number(other.get("y")) - y) < 48) return true;
+        }
+        return false;
+    }
+
+    private static String nearestConditionLabel(Map<String, Object> from, Map<String, Object> to, List<Map<String, Object>> annotations, Set<String> used) {
+        if (from == null || to == null) return "";
+        double fx = number(from.get("x")) + number(from.get("w")) / 2, fy = number(from.get("y")) + number(from.get("h")) / 2;
+        double tx = number(to.get("x")) + number(to.get("w")) / 2, ty = number(to.get("y")) + number(to.get("h")) / 2;
+        double mx = (fx + tx) / 2, my = (fy + ty) / 2;
+        Map<String, Object> best = null;
+        double bestDistance = Double.MAX_VALUE;
+        for (Map<String, Object> note : annotations) {
+            String key = String.valueOf(note.get("id"));
+            if (used.contains(key)) continue;
+            String text = cleanSingleLine(String.valueOf(note.getOrDefault("text", "")));
+            if (text.isBlank() || text.length() > 12) continue;
+            double ax = number(note.get("x")) + number(note.get("w")) / 2, ay = number(note.get("y")) + number(note.get("h")) / 2;
+            double distance = Math.hypot(ax - mx, ay - my);
+            if (distance < bestDistance) { bestDistance = distance; best = note; }
+        }
+        if (best != null && bestDistance <= 100) {
+            used.add(String.valueOf(best.get("id")));
+            return cleanSingleLine(String.valueOf(best.get("text")));
+        }
+        return "";
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> listOfMaps(Object value) {
+        List<Map<String, Object>> result = new ArrayList<>();
+        if (value instanceof List<?> list) {
+            for (Object item : list) if (item instanceof Map<?, ?> map) result.add((Map<String, Object>) map);
+        }
+        return result;
+    }
+
+    private static double number(Object value) { return number(value, 0); }
+
+    private static double number(Object value, double fallback) {
+        if (value == null) return fallback;
+        if (value instanceof Number n) return n.doubleValue();
+        try { return Double.parseDouble(String.valueOf(value)); }
+        catch (NumberFormatException ex) { return fallback; }
     }
 
     private static double round(double value) { return Math.round(value * 10.0) / 10.0; }
