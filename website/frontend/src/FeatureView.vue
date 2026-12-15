@@ -133,7 +133,6 @@ async function runDiff() {
 <template>
   <section class="feature-view">
     <header class="feature-head"><div><h2>{{ title }}</h2><p v-if="description">{{ description }}</p></div><div class="button-row">
-      <RouterLink v-if="types.length && canEdit" :to="newLink" class="button primary"><Plus :size="16" />新建{{ newType ? label(newType) : '资产' }}</RouterLink>
       <button v-if="types.length" class="button" @click="exportAssets"><Download :size="16" />导出资产</button>
       <button class="button icon-button" aria-label="刷新" :disabled="assets.busy.value" @click="load"><RefreshCw :size="16" /></button>
     </div></header>
