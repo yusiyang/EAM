@@ -7,6 +7,7 @@ import { assetFields, domainTypes, fieldLabels } from './fields'
 import { differences, domainLabels, label, text, time, useResource } from './ui'
 import FieldEditor from './FieldEditor.vue'
 import BpmnEditor from './BpmnEditor.vue'
+import ProcessFlowViewer from './ProcessFlowViewer.vue'
 import ErEditor from './ErEditor.vue'
 import ResourceState from './ResourceState.vue'
 import Status from './Status.vue'
@@ -19,11 +20,13 @@ const projectIdInRoute = computed(() => typeof route.query.project === 'string' 
 const draft = ref<Draft | null>(null), original = ref<Asset | null>(null)
 const loaded = useResource<true | null>(null)
 const projects = useResource<RecordRow[]>([])
+const processDiagrams = useResource<any[]>([])
 const domainKeys = Object.keys(domainLabels) as Domain[]
 const domain = ref<Domain>(domainKeys.find(key => key === route.query.domain) || 'BUSINESS')
 const type = ref(typeof route.query.type === 'string' ? route.query.type : domainTypes[domain.value][0])
 const code = ref(''), name = ref(''), attributes = ref<Data>({}), relations = ref<Relation[]>([])
 const reason = ref(''), project = ref(projectIdInRoute.value), projectChange = ref(!!projectIdInRoute.value)
+const processAssetId = computed(() => draft.value?.assetId || assetId.value || '')
 const relationTarget = ref(''), relationType = ref('DEPENDS_ON')
 const targets = ref<Asset[]>([]), targetSearch = ref(''), targetLoading = ref(false), relationNames = ref<Record<string, string>>({}), originalRelations = ref<Relation[]>([])
 let targetTimer: number | undefined
@@ -73,6 +76,11 @@ async function loadOriginalRelations(sourceId: string) {
   } catch { originalRelations.value = [] }
 }
 watch(targetSearch, () => { window.clearTimeout(targetTimer); targetTimer = window.setTimeout(() => { void loadTargets() }, 250) })
+async function loadProcessDiagrams() {
+  if (type.value !== 'PROCESS' || !processAssetId.value) { processDiagrams.clear(); return }
+  await processDiagrams.load(() => api<any[]>(`/modeling/assets/${segment(processAssetId.value)}/process-diagrams`))
+}
+watch([processAssetId, type], () => { void loadProcessDiagrams() }, { immediate: true })
 async function loadDraft() {
   await loaded.load(async () => {
     if (id.value) {
@@ -227,7 +235,21 @@ watch(projectChange, enabled => { if (!enabled) project.value = '' })
       <div class="panel-heading"><h2>{{ type === 'ENTITY' ? '实体关系图（ER）' : '流程画布' }}</h2></div>
       <div class="detail-body">
         <ErEditor v-if="type === 'ENTITY'" ref="diagram" v-model="attributes" :readonly="locked" :disabled="busy" />
-        <BpmnEditor v-else ref="diagram" v-model="attributes" :readonly="locked" :disabled="busy" />
+        <template v-else>
+          <div class="source-process-block">
+            <h3>源资料真实流程图</h3>
+            <ResourceState :busy="processDiagrams.busy.value" :error="processDiagrams.error.value" @retry="loadProcessDiagrams">
+              <ProcessFlowViewer v-if="processDiagrams.data.value.length" :diagrams="processDiagrams.data.value" :title="name || original?.name || '流程画布'" />
+              <p v-else class="muted">当前流程未匹配到源资料流程图，可在下方维护人工 BPMN 流程节点。</p>
+            </ResourceState>
+          </div>
+          <details class="manual-bpmn-details" :open="!processDiagrams.data.value.length || !!attributes.flow">
+            <summary>人工维护 / 编辑 BPMN 流程节点</summary>
+            <div class="manual-bpmn-body">
+              <BpmnEditor ref="diagram" v-model="attributes" :readonly="locked" :disabled="busy" />
+            </div>
+          </details>
+        </template>
       </div>
     </section>
   </ResourceState>
@@ -238,3 +260,11 @@ watch(projectChange, enabled => { if (!enabled) project.value = '' })
     <div class="dialog-actions"><button type="button" class="button" :disabled="busy" @click="submitOpen = false">返回编辑</button><button class="button primary" :disabled="busy || !!conflict || needsRebase || (projectChange && (projects.busy.value || !project))">{{ busy ? '正在提交…' : '确认提交' }}</button></div></form>
   </el-dialog>
 </template>
+
+<style scoped>
+.source-process-block { display: grid; gap: 8px; }
+.source-process-block h3 { margin: 0; font-size: 13px; color: var(--muted); font-weight: 600; }
+.manual-bpmn-details { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: #fff; }
+.manual-bpmn-details summary { cursor: pointer; font-size: 13px; color: var(--ink); font-weight: 600; }
+.manual-bpmn-body { padding-top: 10px; }
+</style>
