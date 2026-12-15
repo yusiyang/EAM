@@ -19,7 +19,7 @@ server:
   error:
     include-message: never
 eam:
-  import-dir: ${EAM_IMPORT_DIR:./data/imports}
+  import-dir: ${EAM_IMPORT_DIR:}
   auth:
     token-ttl: ${EAM_TOKEN_TTL:PT8H}
   demo:

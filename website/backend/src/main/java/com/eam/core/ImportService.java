@@ -70,10 +70,25 @@ class ImportService {
     private final JdbcTemplate jdbc;
     private final Path root;
 
-    ImportService(CoreData data, @Value("${eam.import-dir:./data/imports}") String directory) {
+    ImportService(CoreData data, @Value("${eam.import-dir:}") String directory) {
         this.data = data;
         this.jdbc = data.jdbc;
-        this.root = Path.of(directory).toAbsolutePath().normalize();
+        this.root = resolveRoot(directory);
+    }
+
+    private static Path resolveRoot(String configured) {
+        Path preferred = (configured == null || configured.isBlank() ? Path.of("./data/imports") : Path.of(configured)).toAbsolutePath().normalize();
+        try {
+            Files.createDirectories(preferred);
+            if (Files.isWritable(preferred)) return preferred;
+        } catch (IOException ignored) {
+        }
+        Path fallback = Path.of(System.getProperty("java.io.tmpdir"), "eam-imports").toAbsolutePath().normalize();
+        try {
+            Files.createDirectories(fallback);
+        } catch (IOException ignored) {
+        }
+        return fallback;
     }
 
     record BatchRow(String id, String orgId, String sourceSet, String packageVersion, String mode, String topic,
