@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { GitFork, Maximize2, Minimize2 } from 'lucide-vue-next'
 import { api, errorText, segment, type Asset, type Data } from './api'
@@ -20,7 +20,11 @@ const erLimit = ref(20)
 const chartSvg = ref<SVGSVGElement | null>(null)
 const nodePositions = ref<Record<string, { x: number; y: number }>>({})
 const zoom = ref(1), panX = ref(0), panY = ref(0), chartExpanded = ref(false)
-let dragState: { mode: 'pan' | 'node'; key?: string; startX: number; startY: number; originX: number; originY: number; moved: boolean } | null = null
+let dragState: { mode: 'pan' | 'node' | 'center'; key?: string; startX: number; startY: number; originX: number; originY: number; originPositions?: Record<string, { x: number; y: number }>; moved: boolean } | null = null
+let targets: Record<string, { x: number; y: number }> = {}
+let velocities: Record<string, { x: number; y: number }> = {}
+let animationFrame: number | null = null
+const centerId = computed(() => String(props.assetId))
 
 function query(extra = '') { return `${props.baselineId ? `baselineId=${segment(props.baselineId)}` : ''}${extra ? `&${extra}` : ''}` }
 async function load() {
@@ -61,6 +65,45 @@ const relationsWithConstraint = computed(() => relations.value.map(rel => ({
 })))
 const displayedRelations = computed(() => relationsWithConstraint.value.slice(0, relationLimit.value))
 const displayedErRelations = computed(() => erRelations.value.slice(0, erLimit.value))
+
+function clonePositions(source: Record<string, { x: number; y: number }>) {
+  return Object.fromEntries(Object.entries(source).map(([key, value]) => [key, { x: value.x, y: value.y }]))
+}
+function stopAnimation() {
+  if (animationFrame != null) { cancelAnimationFrame(animationFrame); animationFrame = null }
+}
+function animatePositions() {
+  animationFrame = null
+  const center = centerId.value
+  let active = false
+  const next: Record<string, { x: number; y: number }> = {}
+  const nextVelocity: Record<string, { x: number; y: number }> = {}
+  for (const node of chartNodes.value) {
+    const current = nodePositions.value[node.id] || { x: 210, y: 170 }
+    const target = targets[node.id] || current
+    const velocity = velocities[node.id] || { x: 0, y: 0 }
+    const dx = target.x - current.x, dy = target.y - current.y
+    if (Math.abs(dx) < 0.08 && Math.abs(dy) < 0.08 && Math.abs(velocity.x) < 0.08 && Math.abs(velocity.y) < 0.08) {
+      next[node.id] = { x: target.x, y: target.y }
+      nextVelocity[node.id] = { x: 0, y: 0 }
+      continue
+    }
+    active = true
+    const stiffness = node.id === center ? 0.42 : 0.24
+    const damping = node.id === center ? 0.7 : 0.76
+    const vx = (velocity.x + dx * stiffness) * damping
+    const vy = (velocity.y + dy * stiffness) * damping
+    nextVelocity[node.id] = { x: vx, y: vy }
+    next[node.id] = { x: current.x + vx, y: current.y + vy }
+  }
+  nodePositions.value = next
+  velocities = nextVelocity
+  if (active) animationFrame = requestAnimationFrame(animatePositions)
+}
+function ensureAnimation() {
+  if (animationFrame == null) animationFrame = requestAnimationFrame(animatePositions)
+}
+
 const chartNodes = computed(() => {
   const map = new Map<string, { id: string; name: string; code: string; type: string; edge: string }>()
   map.set(String(props.assetId), { id: String(props.assetId), name: props.assetName || '当前资产', code: '当前资产', type: 'SELF', edge: '' })
@@ -71,13 +114,15 @@ const chartNodes = computed(() => {
   for (const er of erRelations.value) {
     const otherId = String(er.sourceId) === String(props.assetId) ? String(er.targetId) : String(er.sourceId)
     const otherName = String(er.sourceId) === String(props.assetId) ? er.targetName : er.sourceName
-    if (!map.has(otherId)) map.set(otherId, { id: otherId, name: otherName || otherId, code: 'ER关系', type: 'ENTITY', edge: er.cardinality || '关联' })
+    if (!map.has(otherId)) map.set(String(otherId), { id: otherId, name: otherName || otherId, code: 'ER关系', type: 'ENTITY', edge: er.cardinality || '关联' })
   }
   return [...map.values()]
 })
 const chartNodesPositioned = computed(() => chartNodes.value.map(node => ({ ...node, x: nodePositions.value[node.id]?.x ?? 210, y: nodePositions.value[node.id]?.y ?? 170 })))
+const centerPosition = computed(() => chartNodesPositioned.value.find(node => node.id === centerId.value) || { x: 210, y: 170 })
 const chartTransform = computed(() => `translate(${210 + panX.value} ${170 + panY.value}) scale(${zoom.value}) translate(-210 -170)`)
 function layoutNodes() {
+  stopAnimation()
   const nodes = chartNodes.value, positions: Record<string, { x: number; y: number }> = {}
   const centerX = 210, centerY = 170
   nodes.forEach((node, index) => {
@@ -91,9 +136,12 @@ function layoutNodes() {
     positions[node.id] = { x: centerX + Math.cos(angle) * radius, y: centerY + Math.sin(angle) * radius }
   })
   nodePositions.value = positions
+  targets = clonePositions(positions)
+  velocities = {}
   zoom.value = 1; panX.value = 0; panY.value = 0
 }
 watch(() => [props.assetId, chartNodes.value.map(node => node.id).join('|')], layoutNodes, { immediate: true })
+onBeforeUnmount(stopAnimation)
 function unitsPerPixel() {
   const rect = chartSvg.value?.getBoundingClientRect()
   if (!rect?.width || !rect?.height) return 1
@@ -101,14 +149,24 @@ function unitsPerPixel() {
 }
 function onBackgroundDown(event: PointerEvent) {
   if (event.button !== 0) return
+  stopAnimation()
   dragState = { mode: 'pan', startX: event.clientX, startY: event.clientY, originX: panX.value, originY: panY.value, moved: false }
   chartSvg.value?.setPointerCapture?.(event.pointerId)
 }
 function onNodeDown(event: PointerEvent, node: { id: string }) {
   if (event.button !== 0) return
   event.stopPropagation()
+  stopAnimation()
   const position = nodePositions.value[node.id] || { x: 210, y: 170 }
-  dragState = { mode: 'node', key: node.id, startX: event.clientX, startY: event.clientY, originX: position.x, originY: position.y, moved: false }
+  if (node.id === centerId.value) {
+    const snapshot = clonePositions(nodePositions.value)
+    targets = clonePositions(snapshot)
+    velocities = {}
+    dragState = { mode: 'center', key: node.id, startX: event.clientX, startY: event.clientY, originX: position.x, originY: position.y, originPositions: snapshot, moved: false }
+  } else {
+    targets = { ...targets, [node.id]: { x: position.x, y: position.y } }
+    dragState = { mode: 'node', key: node.id, startX: event.clientX, startY: event.clientY, originX: position.x, originY: position.y, moved: false }
+  }
   chartSvg.value?.setPointerCapture?.(event.pointerId)
 }
 function onPointerMove(event: PointerEvent) {
@@ -117,8 +175,18 @@ function onPointerMove(event: PointerEvent) {
   const dy = (event.clientY - dragState.startY) * unitsPerPixel()
   if (Math.abs(dx) + Math.abs(dy) > 1.5) dragState.moved = true
   if (dragState.mode === 'pan') { panX.value = dragState.originX + dx; panY.value = dragState.originY + dy }
-  else if (dragState.key) {
-    nodePositions.value = { ...nodePositions.value, [dragState.key]: { x: dragState.originX + dx / zoom.value, y: dragState.originY + dy / zoom.value } }
+  else if (dragState.mode === 'center' && dragState.originPositions) {
+    const moveX = dx / zoom.value, moveY = dy / zoom.value
+    const nextTargets: Record<string, { x: number; y: number }> = {}
+    for (const node of chartNodes.value) {
+      const origin = dragState.originPositions[node.id] || nodePositions.value[node.id] || { x: 210, y: 170 }
+      nextTargets[node.id] = { x: origin.x + moveX, y: origin.y + moveY }
+    }
+    targets = nextTargets
+    ensureAnimation()
+  } else if (dragState.mode === 'node' && dragState.key) {
+    targets = { ...targets, [dragState.key]: { x: dragState.originX + dx / zoom.value, y: dragState.originY + dy / zoom.value } }
+    ensureAnimation()
   }
 }
 function onPointerUp(event: PointerEvent) {
@@ -129,6 +197,7 @@ function onPointerUp(event: PointerEvent) {
     const node = chartNodes.value.find(item => item.id === state.key)
     if (node) selectNeighbor(node)
   }
+  if (state && state.mode !== 'pan') ensureAnimation()
 }
 function onWheel(event: WheelEvent) {
   event.preventDefault()
@@ -163,7 +232,7 @@ function clip(value: string, max = 10) { return value.length > max ? value.slice
           </div>
           <svg ref="chartSvg" viewBox="0 0 420 340" preserveAspectRatio="xMidYMid meet" role="img" @wheel.prevent="onWheel" @pointerdown="onBackgroundDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointercancel="onPointerUp">
             <g :transform="chartTransform">
-              <line v-for="node in chartNodesPositioned.slice(1)" :key="`line-${node.id}`" x1="210" y1="170" :x2="node.x" :y2="node.y" stroke="#a9b7c1" stroke-width="1.2" />
+              <line v-for="node in chartNodesPositioned.slice(1)" :key="`line-${node.id}`" :x1="centerPosition.x" :y1="centerPosition.y" :x2="node.x" :y2="node.y" stroke="#a9b7c1" stroke-width="1.2" />
               <g v-for="node in chartNodesPositioned" :key="node.id" class="chart-node" :class="{ center: node.id === String(assetId) }" :transform="`translate(${node.x} ${node.y})`" @pointerdown="onNodeDown($event, node)">
                 <circle :r="node.id === String(assetId) ? 29 : 23" :fill="node.id === String(assetId) ? '#11685f' : '#ffffff'" stroke="#11685f" stroke-width="1.6" />
                 <text y="3" text-anchor="middle" :fill="node.id === String(assetId) ? '#fff' : '#23343f'">{{ clip(node.name, node.id === String(assetId) ? 5 : 4) }}</text>
@@ -171,7 +240,7 @@ function clip(value: string, max = 10) { return value.length > max ? value.slice
               </g>
             </g>
           </svg>
-          <p class="chart-hint">共 {{ chartNodes.length - 1 }} 个关联节点 · 滚轮缩放 · 拖拽空白平移 · 拖拽节点调整位置</p>
+          <p class="chart-hint">共 {{ chartNodes.length - 1 }} 个关联节点 · 滚轮缩放 · 拖拽空白平移 · 拖拽中心整体移动 · 拖拽普通节点单独调整</p>
         </div>
       </Teleport>
       <p v-if="!busy && chartNodes.length <= 1" class="muted relation-empty">暂无已发布关联关系</p>
@@ -250,6 +319,7 @@ function clip(value: string, max = 10) { return value.length > max ? value.slice
 .chart-hint { margin: 0; padding: 4px 8px 6px; font-size: 11px; color: var(--muted); text-align: center; }
 .chart-node { cursor: grab; }
 .chart-node:active { cursor: grabbing; }
+.chart-node.center { cursor: move; }
 .chart-node text { font-size: 9px; pointer-events: none; }
 .chart-node:hover circle { stroke-width: 2.6; }
 .relation-cards { display: flex; flex-direction: column; gap: 8px; }
