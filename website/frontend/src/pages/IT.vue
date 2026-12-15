@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Boxes, Database, Plug, Server } from 'lucide-vue-next'
 import FeatureView from '../FeatureView.vue'
 import CapabilityBinding from '../CapabilityBinding.vue'
 import { domainLabels } from '../ui'
@@ -9,11 +8,11 @@ import type { Domain } from '../api'
 import type { Collection } from '../fields'
 
 const route = useRoute(), router = useRouter()
-const domains: { key: Domain; label: string; icon: unknown; description: string }[] = [
-  { key: 'APPLICATION', label: '应用架构', icon: Boxes, description: '管理应用系统、服务与组件，追踪业务能力承载和应用依赖。' },
-  { key: 'DATA', label: '数据架构', icon: Database, description: '管理业务概念、逻辑模型与物理数据，追踪标准、血缘与质量。' },
-  { key: 'TECHNOLOGY', label: '技术架构', icon: Server, description: '管理技术组件、基础设施与部署关系，跟踪信创、成本与生命周期。' },
-  { key: 'INTEGRATION', label: '集成架构', icon: Plug, description: '管理接口、报文与集成流程，追踪调用链路、异常与跨境合规。' },
+const domains: { key: Domain; label: string; description: string }[] = [
+  { key: 'APPLICATION', label: '应用架构', description: '管理应用系统、服务与组件，追踪业务能力承载和应用依赖。' },
+  { key: 'DATA', label: '数据架构', description: '管理业务概念、逻辑模型与物理数据，追踪标准、血缘与质量。' },
+  { key: 'TECHNOLOGY', label: '技术架构', description: '管理技术组件、基础设施与部署关系，跟踪信创、成本与生命周期。' },
+  { key: 'INTEGRATION', label: '集成架构', description: '管理接口、报文与集成流程，追踪调用链路、异常与跨境合规。' },
 ]
 const tabsByDomain: Partial<Record<Domain, { key: string; title: string; description: string; types?: string[]; collections?: string[]; graph?: boolean; diff?: boolean }[]>> = {
   APPLICATION: [
@@ -50,16 +49,12 @@ const domain = computed<Domain>(() => (route.query.domain as Domain) || 'APPLICA
 const currentDomain = computed(() => domains.find(item => item.key === domain.value) || domains[0])
 const tabs = computed(() => tabsByDomain[domain.value] || [])
 const active = computed(() => tabs.value.find(tab => tab.key === route.query.tab) || tabs.value[0])
-function setDomain(key: Domain) { void router.push({ query: { domain: key } }) }
 function change(key: string) { void router.replace({ query: { domain: domain.value, tab: key } }) }
 watch(domain, () => { if (!tabs.value.some(tab => tab.key === route.query.tab)) void router.replace({ query: { domain: domain.value } }) })
 </script>
 
 <template>
   <header class="page-heading"><div><h1>{{ currentDomain.label }}</h1><p>{{ currentDomain.description }}</p></div></header>
-  <div class="segmented domain-switch" aria-label="IT 架构域">
-    <button v-for="item in domains" :key="item.key" :aria-pressed="domain === item.key" @click="setDomain(item.key)"><component :is="item.icon" :size="16" />{{ item.label }}</button>
-  </div>
   <div class="tabs module-tabs" aria-label="架构功能"><button v-for="tab in tabs" :key="tab.key" :aria-pressed="active?.key === tab.key" @click="change(tab.key)">{{ tab.title }}</button></div>
   <CapabilityBinding v-if="domain === 'APPLICATION' && active?.key === 'capability'" />
   <FeatureView v-else-if="active" :key="`${domain}-${active.key}`" :title="active.title" :description="active.description" :domain="domain" :types="active.types || []" :collections="(active.collections || []) as Collection[]" :graph="!!active.graph" :diff="!!active.diff" :new-type="active.types?.[0] || ''" />

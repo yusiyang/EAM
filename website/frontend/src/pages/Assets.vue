@@ -75,7 +75,6 @@ watch([type, status], () => { page.value = 1; void reload() })
 watch(search, () => { window.clearTimeout(searchTimer.value); searchTimer.value = window.setTimeout(() => { page.value = 1; void reload() }, 250) })
 watch(level, () => { page.value = 1; void reload() })
 watch(selected, loadAsset, { immediate: true })
-function setDomain(newDomain: Domain) { void router.push({ query: { domain: newDomain } }) }
 function setTab(tab?: Collection) { void router.replace({ query: { ...(business.value ? {} : { domain: domain.value }), ...(tab ? { tab } : {}) } }) }
 function select(asset?: Asset) {
   if (asset) remember(asset)
@@ -104,7 +103,6 @@ async function restore(row: VersionRow) {
 
 <template>
   <header class="page-heading"><div><h1>{{ business ? '业务架构' : 'IT 架构' }}</h1><p>{{ business ? hints.BUSINESS : '统一查看应用、数据、技术和集成资产。' }}</p></div><RouterLink v-if="!collection" :to="newDraft" class="button primary"><Plus :size="17" />新建资产草稿</RouterLink></header>
-  <div v-if="!business" class="segmented domain-switch" aria-label="IT 架构域"><button v-for="value in itDomains" :key="value" :aria-pressed="domain === value" @click="setDomain(value)">{{ domainLabels[value] }}</button></div>
   <div class="tabs module-tabs" aria-label="资产功能"><button :aria-pressed="!collection" @click="setTab()">资产台账</button><button v-for="item in tabs" :key="item" :aria-pressed="collection === item" @click="setTab(item)">{{ operations[item].title }}</button></div>
   <Operations v-if="collection" :key="collection" :collection="collection" />
   <div v-else class="asset-grid" :class="{ 'has-detail': selected }">
