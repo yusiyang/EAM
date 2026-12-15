@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { GitFork, Maximize2, Minimize2 } from 'lucide-vue-next'
 import { api, errorText, segment, type Asset, type Data } from './api'
@@ -25,6 +25,18 @@ let targets: Record<string, { x: number; y: number }> = {}
 let velocities: Record<string, { x: number; y: number }> = {}
 let animationFrame: number | null = null
 const centerId = computed(() => String(props.assetId))
+const markerId = `rel-${String(useId()).replace(/[^a-zA-Z0-9_-]/g, '')}`
+type RelationCategory = 'hierarchy' | 'dependency' | 'association' | 'other'
+const relationColors: Record<RelationCategory, string> = { hierarchy: '#2f80c2', dependency: '#d97706', association: '#1f9d55', other: '#8a95a5' }
+const relationLabels: Record<RelationCategory, string> = { hierarchy: '隶属', dependency: '依赖', association: '关联', other: '其他' }
+const relationDashes: Record<RelationCategory, string> = { hierarchy: '', dependency: '6 4', association: '', other: '2 3' }
+function relationCategory(relationType?: string, rawType?: string): RelationCategory {
+  const raw = `${rawType || ''} ${relationType || ''}`.toUpperCase()
+  if (/从属|隶属|PART_OF|IN_TOPIC|IN_DOMAIN|BELONGS_TO|CONTAINS|COMPOSED_OF|上级|下级/.test(raw)) return 'hierarchy'
+  if (/依赖|DEPENDS_ON|READS|WRITES|REQUIRES|REALIZED_BY|SUPPORTS|CALLS|PROVIDES|HOSTS|FLOWS_TO|TRIGGERS|STARTS|INPUT_ENTITY|OUTPUT_ENTITY/.test(raw)) return 'dependency'
+  if (/关联|RELATES_TO|MAPS_TO|CORRESPONDS_TO|SERVES_CUSTOMER|USES_PRODUCT|VIA_CHANNEL|WITH_PARTNER|OPERATES|PRIMARY_ENTITY|PERFORMED_BY/.test(raw)) return 'association'
+  return 'other'
+}
 
 function query(extra = '') { return `${props.baselineId ? `baselineId=${segment(props.baselineId)}` : ''}${extra ? `&${extra}` : ''}` }
 async function load() {
@@ -59,6 +71,7 @@ const relationsWithConstraint = computed(() => relations.value.map(rel => ({
   constraint: String(metadata(rel).constraint || metadata(rel).constraintText || ''),
   rule: String(metadata(rel).businessRule || metadata(rel).ruleText || ''),
   description: String(metadata(rel).description || ''),
+  category: relationCategory(rel.type, String(rel.rawType || metadata(rel).rawType || '')),
   er: erRelations.value.find(er => (String(er.sourceId) === String(rel.sourceId) && String(er.targetId) === String(rel.targetId))
     || (String(er.sourceId) === String(rel.targetId) && String(er.targetId) === String(rel.sourceId))
     || (er.sourceRelationId && rel.sourceRelationId && er.sourceRelationId === rel.sourceRelationId)),
@@ -120,6 +133,67 @@ const chartNodes = computed(() => {
 })
 const chartNodesPositioned = computed(() => chartNodes.value.map(node => ({ ...node, x: nodePositions.value[node.id]?.x ?? 210, y: nodePositions.value[node.id]?.y ?? 170 })))
 const centerPosition = computed(() => chartNodesPositioned.value.find(node => node.id === centerId.value) || { x: 210, y: 170 })
+const chartEdges = computed(() => {
+  const center = centerId.value
+  const edges: { id: string; otherId: string; outgoing: boolean; category: RelationCategory; label: string; detail: string }[] = []
+  for (const item of relationsWithConstraint.value) {
+    const otherId = String(item.endpoint.id || '')
+    if (!otherId || otherId === center) continue
+    const outgoing = item.endpoint.outgoing
+    const relationName = item.relation.name || label(item.relation.type)
+    edges.push({
+      id: `relation-${item.relation.id}`, otherId, outgoing, category: item.category, label: relationName,
+      detail: `${outgoing ? '出项（当前 → 关联）' : '入项（关联 → 当前）'} · ${relationLabels[item.category]} · ${relationName}${item.relation.sourceRelationId ? ` · ${item.relation.sourceRelationId}` : ''}`,
+    })
+  }
+  for (const er of erRelations.value) {
+    const outgoing = String(er.sourceId) === center
+    const otherId = outgoing ? String(er.targetId) : String(er.sourceId)
+    if (!otherId || otherId === center) continue
+    const relationName = er.relationName || er.relationType || '关联'
+    edges.push({
+      id: `er-${er.id}`, otherId, outgoing, category: relationCategory(er.relationType, er.relationType),
+      label: relationName,
+      detail: `${outgoing ? '出项（当前 → 关联）' : '入项（关联 → 当前）'} · ${relationLabels[relationCategory(er.relationType, er.relationType)]} · ${relationName} · 基数 ${er.cardinality || '未知'}`,
+    })
+  }
+  return edges
+})
+const chartEdgesPositioned = computed(() => {
+  const center = centerPosition.value
+  const positions = new Map(chartNodesPositioned.value.map(node => [node.id, node]))
+  const totals = new Map<string, number>()
+  for (const edge of chartEdges.value) totals.set(edge.otherId, (totals.get(edge.otherId) || 0) + 1)
+  const seen = new Map<string, number>()
+  return chartEdges.value.flatMap(edge => {
+    const target = positions.get(edge.otherId)
+    if (!target) return []
+    const total = totals.get(edge.otherId) || 1
+    const index = seen.get(edge.otherId) || 0
+    seen.set(edge.otherId, index + 1)
+    const dx = target.x - center.x, dy = target.y - center.y
+    const length = Math.hypot(dx, dy) || 1
+    const unitX = dx / length, unitY = dy / length
+    const normalX = -unitY, normalY = unitX
+    const offset = total > 1 ? (index - (total - 1) / 2) * 18 : 0
+    const midX = (center.x + target.x) / 2, midY = (center.y + target.y) / 2
+    const ctrlX = midX + normalX * offset * 2, ctrlY = midY + normalY * offset * 2
+    const startDx = ctrlX - center.x, startDy = ctrlY - center.y
+    const startLen = Math.hypot(startDx, startDy) || 1
+    const endDx = target.x - ctrlX, endDy = target.y - ctrlY
+    const endLen = Math.hypot(endDx, endDy) || 1
+    const sx = center.x + (Math.abs(offset) > 0.01 ? startDx / startLen : unitX) * 29
+    const sy = center.y + (Math.abs(offset) > 0.01 ? startDy / startLen : unitY) * 29
+    const ex = target.x - (Math.abs(offset) > 0.01 ? endDx / endLen : unitX) * 23
+    const ey = target.y - (Math.abs(offset) > 0.01 ? endDy / endLen : unitY) * 23
+    const d = total > 1 ? `M ${sx} ${sy} Q ${ctrlX} ${ctrlY} ${ex} ${ey}` : `M ${sx} ${sy} L ${ex} ${ey}`
+    return [{
+      ...edge, d, color: relationColors[edge.category], dash: relationDashes[edge.category],
+      markerStart: !edge.outgoing ? `url(#${markerId}-${edge.category}-start)` : undefined,
+      markerEnd: edge.outgoing ? `url(#${markerId}-${edge.category}-end)` : undefined,
+    }]
+  })
+})
 const chartTransform = computed(() => `translate(${210 + panX.value} ${170 + panY.value}) scale(${zoom.value}) translate(-210 -170)`)
 function layoutNodes() {
   stopAnimation()
@@ -231,8 +305,17 @@ function clip(value: string, max = 10) { return value.length > max ? value.slice
             </button>
           </div>
           <svg ref="chartSvg" viewBox="0 0 420 340" preserveAspectRatio="xMidYMid meet" role="img" @wheel.prevent="onWheel" @pointerdown="onBackgroundDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointercancel="onPointerUp">
+            <defs>
+              <template v-for="(color, category) in relationColors" :key="category">
+                <marker :id="`${markerId}-${category}-end`" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" :fill="color" /></marker>
+                <marker :id="`${markerId}-${category}-start`" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" :fill="color" /></marker>
+              </template>
+            </defs>
             <g :transform="chartTransform">
-              <line v-for="node in chartNodesPositioned.slice(1)" :key="`line-${node.id}`" :x1="centerPosition.x" :y1="centerPosition.y" :x2="node.x" :y2="node.y" stroke="#a9b7c1" stroke-width="1.2" />
+              <g v-for="edge in chartEdgesPositioned" :key="edge.id" class="chart-edge">
+                <path :d="edge.d" fill="none" :stroke="edge.color" :stroke-dasharray="edge.dash || undefined" stroke-width="1.8" :marker-start="edge.markerStart" :marker-end="edge.markerEnd" />
+                <title>{{ edge.detail }}</title>
+              </g>
               <g v-for="node in chartNodesPositioned" :key="node.id" class="chart-node" :class="{ center: node.id === String(assetId) }" :transform="`translate(${node.x} ${node.y})`" @pointerdown="onNodeDown($event, node)">
                 <circle :r="node.id === String(assetId) ? 29 : 23" :fill="node.id === String(assetId) ? '#11685f' : '#ffffff'" stroke="#11685f" stroke-width="1.6" />
                 <text y="3" text-anchor="middle" :fill="node.id === String(assetId) ? '#fff' : '#23343f'">{{ clip(node.name, node.id === String(assetId) ? 5 : 4) }}</text>
@@ -240,6 +323,16 @@ function clip(value: string, max = 10) { return value.length > max ? value.slice
               </g>
             </g>
           </svg>
+          <div class="chart-legend" aria-label="关系图例">
+            <span class="legend-title">图例</span>
+            <span v-for="(color, category) in relationColors" :key="category" class="legend-item">
+              <i class="legend-line" :style="{ borderColor: color, borderTopStyle: category === 'dependency' ? 'dashed' : category === 'other' ? 'dotted' : 'solid' }"></i>
+              {{ relationLabels[category] }}
+            </span>
+            <span class="legend-divider"></span>
+            <span class="legend-item"><b class="legend-arrow">→</b>出项 <small>当前 → 关联</small></span>
+            <span class="legend-item"><b class="legend-arrow">←</b>入项 <small>关联 → 当前</small></span>
+          </div>
           <p class="chart-hint">共 {{ chartNodes.length - 1 }} 个关联节点 · 滚轮缩放 · 拖拽空白平移 · 拖拽中心整体移动 · 拖拽普通节点单独调整</p>
         </div>
       </Teleport>
@@ -248,7 +341,8 @@ function clip(value: string, max = 10) { return value.length > max ? value.slice
         <article v-for="item in displayedRelations" :key="item.relation.id" class="relation-card">
           <header>
             <button class="link relation-target" @click="selectNeighbor(item.endpoint)">{{ item.endpoint.name }}</button>
-            <span class="relation-type">{{ item.endpoint.outgoing ? '出向 →' : '入向 ←' }} {{ label(item.relation.type) }}</span>
+            <span class="relation-type">{{ item.endpoint.outgoing ? '出项 →' : '入项 ←' }} {{ label(item.relation.type) }}</span>
+            <span class="chip chip-neutral">{{ relationLabels[item.category] }}</span>
             <span v-if="item.er?.cardinality" class="chip chip-info">基数 {{ item.er.cardinality }}</span>
             <span v-if="item.relation.sourceRelationId" class="muted">{{ item.relation.sourceRelationId }}</span>
           </header>
@@ -316,6 +410,13 @@ function clip(value: string, max = 10) { return value.length > max ? value.slice
 .relation-chart.expanded .chart-hint { padding: 8px; }
 .chart-reset { font-size: 11px; }
 .chart-zoom { font-size: 11px; color: var(--muted); min-width: 38px; text-align: center; }
+.chart-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 6px 10px; border-top: 1px solid var(--line); background: #fff; font-size: 11px; color: var(--muted); }
+.legend-title { font-weight: 700; color: var(--ink); }
+.legend-item { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.legend-item small { color: var(--muted); font-size: 10px; }
+.legend-line { display: inline-block; width: 24px; height: 0; border-top-width: 2px; border-top-style: solid; }
+.legend-divider { width: 1px; height: 14px; background: var(--line); }
+.legend-arrow { font-size: 14px; line-height: 1; color: var(--ink); font-weight: 700; }
 .chart-hint { margin: 0; padding: 4px 8px 6px; font-size: 11px; color: var(--muted); text-align: center; }
 .chart-node { cursor: grab; }
 .chart-node:active { cursor: grabbing; }
