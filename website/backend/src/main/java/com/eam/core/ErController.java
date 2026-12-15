@@ -89,7 +89,7 @@ class ErController {
     @GetMapping("/imports/{id}/{collection}")
     List<Map<String, Object>> collection(@PathVariable String id, @PathVariable String collection,
                                          @RequestParam Map<String, String> params) {
-        if (List.of("progress", "reconciliation", "decisions", "actions", "reviews").contains(collection)) {
+        if (List.of("progress", "reconciliation", "decisions", "actions").contains(collection)) {
             throw new ResponseStatusException(BAD_REQUEST, "Unsupported GET collection");
         }
         return imports.collection(Access.user(), CoreData.resourceId(id, "batchId"), collection, params);

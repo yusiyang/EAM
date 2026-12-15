@@ -3,68 +3,203 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   AlertTriangle, Bell, Boxes, BriefcaseBusiness, Building2, ChartNoAxesColumnIncreasing, ChevronDown,
-  ClipboardCheck, Database, FolderOpen, Layers3, LayoutDashboard, LogOut, Menu, Network, Plus, Route,
-  Search, Server, Settings2, ShieldCheck, Workflow, X,
+  ChevronRight, ClipboardCheck, Database, Layers3, LayoutDashboard, LogOut, Menu, Network, Plus, Route,
+  Server, Settings2, ShieldCheck, Workflow, X,
 } from 'lucide-vue-next'
 import { api, logout, user } from './api'
 import { recents } from './recents'
 import { domainLabels, roleLabel } from './ui'
 
+interface NavChild { key: string; label: string; to: string }
+interface NavModule { key: string; label: string; path: string; icon: unknown; children?: NavChild[] }
+interface Shortcut { id: string; label: string; to: string }
+
 const route = useRoute()
 const router = useRouter()
-const navOpen = ref(false)
 const railOpen = ref(false)
 const signingOut = ref(false)
 const account = ref<HTMLDetailsElement>()
 const pending = ref<number | null>(null)
+const editingNav = ref(false)
+const navSettingsOpen = ref(false)
+const addShortcutKey = ref('')
 
-const domainLinks = [
-  { path: '/business', label: '业务架构' },
-  { path: '/it?domain=APPLICATION', label: '应用架构' },
-  { path: '/it?domain=DATA', label: '数据架构' },
-  { path: '/it?domain=TECHNOLOGY', label: '技术架构' },
-  { path: '/it?domain=INTEGRATION', label: '集成架构' },
-]
-const navGroups = [
+const child = (key: string, label: string, to: string): NavChild => ({ key, label, to })
+
+const modules: NavModule[] = [
+  { key: 'workbench', label: '工作台', path: '/workbench', icon: LayoutDashboard },
   {
-    key: 'governance',
-    label: '专项治理',
-    items: [
-      { path: '/modeling', label: '智能建模' },
-      { path: '/governance', label: '智能管控' },
-      { path: '/simulation', label: '影响仿真' },
-      { path: '/projects', label: '项目联动' },
-      { path: '/imports', label: '咨询成果导入' },
-      { path: '/er', label: 'ER图纸与实体模型' },
+    key: 'business', label: '业务架构', path: '/business', icon: Layers3, children: [
+      child('domain', '领域建模', '/business?tab=domain'), child('process', '流程建模', '/business?tab=process'),
+      child('entity', '实体建模', '/business?tab=entity'), child('product', '产品建模', '/business?tab=product'),
+      child('market', '市场建模', '/business?tab=market'), child('capability', '能力建模', '/business?tab=capability'),
+      child('requirements', '高阶需求', '/business?tab=requirements'), child('stakeholders', '干系人 / 角色 / 事件', '/business?tab=stakeholders'),
+      child('templates', '模板库', '/business?tab=templates'), child('scenarios', '场景架构', '/business?tab=scenarios'),
+      child('compare', '流程对比', '/business?tab=compare'), child('maturity', '成熟度评估', '/business?tab=maturity'),
+      child('issues', '问题台账', '/business?tab=issues'),
+    ],
+  },
+  {
+    key: 'application', label: '应用架构', path: '/it?domain=APPLICATION', icon: Boxes, children: [
+      child('capability', '能力与需求', '/it?domain=APPLICATION&tab=capability'), child('ledger', '应用台账与拓扑', '/it?domain=APPLICATION&tab=ledger'),
+      child('dependency', '依赖与影响', '/it?domain=APPLICATION&tab=dependency'), child('baseline', '基线与版本', '/it?domain=APPLICATION&tab=baseline'),
+      child('retire', '退役与冗余', '/it?domain=APPLICATION&tab=retire'), child('maturity', '评级与成熟度', '/it?domain=APPLICATION&tab=maturity'),
+    ],
+  },
+  {
+    key: 'data', label: '数据架构', path: '/it?domain=DATA', icon: Database, children: [
+      child('model', '三层模型与台账', '/it?domain=DATA&tab=model'), child('lineage', '血缘与流转', '/it?domain=DATA&tab=lineage'),
+      child('standard', '标准与质量', '/it?domain=DATA&tab=standard'), child('classification', '分级与瘦身', '/it?domain=DATA&tab=classification'),
+      child('version', '版本与变更', '/it?domain=DATA&tab=version'),
+    ],
+  },
+  {
+    key: 'technology', label: '技术架构', path: '/it?domain=TECHNOLOGY', icon: Server, children: [
+      child('deploy', '组件与部署', '/it?domain=TECHNOLOGY&tab=deploy'), child('lifecycle', '生命周期与老旧', '/it?domain=TECHNOLOGY&tab=lifecycle'),
+      child('xinchuang', '信创与兼容', '/it?domain=TECHNOLOGY&tab=xinchuang'), child('cost', '成本与路线', '/it?domain=TECHNOLOGY&tab=cost'),
+      child('risk', '机柜与风险', '/it?domain=TECHNOLOGY&tab=risk'),
+    ],
+  },
+  {
+    key: 'integration', label: '集成架构', path: '/it?domain=INTEGRATION', icon: Network, children: [
+      child('interface', '接口与流程', '/it?domain=INTEGRATION&tab=interface'), child('monitor', '拓扑与监控', '/it?domain=INTEGRATION&tab=monitor'),
+      child('template', '模板与异常', '/it?domain=INTEGRATION&tab=template'), child('cross', '性能与跨境', '/it?domain=INTEGRATION&tab=cross'),
+      child('baseline', '版本与基线', '/it?domain=INTEGRATION&tab=baseline'),
+    ],
+  },
+  {
+    key: 'modeling', label: '智能建模', path: '/modeling', icon: Workflow, children: [
+      child('graph', '全域拓扑', '/modeling?tab=graph'), child('drafts', '我的草稿', '/modeling?tab=drafts'),
+      child('freshness', '资产保鲜', '/modeling?tab=freshness'), child('metamodels', '元模型', '/modeling?tab=metamodels'),
+    ],
+  },
+  {
+    key: 'governance', label: '智能管控', path: '/governance', icon: ShieldCheck, children: [
+      child('changes', '变更工单', '/governance?tab=changes'), child('baselines', '历史基线', '/governance?tab=baselines'),
+      child('audit', '审计追溯', '/governance?tab=audit'), child('compliance-runs', '合规巡检', '/governance?tab=compliance-runs'),
+      child('risks', '风险预警', '/governance?tab=risks'), child('remediations', '整改督办', '/governance?tab=remediations'),
+      child('retirements', '资产处置', '/governance?tab=retirements'),
+    ],
+  },
+  { key: 'simulation', label: '影响仿真', path: '/simulation', icon: Route },
+  { key: 'projects', label: '项目联动', path: '/projects', icon: BriefcaseBusiness },
+  { key: 'imports', label: '咨询成果导入', path: '/imports', icon: ClipboardCheck },
+  {
+    key: 'er', label: 'ER图纸与实体模型', path: '/er', icon: AlertTriangle, children: [
+      child('batches', 'ER导入批次', '/er?tab=batches'), child('diagrams', 'ER图纸台账', '/er?tab=diagrams'),
+      child('attributes', '实体属性', '/er?tab=attributes'), child('keys', '主外键', '/er?tab=keys'),
+      child('relations', '关系约束', '/er?tab=relations'), child('mappings', '数据架构映射', '/er?tab=mappings'),
+    ],
+  },
+  {
+    key: 'reports', label: '统计分析', path: '/reports', icon: ChartNoAxesColumnIncreasing, children: [
+      child('summary', '治理指标', '/reports?tab=summary'), child('matrix', '关系矩阵', '/reports?tab=matrix'),
+      child('report-schedules', '报表计划', '/reports?tab=report-schedules'), child('designer', '看板设计器', '/reports?tab=designer'),
+      child('report-dashboards', '已保存看板', '/reports?tab=report-dashboards'),
+    ],
+  },
+  {
+    key: 'admin', label: '系统管理', path: '/admin', icon: Settings2, children: [
+      child('users', '账号管理', '/admin?tab=users'), child('roles', '角色权限', '/admin?tab=roles'),
+      child('audit', '操作审计', '/admin?tab=audit'), child('jobs', '发布任务', '/admin?tab=jobs'),
+      child('files', '文件存储', '/admin?tab=files'), child('backup', '备份恢复', '/admin?tab=backup'),
+      child('config', '平台配置', '/admin?tab=config'), child('message', '消息模板', '/admin?tab=message'),
     ],
   },
 ]
-const quickLinks = [
-  { to: '/modeling?new=1', label: '新建资产', icon: Plus },
-  { to: '/modeling', label: '架构建模', icon: Network },
-  { to: '/governance', label: '发起评审', icon: ClipboardCheck },
-  { to: '/workbench?tab=pending', label: '我的审批', icon: FolderOpen },
-  { to: '/governance?tab=risks', label: '风险整改', icon: AlertTriangle },
-  { to: '/modeling', label: '资产查询', icon: Search },
-  { to: '/imports', label: '咨询成果导入', icon: Boxes },
-  { to: '/er?tab=diagrams', label: 'ER图纸中心', icon: Boxes },
+
+const defaultShortcuts: Shortcut[] = [
+  { id: 'new-asset', label: '新建资产', to: '/modeling?new=1' },
+  { id: 'er-diagrams', label: 'ER图纸中心', to: '/er?tab=diagrams' },
+  { id: 'imports', label: '咨询成果导入', to: '/imports' },
+  { id: 'pending', label: '我的审批', to: '/workbench?tab=pending' },
+  { id: 'risks', label: '风险整改', to: '/governance?tab=risks' },
 ]
-const groupFor = computed(() => (['/modeling', '/governance', '/simulation', '/projects', '/imports', '/er'].some(path => route.path.startsWith(path)) ? 'governance' : ''))
+function readStorage<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key)
+    return raw ? JSON.parse(raw) as T : fallback
+  } catch { return fallback }
+}
+const hiddenKeys = ref<string[]>(readStorage('eam.nav.hidden', []))
+const shortcuts = ref<Shortcut[]>(readStorage('eam.nav.shortcuts', defaultShortcuts))
+const expanded = ref<string[]>([])
+const visibleModules = computed(() => modules.filter(module => !hiddenKeys.value.includes(module.key)))
+const allEntries = computed(() => {
+  const entries: { key: string; label: string; to: string }[] = []
+  for (const module of modules) {
+    entries.push({ key: `module:${module.key}`, label: module.label, to: module.path })
+    for (const item of module.children || []) entries.push({ key: `child:${module.key}:${item.key}`, label: `${module.label} / ${item.label}`, to: item.to })
+  }
+  return entries
+})
+
+function persist() {
+  try {
+    localStorage.setItem('eam.nav.hidden', JSON.stringify(hiddenKeys.value))
+    localStorage.setItem('eam.nav.shortcuts', JSON.stringify(shortcuts.value))
+  } catch { /* storage unavailable */ }
+}
+function parts(to: string) {
+  const [path, query = ''] = to.split('?')
+  return { path, query: new URLSearchParams(query) }
+}
+function isModuleActive(module: NavModule) {
+  const { path, query } = parts(module.path)
+  if (route.path !== path && !(path.length > 1 && route.path.startsWith(path + '/'))) return false
+  for (const [key, value] of query.entries()) if (route.query[key] !== value) return false
+  return true
+}
+function isChildActive(item: NavChild, index: number) {
+  const { path, query } = parts(item.to)
+  if (route.path !== path) return false
+  const domain = query.get('domain')
+  if (domain && route.query.domain !== domain) return false
+  const tab = query.get('tab')
+  if (tab) {
+    const current = typeof route.query.tab === 'string' ? route.query.tab : ''
+    if (current ? current !== tab : index !== 0) return false
+  }
+  return true
+}
+function isExpanded(key: string) { return expanded.value.includes(key) }
+function toggleExpand(key: string) {
+  expanded.value = isExpanded(key) ? expanded.value.filter(item => item !== key) : [...expanded.value, key]
+}
+function openModule(module: NavModule) {
+  railOpen.value = false
+  if (module.children?.length && !isExpanded(module.key)) expanded.value = [...expanded.value, module.key]
+}
+function hideModule(key: string) {
+  if (!hiddenKeys.value.includes(key)) hiddenKeys.value = [...hiddenKeys.value, key]
+  persist()
+}
+function toggleModule(key: string, visible?: boolean) {
+  const show = visible ?? hiddenKeys.value.includes(key)
+  hiddenKeys.value = show ? hiddenKeys.value.filter(item => item !== key) : [...new Set([...hiddenKeys.value, key])]
+  persist()
+}
+function removeShortcut(id: string) {
+  shortcuts.value = shortcuts.value.filter(item => item.id !== id)
+  persist()
+}
+function addShortcut() {
+  const entry = allEntries.value.find(item => item.key === addShortcutKey.value)
+  if (!entry) return
+  if (!shortcuts.value.some(item => item.to === entry.to && item.label === entry.label)) {
+    shortcuts.value = [...shortcuts.value, { id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, label: entry.label, to: entry.to }]
+  }
+  addShortcutKey.value = ''
+  persist()
+}
+function resetShortcuts() { shortcuts.value = [...defaultShortcuts]; persist() }
+
 const orgLabel = computed(() => {
   const org = user.value?.orgId
   if (!org) return '当前机构'
   return String(org).endsWith('0001') ? '集团总部' : String(org).slice(0, 8)
 })
-const isActive = (path: string) => {
-  const [base, query = ''] = path.split('?')
-  if (base === '/it') {
-    const domain = new URLSearchParams(query).get('domain')
-    return route.path === '/it' && route.query.domain === domain
-  }
-  return route.path === base && !route.query.domain
-}
-const assetLink = (item: { id: string; domain: string }) =>
-  `/modeling?asset=${encodeURIComponent(item.id)}`
+const assetLink = (item: { id: string }) => `/modeling?asset=${encodeURIComponent(item.id)}`
 const domainName = (domain: string) => domainLabels[domain as keyof typeof domainLabels] || domain
 
 async function loadPending() {
@@ -72,20 +207,23 @@ async function loadPending() {
   try {
     const overview = await api<{ pendingCount?: number }>('/workbench/overview')
     pending.value = typeof overview.pendingCount === 'number' ? overview.pendingCount : null
-  } catch {
-    pending.value = null
-  }
+  } catch { pending.value = null }
 }
-onMounted(loadPending)
+onMounted(() => {
+  const active = modules.find(module => isModuleActive(module))
+  if (active?.children?.length) expanded.value = [active.key]
+  void loadPending()
+})
 watch(() => route.fullPath, () => {
-  navOpen.value = false
   railOpen.value = false
   if (account.value) account.value.open = false
+  const active = modules.find(module => isModuleActive(module))
+  if (active?.children?.length && !isExpanded(active.key)) expanded.value = [...expanded.value, active.key]
   void loadPending()
 })
 async function signOut() {
   signingOut.value = true
-  try { await logout() } catch { /* Local session is cleared even if the server is unreachable. */ }
+  try { await logout() } catch { /* Clear local session even if unreachable. */ }
   finally { signingOut.value = false; await router.replace('/login') }
 }
 </script>
@@ -94,29 +232,15 @@ async function signOut() {
   <RouterView v-if="route.path === '/login' || !user" />
   <div v-else class="app-shell">
     <a class="skip" href="#workspace">跳到主内容</a>
-
     <header class="top-nav">
       <RouterLink to="/workbench" class="top-brand">
         <span class="brand-mark"><Layers3 :size="22" /></span>
         <strong>架构资产管控平台</strong>
       </RouterLink>
-      <nav class="top-menu" aria-label="主导航">
-        <RouterLink to="/workbench" class="top-link" :class="{ active: route.path === '/workbench' }">工作台</RouterLink>
-        <RouterLink v-for="item in domainLinks" :key="item.path" :to="item.path" class="top-link" :class="{ active: isActive(item.path) }">{{ item.label }}</RouterLink>
-        <details v-for="group in navGroups" :key="group.key" class="top-group">
-          <summary :class="{ active: groupFor === group.key }">{{ group.label }}<ChevronDown :size="14" /></summary>
-          <div class="top-drop">
-            <RouterLink v-for="item in group.items" :key="item.path" :to="item.path" :class="{ active: isActive(item.path) }">{{ item.label }}</RouterLink>
-          </div>
-        </details>
-        <RouterLink to="/reports" class="top-link" :class="{ active: route.path === '/reports' }">统计分析</RouterLink>
-        <RouterLink to="/admin" class="top-link" :class="{ active: route.path === '/admin' }" aria-label="系统管理"><Settings2 :size="17" /><span class="nav-admin-label">系统管理</span></RouterLink>
-      </nav>
       <div class="top-actions">
         <span class="org-pill"><Building2 :size="15" />{{ orgLabel }}</span>
         <RouterLink to="/workbench?tab=pending" class="bell" aria-label="待办通知">
-          <Bell :size="19" />
-          <span v-if="pending" class="bell-count">{{ pending > 99 ? '99+' : pending }}</span>
+          <Bell :size="19" /><span v-if="pending" class="bell-count">{{ pending > 99 ? '99+' : pending }}</span>
         </RouterLink>
         <details ref="account" class="account">
           <summary aria-label="账号菜单">
@@ -129,27 +253,63 @@ async function signOut() {
             <button class="button plain" :disabled="signingOut" @click="signOut"><LogOut :size="16" />{{ signingOut ? '正在退出…' : '退出登录' }}</button>
           </div>
         </details>
-        <button class="icon-button mobile-only" :aria-expanded="navOpen" aria-controls="mobile-nav" aria-label="切换导航" @click="navOpen = !navOpen">
-          <X v-if="navOpen" :size="20" /><Menu v-else :size="20" />
+        <button class="icon-button mobile-only" :aria-expanded="railOpen" aria-controls="side-navigation" aria-label="切换导航" @click="railOpen = !railOpen">
+          <X v-if="railOpen" :size="20" /><Menu v-else :size="20" />
         </button>
       </div>
     </header>
 
     <div class="app-body">
-      <button v-if="railOpen" class="mobile-scrim" aria-label="关闭快捷入口" @click="railOpen = false"></button>
-      <aside id="quick-rail" class="quick-rail" :class="{ open: railOpen }">
-        <div class="rail-title">快捷入口</div>
-        <RouterLink v-for="item in quickLinks" :key="item.label" :to="item.to" class="rail-link">
-          <component :is="item.icon" :size="18" />{{ item.label }}
-        </RouterLink>
-        <div class="rail-title">最近访问</div>
-        <template v-if="recents.length">
-          <RouterLink v-for="item in recents" :key="item.id" :to="assetLink(item)" class="rail-recent">
+      <button v-if="railOpen" class="mobile-scrim" aria-label="关闭导航" @click="railOpen = false"></button>
+      <aside id="side-navigation" class="quick-rail side-nav" :class="{ open: railOpen }">
+        <div class="nav-mobile-head"><strong>导航</strong><button class="icon-button" aria-label="关闭导航" @click="railOpen = false"><X :size="18" /></button></div>
+
+        <section class="nav-section quick-module">
+          <div class="nav-section-head">
+            <span>快捷入口</span>
+            <div class="nav-head-actions">
+              <button class="nav-text-btn" @click="navSettingsOpen = true">管理</button>
+              <button class="nav-text-btn" :class="{ active: editingNav }" @click="editingNav = !editingNav">{{ editingNav ? '完成' : '编辑' }}</button>
+            </div>
+          </div>
+          <div v-for="item in shortcuts" :key="item.id" class="nav-shortcut">
+            <RouterLink :to="item.to" class="nav-shortcut-link" :class="{ active: route.fullPath === item.to }" @click="railOpen = false">
+              <span class="nav-dot"></span><span>{{ item.label }}</span>
+            </RouterLink>
+            <button v-if="editingNav" class="nav-remove" :aria-label="`删除快捷入口 ${item.label}`" @click="removeShortcut(item.id)"><X :size="13" /></button>
+          </div>
+          <p v-if="!shortcuts.length" class="rail-empty">暂无快捷入口，点击“管理”添加。</p>
+        </section>
+
+        <section class="nav-section modules-section">
+          <div class="nav-section-head"><span>功能模块</span><span class="nav-count">{{ visibleModules.length }}</span></div>
+          <nav class="nav-modules" aria-label="功能导航">
+            <div v-for="module in visibleModules" :key="module.key" class="nav-module" :class="{ active: isModuleActive(module) }">
+              <div class="nav-module-row">
+                <RouterLink :to="module.path" class="nav-module-link" @click="openModule(module)">
+                  <component :is="module.icon" :size="17" /><span>{{ module.label }}</span>
+                </RouterLink>
+                <button v-if="module.children?.length" class="nav-expand" :aria-expanded="isExpanded(module.key)" :aria-label="`展开或折叠${module.label}`" @click="toggleExpand(module.key)">
+                  <ChevronDown v-if="isExpanded(module.key)" :size="14" /><ChevronRight v-else :size="14" />
+                </button>
+                <button v-if="editingNav" class="nav-remove" :aria-label="`移除模块 ${module.label}`" @click="hideModule(module.key)"><X :size="13" /></button>
+              </div>
+              <div v-if="module.children?.length && isExpanded(module.key)" class="nav-submenu">
+                <RouterLink v-for="(item, index) in module.children" :key="item.key" :to="item.to" class="nav-subitem" :class="{ active: isChildActive(item, index) }" @click="railOpen = false">{{ item.label }}</RouterLink>
+              </div>
+            </div>
+          </nav>
+          <button v-if="editingNav || hiddenKeys.length" class="nav-add-module" @click="navSettingsOpen = true"><Plus :size="13" />{{ hiddenKeys.length ? `恢复或管理模块（已隐藏 ${hiddenKeys.length}）` : '管理模块' }}</button>
+        </section>
+
+        <section v-if="recents.length" class="nav-section recent-section">
+          <div class="nav-section-head"><span>最近访问</span></div>
+          <RouterLink v-for="item in recents.slice(0, 6)" :key="item.id" :to="assetLink(item)" class="rail-recent" @click="railOpen = false">
             <span>{{ item.name }}</span><small>{{ domainName(item.domain) }}</small>
           </RouterLink>
-        </template>
-        <p v-else class="rail-empty">浏览资产后会自动记录</p>
+        </section>
       </aside>
+
       <div class="app-main">
         <main id="workspace" class="workspace" tabindex="-1">
           <RouterView v-slot="{ Component, route: current }">
@@ -159,15 +319,37 @@ async function signOut() {
       </div>
     </div>
 
-    <div v-if="navOpen" id="mobile-nav" class="mobile-nav">
-      <RouterLink to="/workbench" @click="navOpen = false">工作台</RouterLink>
-      <RouterLink v-for="item in domainLinks" :key="item.path" :to="item.path" @click="navOpen = false">{{ item.label }}</RouterLink>
-      <template v-for="group in navGroups" :key="group.key">
-        <div class="mobile-nav-title">{{ group.label }}</div>
-        <RouterLink v-for="item in group.items" :key="item.path" :to="item.path" @click="navOpen = false">{{ item.label }}</RouterLink>
-      </template>
-      <RouterLink to="/reports" @click="navOpen = false">统计分析</RouterLink>
-      <RouterLink to="/admin" @click="navOpen = false">系统管理</RouterLink>
+    <div v-if="navSettingsOpen" class="nav-modal-scrim" @click.self="navSettingsOpen = false">
+      <section class="panel nav-modal" role="dialog" aria-modal="true" aria-label="导航设置">
+        <div class="panel-heading">
+          <div><h2>导航设置</h2><p>可添加或删除左侧模块，也可维护快捷入口。</p></div>
+          <button class="icon-button" aria-label="关闭导航设置" @click="navSettingsOpen = false"><X :size="18" /></button>
+        </div>
+        <div class="nav-modal-body">
+          <h3>功能模块</h3>
+          <div class="nav-module-checks">
+            <label v-for="module in modules" :key="module.key" class="nav-check">
+              <input type="checkbox" :checked="!hiddenKeys.includes(module.key)" @change="toggleModule(module.key, ($event.target as HTMLInputElement).checked)" />
+              <component :is="module.icon" :size="15" /><span>{{ module.label }}</span>
+            </label>
+          </div>
+          <div class="nav-modal-subhead"><h3>快捷入口</h3><button class="nav-text-btn" @click="resetShortcuts">恢复默认</button></div>
+          <div class="quick-manage-list">
+            <div v-for="item in shortcuts" :key="item.id" class="quick-manage-item">
+              <span>{{ item.label }}</span><small>{{ item.to }}</small>
+              <button class="nav-text-btn danger" @click="removeShortcut(item.id)">删除</button>
+            </div>
+            <p v-if="!shortcuts.length" class="muted">暂无快捷入口。</p>
+          </div>
+          <div class="quick-add-row">
+            <select v-model="addShortcutKey" aria-label="选择要添加的模块或子菜单">
+              <option value="">选择模块或子菜单</option>
+              <option v-for="entry in allEntries" :key="entry.key" :value="entry.key">{{ entry.label }}</option>
+            </select>
+            <button class="button primary" :disabled="!addShortcutKey" @click="addShortcut"><Plus :size="14" />添加快捷入口</button>
+          </div>
+        </div>
+      </section>
     </div>
   </div>
 </template>

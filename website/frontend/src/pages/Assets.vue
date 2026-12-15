@@ -27,6 +27,7 @@ const collection = computed(() => tabs.value.find(value => value === route.query
 const search = ref(''), type = ref(''), level = ref(''), status = ref(''), display = ref<'list' | 'cards' | 'graph'>('list')
 const assets = useResource<{ items: Asset[]; total: number }>({ items: [], total: 0 })
 const page = ref(1), pageSize = ref(50), total = ref(0), searchTimer = ref<number | undefined>()
+const availableTypes = ref<string[]>([])
 const detail = useResource<Asset | null>(null)
 const graph = useResource<GraphData>({ nodes: [], edges: [] })
 const versions = useResource<VersionRow[]>([])
@@ -35,8 +36,9 @@ const versionOpen = ref(false), versionMode = ref<'view' | 'diff'>('view'), vers
 const selected = computed(() => typeof route.query.asset === 'string' ? route.query.asset : '')
 const rows = computed(() => assets.data.value.items || [])
 const statusOptions = computed(() => [...new Set(rows.value.map(row => row.status).filter(Boolean))])
-const types = computed(() => [...new Set([...domainTypes[domain.value], ...rows.value.map(row => row.type)])])
-const filtered = computed(() => rows.value.filter(row => !level.value || row.attributes?.level === level.value))
+const types = computed(() => availableTypes.value.length ? availableTypes.value : domainTypes[domain.value])
+const bizTypes = computed(() => availableTypes.value.length ? availableTypes.value : domainTypes.BUSINESS)
+const filtered = computed(() => rows.value)
 const model = computed(() => detail.data.value)
 const fields = computed(() => fieldLabels(assetFields(domain.value, model.value?.type ?? '')))
 const neighbors = computed(() => graph.data.value.edges.filter(edge => sameId(edge.sourceId, selected.value) || sameId(edge.targetId, selected.value)).map(edge => {
@@ -69,8 +71,10 @@ const reload = () => assets.load(async () => {
   if (search.value.trim()) params.set('keyword', search.value.trim())
   if (type.value) params.set('type', type.value)
   if (status.value) params.set('status', status.value)
-  const result = await api<{ items: Asset[]; total: number }>(`/modeling/assets?${params}`)
+  if (level.value) params.set('level', level.value)
+  const result = await api<{ items: Asset[]; total: number; types?: string[] }>(`/modeling/assets?${params}`)
   total.value = result.total
+  availableTypes.value = result.types || []
   return result
 })
 const loadGraph = () => graph.load(() => api('/modeling/graph'))
@@ -82,7 +86,7 @@ function loadAsset() {
     void loadGraph()
   }
 }
-watch(domain, () => { search.value = ''; type.value = ''; status.value = ''; level.value = ''; page.value = 1; assets.clear(); void reload() }, { immediate: true })
+watch(domain, () => { search.value = ''; type.value = ''; status.value = ''; level.value = ''; page.value = 1; availableTypes.value = []; assets.clear(); void reload() }, { immediate: true })
 watch([type, status], () => { page.value = 1; void reload() })
 watch(search, () => { window.clearTimeout(searchTimer.value); searchTimer.value = window.setTimeout(() => { page.value = 1; void reload() }, 250) })
 watch(level, () => { page.value = 1; void reload() })
@@ -123,10 +127,10 @@ async function restore(row: VersionRow) {
   <div v-else class="asset-grid" :class="{ 'has-detail': selected && display !== 'graph' }">
     <section class="panel asset-ledger">
       <div class="panel-heading"><div><h2>{{ domainLabels[domain] }}台账</h2><p v-if="!business">{{ hints[domain] }}</p><p v-else>仅显示当前已生效资产</p></div><RouterLink :to="{ path: '/modeling', query: { domain } }" class="button"><Network :size="16" />查看拓扑</RouterLink></div>
-      <div v-if="business" class="type-filter" aria-label="业务分类"><button :aria-pressed="!type" @click="type = ''; level = ''">全部</button><button v-for="value in domainTypes.BUSINESS" :key="value" :aria-pressed="type === value" @click="type = value; level = ''">{{ label(value) }}</button></div>
+      <div v-if="business" class="type-filter" aria-label="业务分类"><button :aria-pressed="!type" @click="type = ''; level = ''">全部</button><button v-for="value in bizTypes" :key="value" :aria-pressed="type === value" @click="type = value; level = ''">{{ label(value) }}</button></div>
       <div class="filter">
         <div class="search"><Search :size="16" /><input v-model="search" aria-label="搜索资产" placeholder="搜索资产编码、名称或责任人"></div>
-        <select v-if="!business || types.length > domainTypes.BUSINESS.length" v-model="type" aria-label="资产类型" @change="level = ''"><option value="">全部类型</option><option v-for="value in types" :key="value" :value="value">{{ label(value) }}</option></select>
+        <select v-if="types.length" v-model="type" aria-label="资产类型" @change="level = ''"><option value="">全部类型</option><option v-for="value in types" :key="value" :value="value">{{ label(value) }}</option></select>
         <select v-if="type === 'PROCESS' || type === 'CAPABILITY'" v-model="level" aria-label="模型层级"><option value="">全部层级</option><option v-for="value in ['L1', 'L2', 'L3', 'L4']" :key="value">{{ value }}</option></select>
         <select v-model="status" aria-label="资产状态"><option value="">全部状态</option><option v-for="value in statusOptions" :key="value" :value="value">{{ label(value) }}</option></select>
         <button class="button icon-button" aria-label="刷新台账" :disabled="assets.busy.value" @click="reload"><RefreshCw :size="16" /></button>

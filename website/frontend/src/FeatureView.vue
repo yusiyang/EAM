@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import BusinessMap from './BusinessMap.vue'
 import ErEditor from './ErEditor.vue'
 import { user } from './api'
 import { Download, History, Plus, RefreshCw, Search } from 'lucide-vue-next'
@@ -36,6 +35,7 @@ const canEdit = computed(() => ['ADMIN', 'DESIGNER'].includes(user.value?.role |
 const diffDone = ref(false)
 const assets = useResource<{ items: Asset[]; total: number }>({ items: [], total: 0 })
 const page = ref(1), pageSize = ref(50), total = ref(0), searchTimer = ref<number | undefined>()
+const availableTypes = ref<string[]>([])
 const graphData = useResource<GraphData>({ nodes: [], edges: [] })
 const detail = useResource<Asset | null>(null)
 const versions = useResource<VersionRow[]>([])
@@ -47,6 +47,7 @@ const activeCollection = ref(0)
 const versionsForDiff = ref<VersionRow[]>([])
 
 const filtered = computed(() => assets.data.value.items || [])
+const types = computed(() => availableTypes.value.length ? availableTypes.value : props.types)
 const graphFiltered = computed(() => graphData.data.value.nodes.filter(asset => asset.domain === props.domain &&
   (!props.types.length || props.types.includes(asset.type)) && (!type.value || asset.type === type.value) &&
   matches([asset.name, asset.code, asset.attributes?.owner], search.value)))
@@ -86,10 +87,12 @@ async function load() {
 async function loadPaged() {
   await assets.load(async () => {
     const params = new URLSearchParams({ domain: props.domain, page: String(page.value), pageSize: String(pageSize.value) })
+    if (props.types.length) params.set('types', props.types.join(','))
     if (search.value.trim()) params.set('keyword', search.value.trim())
     if (type.value) params.set('type', type.value)
-    const result = await api<{ items: Asset[]; total: number }>(`/modeling/assets?${params}`)
+    const result = await api<{ items: Asset[]; total: number; types?: string[] }>(`/modeling/assets?${params}`)
     total.value = result.total
+    availableTypes.value = result.types || []
     return result
   })
 }
@@ -157,7 +160,6 @@ async function runDiff() {
       <button class="button icon-button" aria-label="刷新" :disabled="assets.busy.value || graphData.busy.value" @click="load"><RefreshCw :size="16" /></button>
     </div></header>
 
-    <BusinessMap v-if="domain === 'BUSINESS' && graph" :kind="newType" :assets="graphFiltered" :graph="graphData.data.value" :selected="selected" @select="select" />
     <div v-if="types.length || selected" :class="{ 'asset-grid': types.length, 'has-detail': selected && types.length }">
       <section v-if="types.length" class="panel asset-ledger">
         <div class="filter">

@@ -138,6 +138,12 @@ class ErImportFlowTest {
                         .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(Map.of("decision", "APPROVE", "comment", "测试通过"))))
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk()));
         assertThat(published.path("state").asText()).as(published.toString()).isEqualTo("PUBLISHED");
+        JsonNode reviewList = node(mvc.perform(get(API + "/er/imports/" + batchId + "/reviews").header(HttpHeaders.AUTHORIZATION, "Bearer " + designer)));
+        assertThat(reviewList.size()).isEqualTo(1);
+        JsonNode pagedEntities = node(mvc.perform(get(API + "/modeling/assets?domain=BUSINESS&types=ENTITY&page=1&pageSize=1").header(HttpHeaders.AUTHORIZATION, "Bearer " + designer)));
+        assertThat(pagedEntities.path("total").asInt()).isEqualTo(2);
+        assertThat(pagedEntities.path("types").toString()).contains("ENTITY");
+        assertThat(pagedEntities.path("items").size()).isEqualTo(1);
         String newBaseline = published.path("publishedBaselineId").asText();
         assertThat(newBaseline).isNotBlank().isNotEqualTo(baseline);
 

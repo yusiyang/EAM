@@ -58,23 +58,35 @@ class CoreController {
                   @RequestParam(required = false) Integer pageSize,
                   @RequestParam(required = false) String keyword,
                   @RequestParam(required = false) String type,
-                  @RequestParam(required = false) String status) {
+                  @RequestParam(required = false) String types,
+                  @RequestParam(required = false) String status,
+                  @RequestParam(required = false) String level) {
         String org = Access.user().orgId();
         String baseline = data.baseline(org, false);
         List<CoreData.Asset> rows = data.assets(org, baseline, domain == null ? "" : CoreData.domain(domain));
         boolean paged = page != null || pageSize != null || (keyword != null && !keyword.isBlank())
-                || (type != null && !type.isBlank()) || (status != null && !status.isBlank());
+                || (type != null && !type.isBlank()) || (types != null && !types.isBlank())
+                || (status != null && !status.isBlank()) || (level != null && !level.isBlank());
         if (!paged) return rows;
+        java.util.Set<String> allowedTypes = types == null || types.isBlank() ? java.util.Set.of()
+                : java.util.Arrays.stream(types.split(",")).map(String::strip).filter(value -> !value.isBlank())
+                        .collect(java.util.stream.Collectors.toSet());
         String needle = keyword == null ? "" : keyword.strip().toLowerCase(java.util.Locale.ROOT);
-        List<CoreData.Asset> filtered = rows.stream().filter(asset -> {
-            if (type != null && !type.isBlank() && !type.equals(asset.type())) return false;
+        List<CoreData.Asset> scoped = rows.stream().filter(asset -> {
+            if (!allowedTypes.isEmpty() && !allowedTypes.contains(asset.type())) return false;
             if (status != null && !status.isBlank() && !status.equals(asset.status())) return false;
+            if (level != null && !level.isBlank()) {
+                String value = asset.attributes() == null ? "" : asset.attributes().path("level").asText("");
+                if (!level.equals(value)) return false;
+            }
             if (needle.isBlank()) return true;
             String owner = asset.attributes() == null ? "" : asset.attributes().path("owner").asText("");
-            String level = asset.attributes() == null ? "" : asset.attributes().path("level").asText("");
-            return java.util.Arrays.asList(asset.name(), asset.code(), owner, level, asset.type()).stream()
+            String itemLevel = asset.attributes() == null ? "" : asset.attributes().path("level").asText("");
+            return java.util.Arrays.asList(asset.name(), asset.code(), owner, itemLevel, asset.type()).stream()
                     .filter(java.util.Objects::nonNull).anyMatch(value -> value.toLowerCase(java.util.Locale.ROOT).contains(needle));
         }).toList();
+        List<String> availableTypes = scoped.stream().map(CoreData.Asset::type).distinct().sorted().toList();
+        List<CoreData.Asset> filtered = scoped.stream().filter(asset -> type == null || type.isBlank() || type.equals(asset.type())).toList();
         int p = Math.max(1, page == null ? 1 : page);
         int size = Math.max(1, Math.min(200, pageSize == null ? 50 : pageSize));
         int from = Math.min((p - 1) * size, filtered.size());
@@ -85,6 +97,7 @@ class CoreController {
         result.put("page", p);
         result.put("pageSize", size);
         result.put("baselineId", baseline);
+        result.put("types", availableTypes);
         return result;
     }
 
