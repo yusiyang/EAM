@@ -44,17 +44,17 @@ async function openBatch(id: string) {
   loading.value = true; error.value = ''; message.value = ''; selectedItem.value = null; rows.value = []; rowsSheet.value = ''; links.value = []; slides.value = []
   try {
     if (String(route.query.batch || '') !== id) await router.replace({ query: { batch: id } })
-    detail.value = await api<Row>(`/imports/${segment(id)}`)
+    detail.value = await api<Row>(`/imports/${segment(id)}`, { timeout: 120000 })
     sheets.value = detail.value?.sheets || []
     files.value = detail.value?.files || []
     reviews.value = detail.value?.reviews || []
     await Promise.all([loadIssues(), loadItems()])
   } catch (failure) { error.value = errorText(failure) } finally { loading.value = false }
 }
-async function loadIssues() { issues.value = await api<Row[]>(`/imports/${segment(activeId.value)}/issues`) }
-async function loadItems() { items.value = await api<Row[]>(`/imports/${segment(activeId.value)}/items`) }
-async function loadLinks() { links.value = await api<Row[]>(`/imports/${segment(activeId.value)}/links`) }
-async function loadSlides() { slides.value = await api<Row[]>(`/imports/${segment(activeId.value)}/slides`) }
+async function loadIssues() { issues.value = await api<Row[]>(`/imports/${segment(activeId.value)}/issues`, { timeout: 120000 }) }
+async function loadItems() { items.value = await api<Row[]>(`/imports/${segment(activeId.value)}/items`, { timeout: 120000 }) }
+async function loadLinks() { links.value = await api<Row[]>(`/imports/${segment(activeId.value)}/links`, { timeout: 120000 }) }
+async function loadSlides() { slides.value = await api<Row[]>(`/imports/${segment(activeId.value)}/slides`, { timeout: 120000 }) }
 watch(activeTab, async tab => { if (!activeId.value) return; try { if (tab === 'links' && !links.value.length) await loadLinks(); if (tab === 'slides' && !slides.value.length) await loadSlides() } catch (failure) { error.value = errorText(failure) } })
 async function refresh() { if (activeId.value) await openBatch(activeId.value); await loadBatchesOnly() }
 async function loadBatchesOnly() { try { batches.value = await api<Row[]>('/imports?limit=100') } catch { /* keep previous */ } }
@@ -73,26 +73,27 @@ async function decide(issue: Row, action: string) {
   const reason = action === 'KEEP_ITEM' ? '确认保留并作为有效资产导入' : action === 'SKIP_ITEM' ? '确认跳过该记录' : '人工确认处理'
   busy.value = issue.id; error.value = ''
   try {
-    detail.value = await api<Row>(`/imports/${segment(activeId.value)}/decisions`, { method: 'POST', body: { issueIds: [issue.id], action, reason } })
+    detail.value = await api<Row>(`/imports/${segment(activeId.value)}/decisions`, { method: 'POST', body: { issueIds: [issue.id], action, reason }, timeout: 120000 })
     message.value = `已处理：${issue.ruleCode}`; await openBatch(activeId.value)
   } catch (failure) { error.value = errorText(failure) } finally { busy.value = '' }
 }
 async function batchAction(action: string) {
   busy.value = action; error.value = ''; message.value = ''
   try {
-    detail.value = await api<Row>(`/imports/${segment(activeId.value)}/actions`, { method: 'POST', body: { action, comment: action } })
+    detail.value = await api<Row>(`/imports/${segment(activeId.value)}/actions`, { method: 'POST', body: { action, comment: action }, timeout: 600000 })
     message.value = action === 'SUBMIT' ? '已提交评审，等待独立评审人审批。' : `已执行：${action}`
     await openBatch(activeId.value)
-  } catch (failure) { error.value = errorText(failure) } finally { busy.value = '' }
+  } catch (failure) { error.value = timeoutHint(failure) } finally { busy.value = '' }
 }
+function timeoutHint(failure: unknown) { const text = errorText(failure); return text.includes('超时') ? '请求超时，但服务端可能仍在处理或已经完成。请点击“刷新”查看批次状态，不要重复提交同一评审。' : text }
 async function review(decision: string) {
   const comment = decision === 'APPROVE' ? '导入批次评审通过' : '请补充或核实数据后重新提交'
   busy.value = decision; error.value = ''; message.value = ''
   try {
-    detail.value = await api<Row>(`/imports/${segment(activeId.value)}/reviews`, { method: 'POST', body: { decision, comment } })
+    detail.value = await api<Row>(`/imports/${segment(activeId.value)}/reviews`, { method: 'POST', body: { decision, comment }, timeout: 600000 })
     message.value = decision === 'APPROVE' ? '评审通过，批次已发布并生成基线。' : '批次已退回。'
     await openBatch(activeId.value)
-  } catch (failure) { error.value = errorText(failure) } finally { busy.value = '' }
+  } catch (failure) { error.value = timeoutHint(failure) } finally { busy.value = '' }
 }
 async function toggleFile(file: Row) {
   expandedFile.value = expandedFile.value === file.id ? '' : String(file.id)

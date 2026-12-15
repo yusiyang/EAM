@@ -2330,7 +2330,23 @@ class ImportService {
             return;
         }
         OffsetDateTime ts = now();
+        Map<String, Object[]> existingAssets = new HashMap<>();
+        jdbc.query("SELECT id, code, asset_type, current_version FROM eam_asset WHERE org_id = ? AND domain = 'BUSINESS'",
+                rs -> { existingAssets.put(rs.getString("code"), new Object[] {rs.getString("id"), rs.getString("asset_type"), rs.getInt("current_version")}); }, org);
+        Map<String, String> identityIds = new HashMap<>();
+        jdbc.query("SELECT id, asset_type, scope_key, source_key FROM eam_source_identity WHERE org_id = ? AND source_set = ?",
+                rs -> { identityIds.put(rs.getString("asset_type") + "|" + rs.getString("scope_key") + "|" + rs.getString("source_key"), rs.getString("id")); },
+                org, batch.sourceSet());
+        var assetInserts = new ArrayList<Object[]>();
+        var assetUpdates = new ArrayList<Object[]>();
+        var versionInserts = new ArrayList<Object[]>();
+        var identityInserts = new ArrayList<Object[]>();
+        var identityUpdates = new ArrayList<Object[]>();
+        var identityInsertMap = new LinkedHashMap<String, Object[]>();
+        var identityUpdateMap = new LinkedHashMap<String, Object[]>();
         Map<String, String> itemAssetIds = new HashMap<>();
+        Map<String, Integer> publishedVersion = new HashMap<>();
+        String batchScope = batch.scopeKey() == null ? "" : batch.scopeKey();
         for (Map<String, Object> item : items) {
             String itemId = String.valueOf(item.get("id"));
             String assetId = String.valueOf(item.get("assetId"));
@@ -2339,88 +2355,97 @@ class ImportService {
             String name = String.valueOf(item.get("name"));
             String action = String.valueOf(item.get("action"));
             String attrsJson = data.encode(item.get("attributes"));
-            List<Map<String, Object>> existing = jdbc.queryForList(
-                    "SELECT id, current_version, asset_type FROM eam_asset WHERE org_id = ? AND domain = 'BUSINESS' AND code = ?",
-                    org, code);
+            Object[] existing = existingAssets.get(code);
             int version;
-            if (existing.isEmpty()) {
+            if (existing == null) {
                 if ("DELETE".equals(action)) continue;
                 version = 1;
-                jdbc.update("""
-                        INSERT INTO eam_asset (id, org_id, domain, asset_type, code, current_version) VALUES (?, ?, 'BUSINESS', ?, ?, ?)
-                        """, assetId, org, type, code, version);
+                assetInserts.add(new Object[] {assetId, org, type, code, version});
+                existingAssets.put(code, new Object[] {assetId, type, version});
             } else {
-                var row = existing.get(0);
-                String existingId = String.valueOf(row.get("id"));
-                if (!String.valueOf(row.get("asset_type")).equals(type)) {
+                String existingId = String.valueOf(existing[0]);
+                if (!String.valueOf(existing[1]).equals(type)) {
                     throw error(CONFLICT, "编码 " + code + " 已存在且类型不同，发布中止");
                 }
                 assetId = existingId;
-                if ("DELETE".equals(action)) {
-                    continue;
-                }
-                version = ((Number) row.get("current_version")).intValue() + 1;
-                jdbc.update("UPDATE eam_asset SET current_version = ? WHERE org_id = ? AND id = ?", version, org, assetId);
+                if ("DELETE".equals(action)) continue;
+                version = ((Number) existing[2]).intValue() + 1;
+                assetUpdates.add(new Object[] {version, org, assetId});
+                existingAssets.put(code, new Object[] {assetId, type, version});
             }
             itemAssetIds.put(itemId, assetId);
-            jdbc.update("""
-                    INSERT INTO eam_asset_version (org_id, asset_id, version_number, asset_name, status, attributes_json, created_at)
-                    VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?)
-                    """, org, assetId, version, name, attrsJson, ts);
-            String scopeKey = batch.scopeKey() == null ? "" : batch.scopeKey();
+            publishedVersion.put(assetId, version);
+            versionInserts.add(new Object[] {org, assetId, version, name, attrsJson, ts});
             String sourceKey = (item.get("sourceKey") == null || String.valueOf(item.get("sourceKey")).isBlank())
                     ? code : String.valueOf(item.get("sourceKey"));
-            int updatedIdentity = jdbc.update("""
-                    UPDATE eam_source_identity SET target_id = ?, batch_id = ?, confirmed_by = ?, confirmed_at = ?
-                    WHERE org_id = ? AND source_set = ? AND asset_type = ? AND scope_key = ? AND source_key = ?
-                    """, assetId, batch.id(), actor.id(), ts, org, batch.sourceSet(), type, scopeKey, sourceKey);
-            if (updatedIdentity == 0) {
-                jdbc.update("""
-                        INSERT INTO eam_source_identity (id, org_id, source_set, asset_type, scope_key, source_key, source_value,
-                            target_id, batch_id, origin, confirmed_by, confirmed_at, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'IMPORT', ?, ?, ?)
-                        """, UUID.randomUUID().toString(), org, batch.sourceSet(), type, scopeKey, sourceKey, code,
-                        assetId, batch.id(), actor.id(), ts, ts);
+            String idKey = type + "|" + batchScope + "|" + sourceKey;
+            String identityId = identityIds.get(idKey);
+            if (identityId != null) {
+                identityUpdateMap.put(identityId, new Object[] {assetId, batch.id(), actor.id(), ts, identityId});
+            } else {
+                identityInsertMap.put(idKey, new Object[] {UUID.randomUUID().toString(), org, batch.sourceSet(), type, batchScope,
+                        sourceKey, code, assetId, batch.id(), actor.id(), ts, ts});
             }
         }
+        identityInserts.addAll(identityInsertMap.values());
+        identityUpdates.addAll(identityUpdateMap.values());
+        batchUpdate("""
+                INSERT INTO eam_asset (id, org_id, domain, asset_type, code, current_version) VALUES (?, ?, 'BUSINESS', ?, ?, ?)
+                """, assetInserts);
+        batchUpdate("UPDATE eam_asset SET current_version = ? WHERE org_id = ? AND id = ?", assetUpdates);
+        batchUpdate("""
+                INSERT INTO eam_asset_version (org_id, asset_id, version_number, asset_name, status, attributes_json, created_at)
+                VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?)
+                """, versionInserts);
+        batchUpdate("""
+                INSERT INTO eam_source_identity (id, org_id, source_set, asset_type, scope_key, source_key, source_value,
+                    target_id, batch_id, origin, confirmed_by, confirmed_at, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'IMPORT', ?, ?, ?)
+                """, identityInserts);
+        batchUpdate("""
+                UPDATE eam_source_identity SET target_id = ?, batch_id = ?, confirmed_by = ?, confirmed_at = ? WHERE id = ?
+                """, identityUpdates);
+
+        Map<String, String> batchItemAsset = new HashMap<>();
+        Map<String, String> batchItemState = new HashMap<>();
+        jdbc.query("SELECT id, asset_id, state FROM eam_batch_item WHERE org_id = ? AND batch_id = ?",
+                rs -> { batchItemAsset.put(rs.getString("id"), rs.getString("asset_id")); batchItemState.put(rs.getString("id"), rs.getString("state")); },
+                org, batch.id());
+        var linkRows = new ArrayList<Object[]>();
+        var seenRelations = new HashSet<String>();
         for (Map<String, Object> link : links) {
             String sourceItemId = String.valueOf(link.get("sourceItemId"));
             String sourceAssetId = itemAssetIds.get(sourceItemId);
-            if (sourceAssetId == null) {
-                // source unchanged: update existing asset with new links? Skip if it was not in this batch.
-                var itemRows = jdbc.queryForList("SELECT asset_id FROM eam_batch_item WHERE id = ?", sourceItemId);
-                if (itemRows.isEmpty()) continue;
-                sourceAssetId = String.valueOf(itemRows.get(0).get("asset_id"));
-            }
+            if (sourceAssetId == null) continue;
+            Integer sourceVersion = publishedVersion.get(sourceAssetId);
+            if (sourceVersion == null) continue;
             String targetItemId = link.get("targetItemId") == null ? null : String.valueOf(link.get("targetItemId"));
             String targetId = link.get("targetId") == null ? null : String.valueOf(link.get("targetId"));
             if (targetItemId != null) {
                 targetId = itemAssetIds.get(targetItemId);
                 if (targetId == null) {
-                    var rows = jdbc.queryForList("SELECT asset_id FROM eam_batch_item WHERE org_id = ? AND id = ?", org, targetItemId);
-                    if (!rows.isEmpty()) targetId = String.valueOf(rows.get(0).get("asset_id"));
+                    String state = batchItemState.get(targetItemId);
+                    if ("SKIPPED".equals(state) || "BLOCKED".equals(state)) continue;
+                    targetId = batchItemAsset.get(targetItemId);
                 }
             }
             if (targetId == null) continue;
-            Integer sourceVersion = jdbc.queryForObject("SELECT current_version FROM eam_asset WHERE org_id = ? AND id = ?",
-                    Integer.class, org, sourceAssetId);
-            Integer existing = jdbc.queryForObject("""
-                    SELECT COUNT(*) FROM eam_relation_version WHERE org_id = ? AND source_id = ? AND source_version = ?
-                        AND relation_key = ? AND target_id = ? AND relation_type = ?
-                    """, Integer.class, org, sourceAssetId, sourceVersion,
-                    String.valueOf(link.get("relationKey")), targetId, String.valueOf(link.get("relationType")));
-            if (existing != null && existing > 0) continue;
-            jdbc.update("""
-                    INSERT INTO eam_relation_version (id, org_id, source_id, source_version, target_id, relation_type,
-                        relation_key, source_relation_id, relation_name, raw_type, metadata_json)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, UUID.randomUUID().toString(), org, sourceAssetId, sourceVersion, targetId,
-                    String.valueOf(link.get("relationType")), String.valueOf(link.get("relationKey")),
-                    link.get("sourceRelationId") == null ? null : String.valueOf(link.get("sourceRelationId")),
+            String relationKey = String.valueOf(link.get("relationKey"));
+            String relationType = String.valueOf(link.get("relationType"));
+            String uniqueKey = sourceAssetId + "|" + sourceVersion + "|" + relationKey + "|" + targetId + "|" + relationType;
+            if (!seenRelations.add(uniqueKey)) continue;
+            linkRows.add(new Object[] {UUID.randomUUID().toString(), org, sourceAssetId, sourceVersion, targetId, relationType,
+                    relationKey, link.get("sourceRelationId") == null ? null : String.valueOf(link.get("sourceRelationId")),
                     link.get("relationName") == null ? null : String.valueOf(link.get("relationName")),
                     link.get("rawType") == null ? null : String.valueOf(link.get("rawType")),
-                    link.get("metadata") == null ? null : data.encode(link.get("metadata")));
+                    link.get("metadata") == null ? null : data.encode(link.get("metadata"))});
         }
+        batchUpdate("""
+                INSERT INTO eam_relation_version (id, org_id, source_id, source_version, target_id, relation_type,
+                    relation_key, source_relation_id, relation_name, raw_type, metadata_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, linkRows);
+
         String baseline = UUID.randomUUID().toString();
         int sequence = currentBaseline == null ? 1 : 1 + (jdbc.queryForObject(
                 "SELECT sequence_number FROM eam_baseline WHERE org_id = ? AND id = ?", Integer.class, org, currentBaseline));
@@ -2432,13 +2457,11 @@ class ImportService {
                     SELECT org_id, ?, asset_id, version_number FROM eam_baseline_member WHERE org_id = ? AND baseline_id = ?
                     """, baseline, org, currentBaseline);
         }
-        for (String assetId : new LinkedHashSet<>(itemAssetIds.values())) {
-            Integer currentVersion = jdbc.queryForObject("SELECT current_version FROM eam_asset WHERE org_id = ? AND id = ?",
-                    Integer.class, org, assetId);
-            jdbc.update("""
-                    INSERT INTO eam_baseline_member (org_id, baseline_id, asset_id, version_number) VALUES (?, ?, ?, ?)
-                    """, org, baseline, assetId, currentVersion);
+        var memberRows = new ArrayList<Object[]>();
+        for (var entry : publishedVersion.entrySet()) {
+            memberRows.add(new Object[] {org, baseline, entry.getKey(), entry.getValue()});
         }
+        batchUpdate("INSERT INTO eam_baseline_member (org_id, baseline_id, asset_id, version_number) VALUES (?, ?, ?, ?)", memberRows);
         jdbc.update("UPDATE eam_org_scope SET current_baseline_id = ? WHERE org_id = ?", baseline, org);
         jdbc.update("UPDATE eam_import_batch SET state = 'PUBLISHED', phase = 'RELEASE', published_baseline_id = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
                 baseline, ts, batch.id());
@@ -2454,8 +2477,14 @@ class ImportService {
                     batch.packageVersion(), ts);
         }
         data.audit(actor, "IMPORT_PUBLISHED", "BASELINE", baseline, Map.of("batchId", batch.id(), "items", itemAssetIds.size(),
-                "links", links.size(), "sequence", sequence));
+                "links", linkRows.size(), "sequence", sequence));
         data.outbox(org, "ImportPublished", batch.id(), 1, Map.of("batchId", batch.id(), "baselineId", baseline));
+    }
+
+    private void batchUpdate(String sql, List<Object[]> rows) {
+        for (int offset = 0; offset < rows.size(); offset += 500) {
+            jdbc.batchUpdate(sql, rows.subList(offset, Math.min(rows.size(), offset + 500)));
+        }
     }
 
     @SuppressWarnings("unchecked")

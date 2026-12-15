@@ -37,7 +37,7 @@ const errorMessages: Record<number, string> = {
   412: '草稿修订已变化，请查看服务端最新版本。', 422: '校验未通过，请检查提交内容。', 429: '请求过于频繁，请稍后重试。',
 }
 export const BASE = '/api/v1'
-export async function api<T>(path: string, options: { method?: string; body?: unknown; revision?: number; idempotencyKey?: string; file?: boolean } = {}): Promise<T> {
+export async function api<T>(path: string, options: { method?: string; body?: unknown; revision?: number; idempotencyKey?: string; file?: boolean; timeout?: number } = {}): Promise<T> {
   const headers = new Headers({ Accept: options.file ? '*/*' : 'application/json' })
   if (token) headers.set('Authorization', `Bearer ${token}`)
   if (options.body !== undefined) headers.set('Content-Type', 'application/json')
@@ -46,7 +46,7 @@ export async function api<T>(path: string, options: { method?: string; body?: un
   const requestToken = token
   let response: Response
   try {
-    response = await fetch(`${BASE}${path}`, { method: options.method, headers, body: options.body === undefined ? undefined : JSON.stringify(options.body), signal: AbortSignal.timeout(20000) })
+    response = await fetch(`${BASE}${path}`, { method: options.method, headers, body: options.body === undefined ? undefined : JSON.stringify(options.body), signal: AbortSignal.timeout(options.timeout ?? 20000) })
   } catch (error) {
     throw new Error(error instanceof DOMException && error.name === 'TimeoutError' ? '请求超时，请重试或刷新确认服务端状态。' : '无法连接服务，请检查网络后重试。')
   }
