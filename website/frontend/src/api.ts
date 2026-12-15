@@ -101,6 +101,33 @@ export async function exportReport(kind: string) {
   download(blob, encoded ? decodeURIComponent(encoded) : plain || `eam-${kind}.${blob.type.includes('json') ? 'json' : 'csv'}`)
   return '文件已下载。'
 }
+export async function uploadImport(files: File[], fields: Record<string, string> = {}) {
+  const form = new FormData()
+  for (const [key, value] of Object.entries(fields)) if (value) form.set(key, value)
+  for (const file of files) form.append('files', file, file.name)
+  const headers = new Headers({ Accept: 'application/json' })
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  let response: Response
+  try {
+    response = await fetch(`${BASE}/imports`, { method: 'POST', headers, body: form, signal: AbortSignal.timeout(600000) })
+  } catch {
+    throw new Error('上传或解析超时，请稍后在导入批次中刷新查看。')
+  }
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({})) as Data
+    const message = typeof payload.message === 'string' ? payload.message : `导入失败（${response.status}）`
+    throw new ApiError(response.status, payload, message)
+  }
+  return await response.json() as Data
+}
+export async function downloadAuthorized(path: string, name: string) {
+  const headers = new Headers({ Accept: '*/*' })
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  const response = await fetch(`${BASE}${path}`, { headers })
+  if (!response.ok) throw new Error(`下载失败（${response.status}）`)
+  const blob = await response.blob()
+  download(blob, name)
+}
 export function download(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')

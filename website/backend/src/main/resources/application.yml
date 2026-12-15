@@ -7,6 +7,10 @@ spring:
     password: ${EAM_DB_PASSWORD:${JDBC_DATABASE_PASSWORD:}}
   flyway:
     enabled: true
+  servlet:
+    multipart:
+      max-file-size: 128MB
+      max-request-size: 160MB
   mvc:
     problemdetails:
       enabled: true
@@ -15,6 +19,7 @@ server:
   error:
     include-message: never
 eam:
+  import-dir: ${EAM_IMPORT_DIR:./data/imports}
   auth:
     token-ttl: ${EAM_TOKEN_TTL:PT8H}
   demo:

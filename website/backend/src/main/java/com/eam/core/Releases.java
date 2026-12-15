@@ -99,10 +99,14 @@ class Releases {
                 VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?)
                 """, org, snapshot.assetId(), snapshot.version(), snapshot.name(), data.encode(snapshot.attributes()), now);
         for (var relation : snapshot.relations()) {
+            String key = relation.relationKey() == null || relation.relationKey().isBlank()
+                    ? relation.type().toLowerCase(java.util.Locale.ROOT) : relation.relationKey();
             data.jdbc.update("""
-                    INSERT INTO eam_relation_version (id, org_id, source_id, source_version, target_id, relation_type)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """, id(), org, snapshot.assetId(), snapshot.version(), relation.targetId(), relation.type());
+                    INSERT INTO eam_relation_version (id, org_id, source_id, source_version, target_id, relation_type,
+                        relation_key, source_relation_id, relation_name, raw_type, metadata_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, id(), org, snapshot.assetId(), snapshot.version(), relation.targetId(), relation.type(),
+                    key, relation.sourceRelationId(), relation.name(), relation.rawType(), relation.metadataJson());
         }
         if (prior != null) {
             data.jdbc.update("UPDATE eam_asset SET current_version = ? WHERE org_id = ? AND id = ?",

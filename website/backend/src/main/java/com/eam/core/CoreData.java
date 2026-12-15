@@ -32,7 +32,16 @@ class CoreData {
     record Asset(String id, String code, String name, String domain, String type, String status,
                  int version, String orgId, JsonNode attributes, OffsetDateTime updatedAt) {}
     record Edge(String id, String sourceId, String targetId, String type) {}
-    record Relation(String targetId, String type) {}
+    record Relation(String targetId, String type, String relationKey, String sourceRelationId, String name,
+                    String rawType, String metadataJson) {
+        Relation(String targetId, String type) {
+            this(targetId, type, type == null ? null : type.toLowerCase(Locale.ROOT), null, null, null, null);
+        }
+
+        Relation withKey(String key, String sourceRelationId, String name, String rawType, String metadataJson) {
+            return new Relation(targetId, type, key, sourceRelationId, name, rawType, metadataJson);
+        }
+    }
     record Graph(List<Asset> nodes, List<Edge> edges) {}
     record Version(Asset asset, List<Relation> relations) {}
     record VersionSummary(int version, String name, String status, OffsetDateTime createdAt) {}
@@ -87,9 +96,12 @@ class CoreData {
 
     List<Relation> relations(String org, String source, int version) {
         return jdbc.query("""
-                SELECT target_id, relation_type FROM eam_relation_version
-                WHERE org_id = ? AND source_id = ? AND source_version = ? ORDER BY target_id, relation_type
-                """, (rs, row) -> new Relation(rs.getString("target_id"), rs.getString("relation_type")), org, source, version);
+                SELECT target_id, relation_type, relation_key, source_relation_id, relation_name, raw_type, metadata_json
+                FROM eam_relation_version
+                WHERE org_id = ? AND source_id = ? AND source_version = ? ORDER BY target_id, relation_type, relation_key, id
+                """, (rs, row) -> new Relation(rs.getString("target_id"), rs.getString("relation_type"),
+                rs.getString("relation_key"), rs.getString("source_relation_id"), rs.getString("relation_name"),
+                rs.getString("raw_type"), rs.getString("metadata_json")), org, source, version);
     }
 
     Graph graph(String org, String baseline) {

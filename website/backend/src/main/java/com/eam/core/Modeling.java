@@ -29,7 +29,12 @@ class Modeling {
     record NewDraft(String assetId, String domain, String type, String code, String name, JsonNode attributes,
                     Integer restoreVersion) {}
     record EditDraft(Integer revision, String name, JsonNode attributes, List<EditRelation> relations, Boolean rebase) {}
-    record EditRelation(String sourceId, String targetId, String type) {}
+    record EditRelation(String sourceId, String targetId, String type, String relationKey, String sourceRelationId,
+                        String name, String rawType, String metadataJson) {
+        EditRelation(String sourceId, String targetId, String type) {
+            this(sourceId, targetId, type, null, null, null, null, null);
+        }
+    }
     record Draft(String id, String assetId, int revision, String domain, String type, String code, String name,
                  JsonNode attributes, String status, List<Relation> relations, String baseBaselineId, Integer baseVersion,
                  OffsetDateTime updatedAt) {}
@@ -156,19 +161,28 @@ class Modeling {
     }
 
     private List<Relation> validateRelations(DraftRow draft, List<EditRelation> requested) {
-        if (requested.size() > 200) {
-            throw error(BAD_REQUEST, "At most 200 outgoing relations are allowed per asset");
+        if (requested.size() > 5000) {
+            throw error(BAD_REQUEST, "At most 5000 outgoing relations are allowed per asset");
         }
-        var unique = new LinkedHashSet<Relation>();
+        var unique = new LinkedHashSet<String>();
+        var result = new ArrayList<Relation>();
         for (EditRelation relation : requested) {
             if (relation == null || (relation.sourceId() != null && !Objects.equals(draft.assetId(), relation.sourceId()))) {
                 throw error(BAD_REQUEST, "Relations must originate at the draft asset");
             }
-            var value = new Relation(resourceId(relation.targetId(), "targetId"), text(relation.type(), "relation type", 80));
-            if (!unique.add(value)) {
+            var type = text(relation.type(), "relation type", 80);
+            var key = relation.relationKey() == null || relation.relationKey().isBlank()
+                    ? type.toLowerCase(java.util.Locale.ROOT) : text(relation.relationKey(), "relation key", 120);
+            var value = new Relation(resourceId(relation.targetId(), "targetId"), type, key,
+                    relation.sourceRelationId() == null ? null : text(relation.sourceRelationId(), "sourceRelationId", 120),
+                    relation.name() == null ? null : text(relation.name(), "relation name", 400),
+                    relation.rawType() == null ? null : text(relation.rawType(), "rawType", 200),
+                    relation.metadataJson());
+            if (!unique.add(key + "|" + value.targetId())) {
                 throw error(UNPROCESSABLE_ENTITY, "Duplicate relation");
             }
+            result.add(value);
         }
-        return new ArrayList<>(unique);
+        return result;
     }
 }

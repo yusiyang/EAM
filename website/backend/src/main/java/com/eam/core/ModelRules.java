@@ -104,12 +104,30 @@ final class ModelRules {
     private void business(DraftRow draft, Graph baseline) {
         String field;
         List<String> options;
+        List<String> parentTypes = List.of(draft.type());
         switch (draft.type()) {
-            case "PRODUCT" -> { field = "productTier"; options = List.of("产品线", "产品组", "基础产品"); }
+            case "PRODUCT", "LEGACY_PRODUCT" -> { field = "productTier"; options = List.of("产品线", "产品组", "基础产品"); }
             case "MARKET" -> { field = "marketClass"; options = List.of("客户", "渠道", "合作方"); }
             case "DOMAIN" -> { field = "cycle"; options = List.of("计划", "执行", "监督"); }
-            case "PROCESS", "CAPABILITY" -> { field = "level"; options = List.of("L1", "L2", "L3", "L4"); }
-            default -> { return; }
+            case "PROCESS" -> {
+                var kind = draft.attributes().path("processKind").asText("");
+                if (!kind.isBlank()) {
+                    Map<String, String> expected = Map.of("VALUE_STREAM", "L2", "ACTIVITY", "L3", "TASK", "L4");
+                    check(expected.containsKey(kind), "PROCESS_KIND", "processKind 仅支持 VALUE_STREAM、ACTIVITY、TASK");
+                    var level = draft.attributes().path("level");
+                    check(level.isMissingNode() || expected.get(kind).equals(level.asText()),
+                            "PROCESS_LEVEL", "流程类型 " + kind + " 对应层级 " + expected.get(kind));
+                    parentTypes = "VALUE_STREAM".equals(kind) ? List.of("DOMAIN", "PROCESS") : List.of("PROCESS");
+                }
+                field = "level"; options = List.of("L1", "L2", "L3", "L4");
+            }
+            case "CAPABILITY" -> { field = "level"; options = List.of("L1", "L2", "L3", "L4"); }
+            case "HIGH_REQUIREMENT", "STAKEHOLDER", "BUSINESS_ROLE", "BUSINESS_EVENT", "BUSINESS_OBJECT",
+                    "ENTITY", "BUSINESS_COMPONENT", "TOPIC" -> { return; }
+            default -> { field = "level"; options = List.of(); }
+        }
+        if (options.isEmpty()) {
+            return;
         }
         var value = draft.attributes().path(field);
         int index = options.indexOf(value.asText());
@@ -120,7 +138,11 @@ final class ModelRules {
             if (!other.domain().equals(draft.domain()) || other.id().equals(draft.assetId())) continue;
             boolean above = other.code().equals(parent);
             if (!above && !draft.code().equals(parentCode(other.attributes()))) continue;
-            check(other.type().equals(draft.type()), "BUSINESS_PARENT", "上级编码需引用同类型模型，跨类型关联请使用出向关系");
+            check(parentTypes.contains(other.type()), "BUSINESS_PARENT",
+                    "上级编码需引用 " + parentTypes + "，跨类型关联请使用出向关系");
+            if (above && !parent.isEmpty() && !parentTypes.contains(other.type())) {
+                continue;
+            }
             int adjacent = options.indexOf(other.attributes().path(field).asText());
             if (ordered && index >= 0 && adjacent >= 0) {
                 check(above ? adjacent + 1 == index : index + 1 == adjacent, "BUSINESS_LEVEL",

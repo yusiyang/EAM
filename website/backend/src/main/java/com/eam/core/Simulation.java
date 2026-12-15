@@ -89,23 +89,27 @@ class Simulation {
                 draft.baseVersion() == null ? 1 : draft.baseVersion() + 1, org, draft.attributes(), draft.updatedAt()));
         var proposedEdges = new ArrayList<Edge>();
         var removed = new ArrayList<Relation>();
-        var retained = new HashSet<Relation>();
-        var outgoing = new HashSet<>(draft.relations());
+        var retained = new HashSet<String>();
+        var outgoing = new HashSet<String>();
+        for (Relation relation : draft.relations()) {
+            outgoing.add(relationKey(relation) + "|" + relation.targetId());
+        }
         for (Edge edge : current.edges()) {
             if (!edge.sourceId().equals(draft.assetId())) {
                 proposedEdges.add(edge);
                 continue;
             }
             var relation = new Relation(edge.targetId(), edge.type());
-            if (outgoing.contains(relation)) {
+            String key = relationKey(relation) + "|" + edge.targetId();
+            if (outgoing.contains(key)) {
                 proposedEdges.add(edge);
-                retained.add(relation);
+                retained.add(key);
             } else {
                 removed.add(relation);
             }
         }
         for (Relation relation : draft.relations()) {
-            if (!retained.contains(relation)) {
+            if (!retained.contains(relationKey(relation) + "|" + relation.targetId())) {
                 proposedEdges.add(new Edge(id(), draft.assetId(), relation.targetId(), relation.type()));
             }
         }
@@ -118,6 +122,11 @@ class Simulation {
         return new Run(rs.getString("id"), rs.getString("asset_id"), rs.getString("asset_name"),
                 rs.getString("baseline_id"), rs.getInt("max_depth"), rs.getString("scenario"), "COMPLETED",
                 rs.getObject("created_at", OffsetDateTime.class), result.riskLevel(), result.totalCount(), result);
+    }
+
+    private static String relationKey(Relation relation) {
+        return relation.relationKey() == null || relation.relationKey().isBlank()
+                ? relation.type().toLowerCase(java.util.Locale.ROOT) : relation.relationKey();
     }
 
     private static Result compute(Graph graph, String root, int maxDepth) {

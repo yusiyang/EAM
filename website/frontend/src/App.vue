@@ -34,6 +34,7 @@ const navGroups = [
       { path: '/governance', label: '智能管控' },
       { path: '/simulation', label: '影响仿真' },
       { path: '/projects', label: '项目联动' },
+      { path: '/assets/imports', label: '咨询成果导入' },
     ],
   },
 ]
@@ -44,9 +45,10 @@ const quickLinks = [
   { to: '/workbench?tab=pending', label: '我的审批', icon: FolderOpen },
   { to: '/governance?tab=risks', label: '风险整改', icon: AlertTriangle },
   { to: '/modeling', label: '资产查询', icon: Search },
+  { to: '/assets/imports', label: '咨询成果导入', icon: Boxes },
   { to: '/modeling', label: '图纸中心', icon: Boxes },
 ]
-const groupFor = computed(() => (['/modeling', '/governance', '/simulation', '/projects'].some(path => route.path.startsWith(path)) ? 'governance' : ''))
+const groupFor = computed(() => (['/modeling', '/governance', '/simulation', '/projects', '/assets/imports'].some(path => route.path.startsWith(path)) ? 'governance' : ''))
 const orgLabel = computed(() => {
   const org = user.value?.orgId
   if (!org) return '当前机构'

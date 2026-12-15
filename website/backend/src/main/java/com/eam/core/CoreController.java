@@ -125,6 +125,41 @@ class CoreController {
         return data.graph(org, data.baseline(org, false));
     }
 
+    record RelationView(String id, String sourceId, String sourceCode, String sourceName, String sourceType,
+                        String targetId, String targetCode, String targetName, String targetType, String type,
+                        String relationKey, String sourceRelationId, String name, String rawType,
+                        com.fasterxml.jackson.databind.JsonNode metadata) {}
+
+    @GetMapping("/modeling/relations")
+    List<RelationView> relations(@RequestParam(required = false) String assetId,
+                                 @RequestParam(required = false) String baselineId) {
+        String org = Access.user().orgId();
+        String baseline = baselineId == null || baselineId.isBlank() ? data.baseline(org, false) : resourceId(baselineId, "baselineId");
+        if (baseline == null) return List.of();
+        String asset = assetId == null || assetId.isBlank() ? null : resourceId(assetId, "assetId");
+        String filter = asset == null ? "" : " AND (r.source_id = ? OR r.target_id = ?)";
+        Object[] args = asset == null ? new Object[] {baseline, baseline, org} : new Object[] {baseline, baseline, org, asset, asset};
+        return data.jdbc.query("""
+                SELECT r.id, r.source_id, sa.code AS source_code, sv.asset_name AS source_name, sa.asset_type AS source_type,
+                    r.target_id, ta.code AS target_code, tv.asset_name AS target_name, ta.asset_type AS target_type,
+                    r.relation_type, r.relation_key, r.source_relation_id, r.relation_name, r.raw_type, r.metadata_json
+                FROM eam_relation_version r
+                JOIN eam_baseline_member sm ON sm.org_id = r.org_id AND sm.baseline_id = ? AND sm.asset_id = r.source_id
+                    AND sm.version_number = r.source_version
+                JOIN eam_asset sa ON sa.org_id = r.org_id AND sa.id = r.source_id
+                JOIN eam_asset_version sv ON sv.org_id = r.org_id AND sv.asset_id = r.source_id AND sv.version_number = r.source_version
+                JOIN eam_baseline_member tm ON tm.org_id = r.org_id AND tm.baseline_id = ? AND tm.asset_id = r.target_id
+                JOIN eam_asset ta ON ta.org_id = r.org_id AND ta.id = r.target_id
+                JOIN eam_asset_version tv ON tv.org_id = r.org_id AND tv.asset_id = r.target_id AND tv.version_number = tm.version_number
+                WHERE r.org_id = ?""" + filter + """
+                 ORDER BY r.source_id, r.relation_type, r.target_id, r.id LIMIT 2000
+                """, (rs, row) -> new RelationView(rs.getString("id"), rs.getString("source_id"), rs.getString("source_code"),
+                rs.getString("source_name"), rs.getString("source_type"), rs.getString("target_id"), rs.getString("target_code"),
+                rs.getString("target_name"), rs.getString("target_type"), rs.getString("relation_type"),
+                rs.getString("relation_key"), rs.getString("source_relation_id"), rs.getString("relation_name"),
+                rs.getString("raw_type"), data.node(rs.getString("metadata_json"))), args);
+    }
+
     @GetMapping("/modeling/drafts")
     List<Modeling.Draft> drafts() {
         return modeling.drafts(Access.user());

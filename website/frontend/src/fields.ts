@@ -10,7 +10,7 @@ const system = f('system', '关联系统')
 const classification = choice('classification', '密级', ['公开', '内部', '敏感', '核心涉密'])
 const protocol = choice('protocol', '协议', ['HTTP', 'HTTPS', 'REST', 'SOAP', 'MQ', 'SFTP', '数据库同步', 'gRPC', '其他'])
 export const domainTypes: Record<Domain, string[]> = {
-  BUSINESS: ['DOMAIN', 'PROCESS', 'ENTITY', 'PRODUCT', 'MARKET', 'CAPABILITY'],
+  BUSINESS: ['TOPIC', 'DOMAIN', 'PROCESS', 'CAPABILITY', 'HIGH_REQUIREMENT', 'STAKEHOLDER', 'BUSINESS_ROLE', 'BUSINESS_EVENT', 'BUSINESS_OBJECT', 'ENTITY', 'PRODUCT', 'LEGACY_PRODUCT', 'MARKET', 'BUSINESS_COMPONENT'],
   APPLICATION: ['SYSTEM', 'SERVICE', 'COMPONENT', 'REQUIREMENT'],
   DATA: ['CONCEPT', 'LOGICAL_MODEL', 'TABLE', 'SCHEMA', 'FIELD', 'VIEW', 'DATASET', 'METRIC'],
   TECHNOLOGY: ['COMPONENT', 'SERVER', 'MIDDLEWARE', 'NETWORK', 'STORAGE', 'DATABASE', 'RACK'],
@@ -24,12 +24,20 @@ const domainFields: Record<Domain, Field[]> = {
   INTEGRATION: [owner, classification, protocol, f('provider', '提供方'), f('consumer', '调用方'), f('messageVersion', '报文版本'), f('timeout', '超时（毫秒）', 'number')],
 }
 const perType: Record<string, Field[]> = {
-  DOMAIN: [f('parentCode', '上级领域'), f('department', '责任部门'), choice('cycle', '业务闭环', ['计划', '执行', '监督'])],
-  PROCESS: [level, f('parentCode', '上级流程编码'), f('businessRole', '参与角色'), f('trigger', '触发事件'), f('inputs', '输入实体'), f('outputs', '输出实体'), system],
-  ENTITY: [f('businessObject', '业务对象'), f('primaryKey', '主键'), f('foreignKey', '外键'), choice('cardinality', '基数', ['一对一', '一对多', '多对多'])],
-  PRODUCT: [choice('productTier', '产品层级', ['产品线', '产品组', '基础产品']), f('parentCode', '上级产品编码'), f('component', '复用组件'), f('limit', '限额'), f('conditions', '适用条件', 'textarea')],
-  MARKET: [choice('marketClass', '市场分类', ['客户', '渠道', '合作方']), f('parentCode', '上级分类编码'), f('segment', '细分对象')],
-  CAPABILITY: [level, f('parentCode', '上级能力编码'), f('responsibleComponent', '责任组件'), f('activity', '业务活动')],
+  TOPIC: [f('topic', '业务专题')],
+  DOMAIN: [f('parentCode', '上级领域'), f('domainLevelName', '领域层级名称'), f('department', '责任部门'), f('departments', '相关部门'), f('executiveRole', '执行角色'), f('systems', '关联系统'), f('serviceClass', '产品服务分类'), f('capabilityText', '能力描述'), f('purpose', '目的'), f('definition', '定义'), f('scope', '范围'), choice('cycle', '业务闭环', ['计划', '执行', '监督'])],
+  PROCESS: [choice('processKind', '流程子类', ['VALUE_STREAM', 'ACTIVITY', 'TASK']), level, f('parentCode', '上级流程编码'), f('sourceCode', '来源编码'), f('orderNo', '顺序号'), f('purpose', '目的'), f('definition', '定义'), f('scope', '范围'), f('startBoundary', '起点'), f('endBoundary', '终点'), f('activitiesText', '对应活动'), f('businessRole', '参与角色'), f('trigger', '触发事件'), f('inputs', '输入实体'), f('outputs', '输出实体'), f('inputEntities', '输入实体'), f('outputEntities', '输出实体'), f('primaryEntity', '主要责任实体'), f('businessComponent', '业务组件'), f('flowName', '流程名称'), f('verbClass', '动词类'), f('verb', '动词'), f('customers', '客户'), f('products', '产品'), f('channels', '渠道'), f('partners', '合作方'), f('operationMode', '操作类型'), f('eventName', '业务事件'), system],
+  ENTITY: [f('businessObject', '业务对象'), f('isCore', '是否核心实体', 'boolean'), f('implementationMode', '操作类型'), f('purpose', '目的'), f('definition', '定义'), f('scope', '范围'), f('sourceAction', '来源操作标记'), f('primaryKey', '主键'), f('foreignKey', '外键'), choice('cardinality', '基数', ['一对一', '一对多', '多对多'])],
+  BUSINESS_OBJECT: [f('subject', '主题'), f('objectOwner', '业务对象负责人'), f('architect', '专项架构师'), f('purpose', '目的'), f('definition', '定义'), f('scope', '范围'), f('sourceAction', '来源操作标记')],
+  PRODUCT: [choice('productTier', '产品层级', ['产品线', '产品组', '基础产品']), f('parentCode', '上级产品编码'), f('parentName', '上级产品名称'), f('legacyProductText', '对应客户现状表三级产品'), f('purpose', '目的'), f('definition', '定义'), f('scope', '范围'), f('remarks', '备注'), f('component', '复用组件'), f('limit', '限额'), f('conditions', '适用条件', 'textarea')],
+  LEGACY_PRODUCT: [f('standardCode', '标准编码')],
+  MARKET: [choice('marketClass', '市场分类', ['客户', '渠道', '合作方']), f('marketLevel', '所在层级'), f('parentCode', '上级分类编码'), f('parentName', '上级分类名称'), f('purpose', '目的'), f('definition', '定义'), f('scope', '范围'), f('segment', '细分对象')],
+  CAPABILITY: [level, f('parentCode', '上级能力编码'), f('domainName', '所属领域'), choice('implementationStatus', '是否实现', ['已实现', '未实现']), f('topicText', '对应专题'), f('sourceBasis', '来源'), f('ownerDepartment', '主责部门'), f('responsibleComponentText', '责任组件'), f('responsibleActivityText', '责任活动'), f('purpose', '目的'), f('definition', '定义'), f('scope', '范围'), f('responsibleComponent', '责任组件编码'), f('activity', '业务活动')],
+  HIGH_REQUIREMENT: [f('requirementNo', '需求编号'), f('description', '需求描述', 'textarea'), f('domainName', '业务领域'), f('relatedCapabilities', '关联能力', 'textarea'), choice('priority', '优先级', ['高', '中', '低']), f('painPoint', '现状痛点', 'textarea'), f('proposingDepartment', '提出部门'), f('expectedOutcome', '期望目标', 'textarea'), f('digitalDirection', '数智化方向')],
+  STAKEHOLDER: [f('domainName', '业务领域'), f('relationType', '关系类型'), f('purpose', '目的'), f('definition', '定义'), f('scope', '范围')],
+  BUSINESS_ROLE: [f('domainName', '业务领域'), f('purpose', '目的'), f('definition', '定义'), f('scope', '范围')],
+  BUSINESS_EVENT: [f('domainName', '业务领域'), f('externalStakeholder', '外部干系人'), f('eventType', '事件类型'), f('trigger', '触发条件'), f('purpose', '事件目的'), f('definition', '事件定义'), f('scope', '事件范围'), f('dailyFrequency', '日发生频率'), f('annualGrowthRate', '年增长率')],
+  BUSINESS_COMPONENT: [f('domainName', '所属领域'), f('purpose', '目的'), f('definition', '定义'), f('scope', '范围')],
   TABLE: [f('schema', 'Schema'), f('tableName', '物理表名'), f('columns', '字段定义', 'textarea')],
   FIELD: [f('columnName', '列名'), f('dataType', '数据类型')],
   RACK: [f('capacityU', '容量（U）', 'number'), f('rackCode', '机柜编号')],

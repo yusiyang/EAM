@@ -4,6 +4,9 @@ import { errorText, isData, type Data } from './api'
 export const domainLabels = { BUSINESS: '业务架构', APPLICATION: '应用架构', DATA: '数据架构', TECHNOLOGY: '技术架构', INTEGRATION: '集成架构' }
 export const typeLabels: Record<string, string> = {
   DOMAIN: '领域', PROCESS: '流程', ENTITY: '实体', PRODUCT: '产品', MARKET: '市场', CAPABILITY: '能力',
+  TOPIC: '业务专题', HIGH_REQUIREMENT: '高阶需求', STAKEHOLDER: '利益干系人', BUSINESS_ROLE: '业务角色', BUSINESS_EVENT: '业务事件',
+  BUSINESS_OBJECT: '业务对象', LEGACY_PRODUCT: '现状产品', BUSINESS_COMPONENT: '业务组件',
+  IN_TOPIC: '所属专题', IN_DOMAIN: '所属领域', REQUIRES: '关联能力', REALIZED_BY: '实现能力', BELONGS_TO_OBJECT: '归属业务对象', CORRESPONDS_TO: '产品映射', OPERATES: '操作', TRIGGERS: '触发', PRIMARY_ENTITY: '主要责任实体', INPUT_ENTITY: '输入实体', OUTPUT_ENTITY: '输出实体',
   SYSTEM: '应用系统', APPLICATION: '应用系统', SERVICE: '微服务', COMPONENT: '组件', REQUIREMENT: '需求',
   CONCEPT: '业务概念', LOGICAL_MODEL: '逻辑模型', TABLE: '物理表', SCHEMA: '模式', FIELD: '字段', VIEW: '视图', DATASET: '数据集', METRIC: '指标',
   SERVER: '服务器', MIDDLEWARE: '中间件', NETWORK: '网络', STORAGE: '存储', DATABASE: '数据库', RACK: '机柜',
@@ -12,6 +15,7 @@ export const typeLabels: Record<string, string> = {
 }
 const statuses: Record<string, string> = {
   ACTIVE: '有效', INACTIVE: '停用', DRAFT: '草稿', EDITABLE: '可编辑', SUBMITTED: '已提交', FROZEN: '已冻结', VALIDATING: '校验中', PENDING_REVIEW: '待评审', IN_REVIEW: '评审中', PENDING: '待处理', RETURNED: '已退回', WITHDRAWN: '已撤回', PENDING_RELEASE: '待发布', RELEASING: '发布中', RELEASED: '已发布', PUBLISHED: '已发布', RELEASE_FAILED: '发布失败', RESUBMISSION_REQUIRED: '需重新提交', REBASE_REQUIRED: '需重新提交', PRE_REVIEW: '立项预审中', PRE_REVIEW_APPROVED: '预审通过', IMPLEMENTING: '实施中', GO_LIVE_REVIEW: '上线预审中', GO_LIVE_APPROVED: '上线预审通过', LIVE: '已上线', CLOSEOUT_REVIEW: '竣工审核中', CURRENT: '当前生效', SUPERSEDED: '历史', HISTORICAL: '历史', HISTORY: '历史', ARCHIVED: '已归档', RETIRED: '已退役', QUEUED: '排队中', RUNNING: '运行中', SUCCEEDED: '成功', SUCCESS: '成功', COMPLETED: '已完成', FAILED: '失败', PARTIAL_FAILED: '部分失败', OPEN: '待处理', IN_PROGRESS: '进行中', PAUSED: '已暂停', CLOSED: '已关闭', CANCELED: '已取消', CANCELLED: '已取消', TERMINATED: '已终止', APPROVED: '已通过', REJECTED: '未通过', ENABLED: '已启用', DISABLED: '已停用', HIGH: '高', MEDIUM: '中', LOW: '低', CRITICAL: '重大', MAJOR: '较大', NORMAL: '一般', PENDING_REMEDIATION: '待整改', REMEDIATING: '整改中', PENDING_VERIFICATION: '待复核', VERIFIED: '已销项', PASS: '通过', WARNING: '警告', BLOCKED: '阻断', APPROVE: '通过', RETURN: '退回',
+  READY: '就绪', UNCHANGED: '无变化', SKIPPED: '已跳过', RESOLVED: '已处理', UPLOADED: '已上传', PARSING: '解析中', NEEDS_ACTION: '待处理问题', NO_CHANGE: '无变化', CONFLICT: '基线冲突',
 }
 export const label = (value: unknown) => value == null || value === '' ? '—' : statuses[String(value)] || typeLabels[String(value)] || domainLabels[String(value) as keyof typeof domainLabels] || String(value)
 export const tone = (value: unknown) => {
