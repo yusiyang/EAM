@@ -147,8 +147,7 @@ const structure: NavStructureEntry[] = [
   { type: 'module', key: 'workbench', module: workbench },
   { type: 'group', key: 'assets', label: '架构资产', modules: [business, application, data, technology, integration] },
   { type: 'group', key: 'delivery', label: '治理与交付', modules: [imports, governance, simulation, projects, modeling] },
-  { type: 'module', key: 'reports', module: reports },
-  { type: 'module', key: 'admin', module: admin },
+  { type: 'group', key: 'platform', label: '平台管理', modules: [reports, admin] },
 ]
 
 const defaultShortcuts: Shortcut[] = [
@@ -168,7 +167,6 @@ const hiddenKeys = ref<string[]>(readStorage('eam.nav.hidden', []))
 const shortcuts = ref<Shortcut[]>(readStorage('eam.nav.shortcuts', defaultShortcuts))
 const expanded = ref<string[]>([])
 const expandedNested = ref<string[]>([])
-const groupExpanded = ref<Record<string, boolean>>({ assets: true, delivery: true })
 const visibleModules = computed(() => modules.filter(module => !hiddenKeys.value.includes(module.key)))
 const visibleNavEntries = computed<NavRenderEntry[]>(() => {
   const entries: NavRenderEntry[] = []
@@ -179,7 +177,7 @@ const visibleNavEntries = computed<NavRenderEntry[]>(() => {
       const visible = entry.modules.filter(module => !hiddenKeys.value.includes(module.key))
       if (!visible.length) continue
       entries.push({ type: 'group', key: `g:${entry.key}`, label: entry.label })
-      if (groupExpanded.value[entry.key] !== false) visible.forEach(module => entries.push({ type: 'module', key: `m:${module.key}`, module }))
+      visible.forEach(module => entries.push({ type: 'module', key: `m:${module.key}`, module }))
     }
   }
   return entries
@@ -233,10 +231,6 @@ function isModuleActive(module: NavModule) {
 function isExpanded(key: string) { return expanded.value.includes(key) }
 function toggleExpand(key: string) {
   expanded.value = isExpanded(key) ? expanded.value.filter(item => item !== key) : [...expanded.value, key]
-}
-function isGroupExpanded(key: string) { return groupExpanded.value[key] !== false }
-function toggleGroup(key: string) {
-  groupExpanded.value = { ...groupExpanded.value, [key]: !isGroupExpanded(key) }
 }
 function nestedKey(moduleKey: string, childKey: string) { return `${moduleKey}:${childKey}` }
 function isChildExpanded(moduleKey: string, childKey: string) { return expandedNested.value.includes(nestedKey(moduleKey, childKey)) }
@@ -391,12 +385,10 @@ async function signOut() {
         </section>
 
         <section class="nav-section modules-section">
-          <div class="nav-section-head"><span>功能模块</span><span class="nav-count">{{ visibleModules.length }}</span></div>
+          <div class="nav-section-head"><span>功能模块</span></div>
           <nav class="nav-modules" aria-label="功能导航">
             <template v-for="entry in visibleNavEntries" :key="entry.key">
-              <button v-if="entry.type === 'group'" class="nav-group-head" :aria-expanded="isGroupExpanded(entry.key.slice(2))" @click="toggleGroup(entry.key.slice(2))">
-                <span>{{ entry.label }}</span><ChevronDown class="nav-chevron" :class="{ open: isGroupExpanded(entry.key.slice(2)) }" :size="14" />
-              </button>
+              <div v-if="entry.type === 'group'" class="nav-group-head nav-group-label"><span>{{ entry.label }}</span></div>
               <div v-else class="nav-module" :class="{ active: isModuleActive(entry.module) }">
                 <div class="nav-module-row">
                   <button v-if="entry.module.children?.length" class="nav-module-link nav-module-toggle" :class="{ active: isModuleActive(entry.module) }" :aria-expanded="isExpanded(entry.module.key)" @click="handleModuleClick(entry.module)">
