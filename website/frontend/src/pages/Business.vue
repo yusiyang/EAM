@@ -48,16 +48,13 @@ watch(() => route.fullPath, () => {
 <template>
   <header class="page-heading"><div><h1>业务架构</h1><p>以业务领域为顶层入口，管理流程、实体、产品、市场与能力，并沉淀模板和场景资产。</p></div></header>
   <div class="tabs module-tabs" aria-label="业务架构功能"><button v-for="tab in tabs" :key="tab.key" :aria-pressed="active.key === tab.key" @click="change(tab.key)">{{ tab.title }}</button></div>
-  <div v-if="active.key === 'entity'" class="entity-views" role="tablist" aria-label="实体建模视图">
-    <button v-for="view in entityViews" :key="view.key" type="button" role="tab" :aria-selected="entityView === view.key" :class="{ active: entityView === view.key }" @click="changeEntityView(view.key)">{{ view.title }}</button>
+  <div v-if="active.key === 'entity'" class="segmented entity-views" aria-label="实体建模视图">
+    <button v-for="view in entityViews" :key="view.key" :aria-pressed="entityView === view.key" @click="changeEntityView(view.key)">{{ view.title }}</button>
   </div>
   <CrudMatrix v-if="active.key === 'entity' && entityView === 'crud'" />
   <FeatureView v-else :key="active.key === 'entity' ? 'entity-ledger' : active.key" :title="active.title" :description="active.description" domain="BUSINESS" :types="active.types ? [...active.types] : []" :collections="active.collections ? [...active.collections] : []" :graph="!!active.graph" :diff="!!active.diff" :new-type="active.types?.[0] || ''" />
 </template>
 
 <style scoped>
-.entity-views { display: inline-flex; align-self: flex-start; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: #f2f4f7; }
-.entity-views button { border: 0; background: transparent; padding: 5px 16px; border-radius: 7px; font-size: 13px; line-height: 1.45; color: var(--muted); cursor: pointer; }
-.entity-views button:hover { color: var(--ink); }
-.entity-views button.active { background: var(--surface); color: var(--action); font-weight: 600; box-shadow: 0 1px 2px rgba(16, 24, 40, .1); }
+.entity-views { align-self: flex-start; }
 </style>
