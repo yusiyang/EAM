@@ -34,7 +34,8 @@ const business: NavModule = {
     child('domain', '领域建模', '/business?tab=domain'),
     child('process', '流程建模', '/business?tab=process'),
     child('entity', '实体建模', '/business?tab=entity', [
-      child('entity-ledger', '业务对象与实体台账', '/business?tab=entity'),
+      child('entity-ledger', '业务对象与实体台账', '/business?tab=entity&view=ledger'),
+      child('entity-crud', 'CRUD矩阵', '/business?tab=entity&view=crud'),
       child('entity-attributes', '实体属性', '/er?tab=attributes'),
       child('entity-keys', '主外键', '/er?tab=keys'),
       child('entity-relations', '关系约束', '/er?tab=relations'),

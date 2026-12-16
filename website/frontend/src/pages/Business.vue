@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import FeatureView from '../FeatureView.vue'
+import CrudMatrix from '../CrudMatrix.vue'
 import type { Collection } from '../fields'
 
 interface Tab { key: string; title: string; description: string; types?: string[]; collections?: Collection[]; graph?: boolean; diff?: boolean }
+type EntityView = 'ledger' | 'crud'
 
 const route = useRoute(), router = useRouter()
 const tabs: Tab[] = [
@@ -22,12 +24,40 @@ const tabs: Tab[] = [
   { key: 'maturity', title: '成熟度评估', description: '按五个维度评估业务架构成熟度并跟踪短板。', collections: ['business-assessments'] },
   { key: 'issues', title: '问题台账', description: '汇总业务架构问题、责任人与整改状态。', collections: ['risks'] },
 ]
-const active = computed(() => tabs.find(tab => tab.key === route.query.tab) || tabs[0])
-function change(key: string) { void router.replace({ query: { tab: key } }) }
+const entityViews: { key: EntityView; title: string }[] = [
+  { key: 'ledger', title: '对象列表' },
+  { key: 'crud', title: 'CRUD矩阵' },
+]
+const active = computed(() => {
+  const requested = route.query.tab === 'crud' ? 'entity' : route.query.tab
+  return tabs.find(tab => tab.key === requested) || tabs[0]
+})
+const entityView = computed<EntityView>(() => route.query.tab === 'crud' || (route.query.tab === 'entity' && route.query.view === 'crud') ? 'crud' : 'ledger')
+function change(key: string) {
+  void router.replace({ query: key === 'entity' ? { tab: 'entity', view: 'ledger' } : { tab: key } })
+}
+function changeEntityView(view: EntityView) {
+  void router.replace({ query: { tab: 'entity', view } })
+}
+watch(() => route.fullPath, () => {
+  if (route.query.tab === 'crud') void router.replace({ query: { ...route.query, tab: 'entity', view: 'crud' } })
+  else if (route.query.tab === 'entity' && route.query.view !== 'ledger' && route.query.view !== 'crud') void router.replace({ query: { ...route.query, view: 'ledger' } })
+}, { immediate: true })
 </script>
 
 <template>
   <header class="page-heading"><div><h1>业务架构</h1><p>以业务领域为顶层入口，管理流程、实体、产品、市场与能力，并沉淀模板和场景资产。</p></div></header>
   <div class="tabs module-tabs" aria-label="业务架构功能"><button v-for="tab in tabs" :key="tab.key" :aria-pressed="active.key === tab.key" @click="change(tab.key)">{{ tab.title }}</button></div>
-  <FeatureView :key="active.key" :title="active.title" :description="active.description" domain="BUSINESS" :types="active.types ? [...active.types] : []" :collections="active.collections ? [...active.collections] : []" :graph="!!active.graph" :diff="!!active.diff" :new-type="active.types?.[0] || ''" />
+  <div v-if="active.key === 'entity'" class="entity-views" role="tablist" aria-label="实体建模视图">
+    <button v-for="view in entityViews" :key="view.key" type="button" role="tab" :aria-selected="entityView === view.key" :class="{ active: entityView === view.key }" @click="changeEntityView(view.key)">{{ view.title }}</button>
+  </div>
+  <CrudMatrix v-if="active.key === 'entity' && entityView === 'crud'" />
+  <FeatureView v-else :key="active.key === 'entity' ? 'entity-ledger' : active.key" :title="active.title" :description="active.description" domain="BUSINESS" :types="active.types ? [...active.types] : []" :collections="active.collections ? [...active.collections] : []" :graph="!!active.graph" :diff="!!active.diff" :new-type="active.types?.[0] || ''" />
 </template>
+
+<style scoped>
+.entity-views { display: inline-flex; align-self: flex-start; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: #f2f4f7; }
+.entity-views button { border: 0; background: transparent; padding: 5px 16px; border-radius: 7px; font-size: 13px; line-height: 1.45; color: var(--muted); cursor: pointer; }
+.entity-views button:hover { color: var(--ink); }
+.entity-views button.active { background: var(--surface); color: var(--action); font-weight: 600; box-shadow: 0 1px 2px rgba(16, 24, 40, .1); }
+</style>
