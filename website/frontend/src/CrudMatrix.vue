@@ -3,6 +3,26 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch,
 import { Download, RefreshCw, Search } from 'lucide-vue-next'
 import ResourceState from './ResourceState.vue'
 import { matches } from './ui'
+import { api, errorText, isData, user, type Asset, type GraphData } from './api'
+import { draft, indexGraph } from './businessModel'
+import { useRouter } from 'vue-router'
+const router=useRouter()
+const assets=shallowRef<Asset[]>([]), editTask=ref(''),editEntity=ref(''),editOps=ref<string[]>([]),saving=ref(false),saveError=ref('')
+const editable=computed(()=>['ADMIN','DESIGNER'].includes(user.value?.role||''))
+const editorOpen=ref(false)
+watch([editTask,editEntity],()=>{editOps.value=[...(fixture.value?.cells.find(c=>c.entity===editEntity.value&&c.task===editTask.value)?.ops||'')]})
+async function saveCell(){
+  const task=assets.value.find(a=>String(a.id)===editTask.value&&a.type==='PROCESS')
+  if(!editable.value||!task||!editEntity.value||saving.value)return
+  saving.value=true;saveError.value=''
+  try{
+    const prev=task.attributes.entityCrud
+    if(prev!=null&&!isData(prev))throw new Error('已有 CRUD 数据格式不兼容，已保留原数据。')
+    const entityCrud={...prev,[editEntity.value]:ops.filter(o=>editOps.value.includes(o.code)).map(o=>o.code).join('')}
+    const d=await draft(task.type,task.code,task.name,{...task.attributes,entityCrud},task)
+    await router.push({path:'/modeling',query:{draft:String(d.id)}})
+  }catch(e){saveError.value=errorText(e)}finally{saving.value=false}
+}
 
 interface CrudEntity { id: string; code: string; name: string; object: string; core: boolean }
 interface CrudTask { key: string; id: string; code: string; name: string; orderNo: string; activity: string; domain: string; role: string; mode: string }
@@ -180,8 +200,29 @@ async function load() {
     if (!response.ok) throw new Error(`加载 CRUD 矩阵数据失败（${response.status}）`)
     const data = await response.json() as CrudFixture
     if (!Array.isArray(data.entities) || !Array.isArray(data.tasks) || !Array.isArray(data.cells)) throw new Error('CRUD 矩阵数据格式不正确')
-    fixture.value = data
-    if (!data.tasks.some(task => task.domain === domain.value)) domain.value = suggestedDomain.value
+    const graph=await api<GraphData>('/modeling/graph')
+    assets.value=graph.nodes.filter(a=>a.domain==='BUSINESS')
+    const idx=indexGraph({nodes:assets.value,edges:graph.edges})
+    const entities=assets.value.filter(a=>a.type==='ENTITY').map(a=>({id:String(a.id),code:a.code,name:a.name,object:String(a.attributes.businessObject||''),core:a.attributes.isCore===true}))
+    const sourceTasks=new Map(data.tasks.map(t=>[String(t.id),t]))
+    const tasks=assets.value.filter(a=>a.type==='PROCESS'&&(a.attributes.level==='L4'||a.attributes.processKind==='TASK')).map(a=>{
+      const v=a.attributes,p=idx.parent.get(a),t=sourceTasks.get(String(a.id)),source=t?.code===a.code?t:undefined
+      const ancestors=new Set([a]);for(const n of ancestors){const up=idx.parent.get(n);if(up)ancestors.add(up)}
+      return {id:String(a.id),key:String(a.id),name:a.name,code:a.code,orderNo:String(v.orderNo||''),role:String(v.businessRole||''),mode:String(v.operationMode||''),activity:String(p?.name||source?.activity||v.flowName||'未归活动'),domain:String([...ancestors].find(n=>n.type==='DOMAIN')?.name||v.domainName||source?.domain||'未归领域')}
+    })
+    const taskIds=new Set(tasks.map(t=>t.id)),entityIds=new Set(entities.map(e=>e.id))
+    const taskSource=new Map(data.tasks.filter(t=>taskIds.has(t.id)&&idx.ids.get(t.id)?.code===t.code).map(t=>[t.key,t.id]))
+    const entitySource=new Set(data.entities.filter(e=>entityIds.has(e.id)&&idx.ids.get(e.id)?.code===e.code).map(e=>e.id))
+    const actual=new Map<string,CrudCell>()
+    function set(task:string,entity:string,value:string){
+      const key=task+'|'+entity,marks=ops.filter(o=>value.includes(o.code)).map(o=>o.code).join('')
+      if(marks)actual.set(key,{task,entity,ops:marks});else actual.delete(key)
+    }
+    for(const c of data.cells){const id=taskSource.get(c.task);if(id&&entitySource.has(c.entity))set(id,c.entity,c.ops)}
+    for(const t of tasks){const mapping=idx.ids.get(t.id)?.attributes.entityCrud;if(isData(mapping))for(const [id,value] of Object.entries(mapping))if(entityIds.has(id)&&typeof value==='string')set(t.id,id,value)}
+    const cells=[...actual.values()],opCounts=Object.fromEntries(ops.map(o=>[o.code,cells.filter(c=>c.ops.includes(o.code)).length]))
+    fixture.value={...data,tasks,entities,cells,stats:{...data.stats,opCounts}}
+    if (!tasks.some(task => task.domain === domain.value)) domain.value = suggestedDomain.value
     detail.value = undefined
   } catch (failure) {
     error.value = failure instanceof TypeError ? '无法加载 CRUD 矩阵数据文件，请检查网络后重试。' : failure instanceof Error ? failure.message : '加载 CRUD 矩阵数据失败'
@@ -220,6 +261,7 @@ function exportCsv() {
         <p>以二维矩阵展示流程任务对业务实体的创建（C）、读取（R）、更新（U）、删除（D）操作，为数据权限管理与应用系统设计提供输入。</p>
       </div>
       <div class="button-row">
+        <button v-if="editable&&fixture" class="button" :disabled="busy" @click="editTask='';editEntity='';saveError='';editorOpen=true">维护任务权限草稿</button>
         <button class="button" :disabled="busy" @click="load"><RefreshCw :size="16" />刷新</button>
         <button class="button primary" :disabled="!rows.length || !cols.length" @click="exportCsv"><Download :size="16" />导出筛选结果 CSV</button>
       </div>
@@ -289,14 +331,19 @@ function exportCsv() {
           <h3>数据说明</h3>
           <ul>
             <li>标注总览：{{ fixture.entities.length }} 个实体、{{ fixture.tasks.length }} 个流程任务、{{ fixture.cells.length }} 个对接单元格（C {{ fixture.stats.opCounts.C ?? 0 }} · R {{ fixture.stats.opCounts.R ?? 0 }} · U {{ fixture.stats.opCounts.U ?? 0 }} · D {{ fixture.stats.opCounts.D ?? 0 }}），点击色块查看详情。</li>
-            <li>标注来源：{{ fixture.source }}。共解析 {{ fixture.stats.sourcePairs }} 条标注，其中 {{ fixture.stats.matchedPairs }} 条按名称匹配到{{ fixture.baseline }}中的实体与流程任务；其余 {{ fixture.stats.unmatchedPairs }} 条对应的实体尚未进入基线（{{ fixture.stats.unmatchedEntities.join('、') }}）。</li>
-            <li>同一任务在基线中如存在重复资产，按「业务领域 + 所属活动 + 任务名称 + 序号」合并为一列；以上均为业务架构梳理阶段的人工标注，不是系统运行日志。</li>
-            <li>操作说明：C 创建（新增实体记录）、R 读取（查询或引用实体数据）、U 更新（变更实体记录；删除一般按 U 处理，因此当前标注中没有 D 标记）。</li>
-            <li>当前为只读演示快照（生成于 {{ fixture.generatedAt }}，匹配结果未写入服务端）。正式方案应由导入流程解析 CRUD 列并提供接口，再支持在线维护与权限联动。</li>
+            <li>初始标注来自 {{fixture.source}}（{{fixture.generatedAt}}），只保留当前生效基线中任务和实体 ID、编码均匹配的记录。</li>
+            <li>已评审生效的 L4 任务 CRUD 属性优先，空值移除对应标注。矩阵描述业务设计权限，不授予运行系统访问权。</li>
           </ul>
         </section>
       </template>
     </ResourceState>
+    <el-dialog v-model="editorOpen" title="维护任务与实体对接" class="workspace-dialog">
+      <label class="field">流程任务<select v-model="editTask"><option value="">选择任务</option><option v-for="t in fixture?.tasks" :key="t.key" :value="t.key">{{t.domain}} · {{t.name}} · {{t.code}}</option></select></label>
+      <label class="field">业务实体<select v-model="editEntity"><option value="">选择实体</option><option v-for="e in fixture?.entities" :key="e.id" :value="e.id">{{e.name}} · {{e.code}}</option></select></label>
+      <div class="button-row"><label v-for="o in ops" :key="o.code"><input v-model="editOps" type="checkbox" :value="o.code">{{o.name}}</label></div>
+      <p class="muted">取消全部勾选会移除该任务对实体的标注，评审生效后更新矩阵。</p><p v-if="saveError" class="inline-error">{{saveError}}</p>
+      <button class="button primary" :disabled="saving||!editTask||!editEntity" @click="saveCell">保存任务草稿并进入评审</button>
+    </el-dialog>
     <el-dialog :model-value="!!detail" title="CRUD 对接详情" class="workspace-dialog" @update:model-value="!$event && (detail = undefined)">
       <template v-if="detail">
         <dl class="crud-detail">

@@ -125,9 +125,28 @@ class CoreData {
 
     void audit(CurrentUser actor, String action, String type, String entity, Object details) {
         jdbc.update("""
-                INSERT INTO eam_audit (id, org_id, actor_id, action, entity_type, entity_id, occurred_at, details_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """, id(), actor.orgId(), actor.id(), action, type, entity, now(), encode(details));
+                INSERT INTO eam_audit (id, org_id, actor_id, action, entity_type, entity_id, occurred_at, details_json, client_ip, page_path)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, id(), actor.orgId(), actor.id(), action, type, entity, now(), encode(details),
+                com.eam.support.AuditContext.ip(), com.eam.support.AuditContext.page());
+        if (type.equals("BASELINE") && action.endsWith("PUBLISHED")) {
+            notify(actor,"BASELINE","基线已发布 · "+entity,"/governance?tab=baselines",null);
+            notify(actor,"ASSET","资产版本已更新 · "+entity,"/governance?tab=published",null);
+        } else if (Set.of("CHANGE_SUBMITTED","IMPORT_SUBMITTED","ER_IMPORT_SUBMITTED").contains(action)) {
+            notify(actor,"APPROVAL","待审批 · "+entity,"/workbench?tab=pending","REVIEWER");
+        } else if (type.equals("CHANGE") && Set.of("CHANGE_APPROVE","CHANGE_RETURN","CHANGE_REJECT").contains(action)) {
+            jdbc.update("""
+                INSERT INTO eam_inbox(org_id,user_id,message_key,category,title,destination,urgent,occurred_at)
+                SELECT org_id,author_id,?,'APPROVAL',?,'/governance?tab=changes',false,CURRENT_TIMESTAMP FROM eam_change WHERE org_id=? AND id=?
+                """,id(),(action.equals("CHANGE_APPROVE")?"审批通过 · ":"审批退回 · ")+entity,actor.orgId(),entity);
+        }
+    }
+
+    void notify(CurrentUser actor,String category,String title,String destination,String role) {
+        jdbc.update("""
+            INSERT INTO eam_inbox(org_id,user_id,message_key,category,title,destination,urgent,occurred_at)
+            SELECT org_id,id,?,?,?,?,false,CURRENT_TIMESTAMP FROM eam_user WHERE org_id=? AND active=true AND (?='' OR role=?)
+            """,id(),category,title,destination,actor.orgId(),role==null?"":role,role);
     }
 
     List<Audit> audit(CurrentUser actor, boolean adminView) {

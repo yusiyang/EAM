@@ -5,6 +5,7 @@ import type { Asset, RecordRow } from '../api'
 import { domainLabels, label } from '../ui'
 import FilteredLedger from './FilteredLedger.vue'
 import Chart from '../Chart.vue'
+import ReportLibrary from './ReportLibrary.vue'
 
 const props = defineProps<{ mode: string; assets: Asset[]; risks: RecordRow[]; records: RecordRow[] }>()
 const dimension = ref(props.mode === 'regions' ? 'region' : 'domain')
@@ -60,7 +61,7 @@ function chart(items: Row[]): EChartsOption {
     series: sets.map((name,i) => ({ name, type: 'bar', stack: 'assets', barMaxWidth: 40, data: groups.map(([,list]) => list.filter(row => props.mode === 'compliance' ? row.compliance === name : Boolean(row.open) === (i === 0)).length) })) }
 }
 const notes: Record<string,string> = {
-  health: '暂无统一评分模型或健康分。按资产关联的高及重大风险数排序，无关联风险不能认定为健康。',
+  health: '健康度按资产、业务域和全域汇总，缺少观测的指标不计入权重。',
   dimensions: '按当前基线的资产属性汇总。业务域、系统类型和分支机构缺失时单列为未标注。',
   regions: '仅使用资产明确标注的区域。跨境接口备案单独列示，不能推断机构所属区域或区域变更量。',
   compliance: '仅统计资产明确标注的合规结论。未判定资产不计入合规率，巡检任务状态不代表合规结论。',
@@ -70,7 +71,8 @@ const notes: Record<string,string> = {
 
 <template>
   <p class="muted">{{ notes[mode] }}</p>
-  <FilteredLedger :title="mode === 'health' ? '资产风险明细' : '资产分类统计'" :rows="rows" :columns="columns" :cells="cells" :filters="['架构域','资产类型','业务域','系统类型','机构编号','分支机构','区域','合规状态']" date="更新时间" :preset="mode">
+  <ReportLibrary v-if="mode === 'health'" health />
+  <FilteredLedger v-else title="资产分类统计" :rows="rows" :columns="columns" :cells="cells" :filters="['架构域','资产类型','业务域','系统类型','机构编号','分支机构','区域','合规状态']" date="更新时间" :preset="mode">
     <template #default="{ filtered }">
       <section class="metrics"><div v-for="(value,key) in metrics(filtered)" :key="key" class="metric"><span>{{ key }}</span><strong>{{ value }}</strong></div></section>
       <div class="card-head"><h2>资产分布</h2><select v-model="dimension" aria-label="统计维度"><option v-for="(name,key) in dimensions" :key="key" :value="key">{{ name }}</option></select></div>

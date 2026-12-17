@@ -32,14 +32,17 @@ class Simulation {
         this.data = data;
     }
 
-    record Request(String assetId, Integer maxDepth, String scenario) {}
+    record Request(String assetId, Integer maxDepth, String scenario, SimulationAssessment.Plan plan) {
+        Request(String assetId, Integer maxDepth, String scenario) { this(assetId, maxDepth, scenario, null); }
+    }
     record Step(String edgeId, String from, String to, String type, String direction) {}
     record Impact(String assetId, String name, String domain, int depth, List<Step> path) {}
     record Result(List<Impact> impactedAssets, int directCount, int indirectCount, int totalCount,
-                  String riskLevel, boolean truncated, String algorithmVersion) {}
+                  String riskLevel, boolean truncated, String algorithmVersion, SimulationAssessment assessment) {}
     record Comparison(Result before, Result proposed, List<Relation> removedRelations) {}
     record Run(String id, String assetId, String assetName, String baselineId, int maxDepth, String scenario, String status,
-               OffsetDateTime createdAt, String riskLevel, int affectedCount, Result result) {}
+               OffsetDateTime createdAt, String riskLevel, int affectedCount, Result result,
+               String notes, String emergencyPlan, String conclusion, String caseId, int revision) {}
     private record Link(String target, Edge edge, boolean outgoing) {}
     private record Visit(String assetId, List<Step> path) {}
 
@@ -51,7 +54,7 @@ class Simulation {
             """;
 
     List<Run> runs(String org) {
-        return data.jdbc.query(RUNS + " ORDER BY r.created_at DESC, r.id LIMIT 100", this::runRow, org);
+        return data.jdbc.query(RUNS + " ORDER BY r.created_at DESC, r.id", this::runRow, org);
     }
 
     Run run(String org, String id) {
@@ -62,8 +65,8 @@ class Simulation {
     public Run run(CurrentUser actor, Request request) {
         String assetId = resourceId(request.assetId(), "assetId");
         int depth = request.maxDepth() == null ? 3 : request.maxDepth();
-        if (depth < 1 || depth > MAX_DEPTH) {
-            throw error(BAD_REQUEST, "maxDepth must be between 1 and " + MAX_DEPTH);
+        if (depth < (request.plan() == null ? 1 : 0) || depth > MAX_DEPTH) {
+            throw error(BAD_REQUEST, "遍历深度支持 1 至 10 层，新方案可用 0 表示全部层级");
         }
         String scenario = request.scenario() == null ? "IMPACT_ANALYSIS" : text(request.scenario(), "scenario", 200);
         String org = actor.orgId();
@@ -72,7 +75,14 @@ class Simulation {
         if (graph.nodes().stream().noneMatch(asset -> asset.id().equals(assetId))) {
             throw error(NOT_FOUND, "Asset not found");
         }
-        var result = compute(graph, assetId, depth);
+        var plan = request.plan();
+        var roots = plan == null ? List.of(assetId) : plan.validate(data, org, graph, assetId);
+        var result = traverse(graph, roots, depth);
+        if (plan != null) {
+            var assessment = SimulationAssessment.evaluate(data, org, plan, graph, result);
+            result = new Result(result.impactedAssets(), result.directCount(), result.indirectCount(), result.totalCount(),
+                    assessment.level(), result.truncated(), "multi-bfs-risk-v2", assessment);
+        }
         String runId = id();
         data.jdbc.update("""
                 INSERT INTO eam_simulation_run (id, org_id, actor_id, asset_id, baseline_id, max_depth, scenario, result_json, created_at)
@@ -121,7 +131,8 @@ class Simulation {
         var result = data.decode(rs.getString("result_json"), Result.class);
         return new Run(rs.getString("id"), rs.getString("asset_id"), rs.getString("asset_name"),
                 rs.getString("baseline_id"), rs.getInt("max_depth"), rs.getString("scenario"), "COMPLETED",
-                rs.getObject("created_at", OffsetDateTime.class), result.riskLevel(), result.totalCount(), result);
+                rs.getObject("created_at", OffsetDateTime.class), result.riskLevel(), result.totalCount(), result, rs.getString("report_notes"),
+                rs.getString("emergency_plan"), rs.getString("comparison_json"), rs.getString("case_id"), rs.getInt("report_revision"));
     }
 
     private static String relationKey(Relation relation) {
@@ -130,6 +141,10 @@ class Simulation {
     }
 
     private static Result compute(Graph graph, String root, int maxDepth) {
+        return traverse(graph, List.of(root), maxDepth);
+    }
+
+    static Result traverse(Graph graph, List<String> roots, int maxDepth) {
         var assets = graph.nodes().stream().collect(Collectors.toMap(Asset::id, asset -> asset));
         var adjacency = new HashMap<String, List<Link>>();
         for (Edge edge : graph.edges()) {
@@ -139,17 +154,16 @@ class Simulation {
         var impacted = new ArrayList<Impact>();
         var queue = new ArrayDeque<Visit>();
         var seen = new HashSet<String>();
-        seen.add(root);
-        queue.add(new Visit(root, List.of()));
+        for (String root : roots) if (seen.add(root)) queue.add(new Visit(root, List.of()));
         int direct = 0;
         boolean truncated = false;
         while (!queue.isEmpty()) {
             var visit = queue.remove();
-            if (visit.path().size() >= maxDepth) {
+            if (maxDepth > 0 && visit.path().size() >= maxDepth) {
                 continue;
             }
             for (Link link : adjacency.getOrDefault(visit.assetId(), List.of())) {
-                if (!seen.add(link.target())) {
+                if (!assets.containsKey(link.target()) || !seen.add(link.target())) {
                     continue;
                 }
                 if (impacted.size() >= NODE_LIMIT) {
@@ -168,6 +182,6 @@ class Simulation {
         }
         int total = impacted.size();
         String risk = total >= 10 || truncated ? "HIGH" : total >= 3 ? "MEDIUM" : total > 0 ? "LOW" : "NONE";
-        return new Result(impacted, direct, total - direct, total, risk, truncated, "graph-bfs-v1");
+        return new Result(impacted, direct, total - direct, total, risk, truncated, "graph-bfs-v1", null);
     }
 }

@@ -90,6 +90,8 @@ class Modeling {
                 VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, 'DRAFT', ?)
                 """, draftId, org, actor.id(), assetId, current == null ? null : current.version(), baseline,
                 domain, type, code, name, data.encode(attrs), data.encode(relations), now());
+        data.audit(actor, request.restoreVersion() == null ? "DRAFT_CREATED" : "RESTORE_DRAFT_CREATED", "DRAFT", draftId,
+                java.util.Map.of("assetId", assetId, "type", type, "name", name, "revision", 1));
         return ownedDraft(actor, draftId).view();
     }
 
@@ -120,6 +122,9 @@ class Modeling {
                 UPDATE eam_draft SET asset_name = ?, attributes_json = ?, relations_json = ?, base_version = ?,
                     base_baseline_id = ?, revision = revision + 1, updated_at = ? WHERE org_id = ? AND id = ?
                 """, name, data.encode(attrs), data.encode(relations), baseVersion, referenceBaseline, now(), org, id);
+        data.audit(actor, "DRAFT_EDITED", "DRAFT", id, java.util.Map.of("assetId", draft.assetId(),
+                "before", java.util.Map.of("name", draft.name(), "revision", draft.revision(), "relations", draft.relations().size()),
+                "after", java.util.Map.of("name", name, "revision", draft.revision() + 1, "relations", relations.size())));
         return ownedDraft(actor, id).view();
     }
 

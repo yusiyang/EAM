@@ -42,6 +42,8 @@ export async function api<T>(path: string, options: { method?: string; body?: un
   apiBusy.value++
   try {
     const headers = new Headers({ Accept: options.file ? '*/*' : 'application/json' })
+    const tab = new URLSearchParams(location.search).get('tab')
+    headers.set('X-EAM-Page', location.pathname + (tab && /^[\w-]+$/.test(tab) ? `?tab=${tab}` : ''))
     if (token) headers.set('Authorization', `Bearer ${token}`)
     if (options.body !== undefined) headers.set('Content-Type', 'application/json')
     if (options.revision !== undefined) headers.set('If-Match', `"${options.revision}"`)

@@ -1,115 +1,799 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { useRouter } from 'vue-router'
-import { api, errorText, user, type Asset, type Draft, type GraphData } from './api'
-import { label, text } from './ui'
-
-const props = defineProps<{ assets: Asset[]; graph: GraphData; kind: string; selected: string }>()
-const emit = defineEmits<{ select: [asset: Asset] }>()
-const router = useRouter()
-const collapsed = ref(new Set<string>())
-const parent = ref<Asset>()
-const code = ref(''), name = ref(''), busy = ref(false), error = ref('')
-const titles: Record<string,string> = { DOMAIN: '领域分解', PROCESS: '流程层级', MARKET: '市场细分', PRODUCT: '产品结构', CAPABILITY: '能力地图' }
-const tiers = ['产品线', '产品组', '基础产品']
-const canCreate = computed(() => ['ADMIN','DESIGNER'].includes(user.value?.role || ''))
-const links = computed(() => {
-  const nodes = new Map(props.graph.nodes.map(node => [String(node.id), node]))
-  const index = new Map<string, Set<Asset>>()
-  function add(id: string, other: string) {
-    const item = nodes.get(other)
-    if (!item) return
-    if (!index.has(id)) index.set(id, new Set())
-    index.get(id)!.add(item)
-  }
-  for (const edge of props.graph.edges) {
-    add(String(edge.sourceId), String(edge.targetId))
-    add(String(edge.targetId), String(edge.sourceId))
-  }
-  return index
-})
-function context(item: Asset) {
-  const a = item.attributes
-  const nearby = [...(links.value.get(String(item.id)) || [])]
-  switch (item.type) {
-    case 'PRODUCT': return [a.productTier, a.component, a.limit && `限额 ${a.limit}`, a.conditions]
-    case 'MARKET': return [a.marketClass, a.segment, ...nearby.filter(n => ['PRODUCT','PROCESS'].includes(n.type)).map(n => n.name)]
-    case 'DOMAIN': return [a.department || a.owner, a.cycle, a.description]
-    case 'PROCESS': return [a.level, a.businessRole, a.trigger]
-    default: return [a.level, a.responsibleComponent, nearby.some(n => n.domain === 'APPLICATION') ? nearby.filter(n => n.domain === 'APPLICATION').map(n => n.name).join('、') : '尚无直接关联应用']
+import { computed, ref, shallowRef, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { api, errorText, isData, segment, type Asset, type GraphData, type Data, type Draft } from './api'
+import { draft, indexGraph, marketKeys, markets, processModel, saveJson, tiers } from './businessModel'
+import { label, text, matches } from './ui'
+import { assetFields, type Field } from './fields'
+import BpmnEditor from './BpmnEditor.vue'
+import BusinessAssembly from './BusinessAssembly.vue'
+import BusinessRelations from './BusinessRelations.vue'
+import FieldEditor from './FieldEditor.vue'
+import Operations from './Operations.vue'
+import Pagination from './Pagination.vue'
+import Chart from './Chart.vue'
+import RecordData from './RecordData.vue'
+import BusinessLibrary from './BusinessLibrary.vue'
+const props = defineProps<{
+  graph: GraphData
+  types: string[]
+  editor: boolean
+  historical: boolean
+  relations: boolean
+}>()
+const route = useRoute(),
+  router = useRouter(),
+  kind = props.types[0],
+  process = kind === 'PROCESS',
+  market = kind === 'MARKET',
+  entity = kind === 'BUSINESS_OBJECT'
+const index = computed(() => indexGraph(props.graph))
+const category = ref(markets[0]),
+  query = ref(''),
+  filter = ref(''),
+  sort = ref('code'),
+  reverse = ref(false),
+  page = ref(1),
+  size = ref(50)
+const selected = shallowRef<Asset>(),
+  active = shallowRef<Asset>(),
+  moving = shallowRef<Asset>(),
+  collapsed = ref(new Set<string>())
+const form = ref<Data>({}),
+  name = ref(''),
+  code = ref(''),
+  type = ref(kind),
+  busy = ref(false),
+  failure = ref(''),
+  dialog = ref(false),
+  inline = ref(false),
+  chart = ref(false),
+  templates = ref(false),
+  retire = ref(false)
+const checked = ref<string[]>([]),
+  sourceLoading = ref(false)
+const partial = ref('')
+const batchScope = ref(''),
+  batchOpen = ref(false),
+  batchResults = ref<{ code: string; id?: string; error?: string }[]>([])
+async function batchEdit() {
+  if (!market || !props.editor || busy.value || !batchScope.value.trim()) return
+  busy.value = true
+  const selection = exportRows.value.slice()
+  const value = batchScope.value.trim()
+  try {
+    for (const a of selection) {
+      try {
+        const d = await draft(a.type, a.code, a.name, { ...a.attributes, scope: value }, a)
+        batchResults.value.push({ code: a.code, id: String(d.id) })
+      } catch (e) {
+        batchResults.value.push({ code: a.code, error: errorText(e) })
+        break
+      }
+    }
+  } finally {
+    busy.value = false
   }
 }
+const all = computed(() => props.graph.nodes.filter((a) => props.types.includes(a.type)))
+const scope = computed(() =>
+  all.value.filter(
+    (a) =>
+      !market ||
+      (markets.includes(String(a.attributes.marketClass)) ? a.attributes.marketClass : '未分类') === category.value,
+  ),
+)
+const tree = computed(() =>
+  process ? [...props.graph.nodes.filter((a) => a.type === 'DOMAIN'), ...scope.value] : scope.value,
+)
 const rows = computed(() => {
-  const byCode = new Map(props.assets.map(item => [item.code, item]))
-  const children = new Map<string,Asset[]>()
-  const roots: Asset[] = []
-  for (const item of props.assets) {
-    const code = String(item.attributes.parentCode || '').trim().toUpperCase()
-    if (!byCode.has(code)) roots.push(item)
-    else children.set(code, [...(children.get(code) || []), item])
-  }
-  const visited = new Set<string>()
-  const result: { item: Asset; depth: number; count: number; warning: string }[] = []
-  function visit(root: Asset, cycle: boolean) {
-    const stack = [{ item: root, depth: 0, hidden: false }]
+  const visible = new Set(tree.value),
+    seen = new Set<Asset>(),
+    result: { a: Asset; depth: number; count: number }[] = []
+  function visit(root: Asset) {
+    const stack = [{ a: root, depth: 0, hidden: false }]
     while (stack.length) {
-      const { item, depth, hidden } = stack.pop()!
-      if (visited.has(item.code)) continue
-      visited.add(item.code)
-      const branch = children.get(item.code) || []
-      const warning = cycle && !depth ? '层级循环' : !depth && item.attributes.parentCode ? '上级不在当前列表' : ''
-      if (!hidden) result.push({ item, depth, count: branch.length, warning })
-      for (const child of [...branch].reverse()) stack.push({ item: child, depth: depth + 1, hidden: hidden || collapsed.value.has(item.code) })
+      const { a, depth, hidden } = stack.pop()!
+      if (seen.has(a)) continue
+      seen.add(a)
+      const children = index.value.children.get(a)!.filter((c) => visible.has(c))
+      if (query.value ? matches([a.name, a.code], query.value) : !hidden)
+        result.push({ a, depth, count: children.length })
+      for (const c of children.reverse())
+        stack.push({ a: c, depth: depth + 1, hidden: hidden || collapsed.value.has(a.code) })
     }
   }
-  for (const item of roots) visit(item, false)
-  for (const item of props.assets) if (!visited.has(item.code)) visit(item, true)
+  for (const a of visible) if (!visible.has(index.value.parent.get(a)!)) visit(a)
+  for (const a of visible) if (!seen.has(a)) visit(a)
   return result
 })
-function start(item: Asset) {
-  parent.value = item
-  code.value = ''; name.value = ''; error.value = ''
+function subtree(a: Asset) {
+  const set = new Set([a])
+  for (const item of set) for (const c of index.value.children.get(item) || []) set.add(c)
+  return set
 }
-async function create() {
-  if (!parent.value || busy.value) return
-  busy.value = true; error.value = ''
-  const p = parent.value
-  const index = tiers.indexOf(String(p.attributes.productTier))
-  const level = Number(String(p.attributes.level).replace(/^L/, ''))
-  const attributes = { parentCode: p.code,
-    ...(p.type === 'PRODUCT' && index >= 0 ? { productTier: tiers[index+1] } : {}),
-    ...(['CAPABILITY','PROCESS'].includes(p.type) && level >= 1 && level < 4 ? { level: `L${level+1}` } : {}) }
+const columns = computed(() => {
+  const extra: Record<string, string[]> = {
+    DOMAIN: ['executiveRole', 'systems', 'departments', 'cycle'],
+    MARKET: ['parentName', 'parentCode'],
+    PRODUCT: ['productTier', 'remarks'],
+    CAPABILITY: ['level', 'sourceBasis', 'domainName'],
+    BUSINESS_OBJECT: ['businessObject', 'isCore', 'implementationMode'],
+    PROCESS: ['level', 'businessRole'],
+  }
+  const keys = ['purpose', 'definition', 'scope', ...(extra[kind] || [])]
+  const fields = assetFields('BUSINESS', entity ? 'ENTITY' : kind)
+  return keys.map((k) => fields.find((f) => f.key === k)!).filter(Boolean)
+})
+const list = computed(() => {
+  const set = selected.value ? subtree(selected.value) : null
+  const val = (a: Asset) => String(a[sort.value] ?? a.attributes[sort.value] ?? '')
+  return scope.value
+    .filter((a) => (!set || set.has(a)) && matches([a.name, a.code, a.attributes], filter.value))
+    .sort((a, b) => val(a).localeCompare(val(b), 'zh', { numeric: true }) * (reverse.value ? -1 : 1))
+})
+watch([filter, sort, category, selected], () => {
+  page.value = 1
+})
+const fields = computed(() => {
+  const f = assetFields('BUSINESS', type.value)
+  const extras: Record<string, string> =
+    type.value === 'DOMAIN'
+      ? { includes: '范围包括', excludes: '范围不包括', plan: '计划 P', execute: '执行 E', monitor: '监督 M' }
+      : type.value === 'PROCESS'
+        ? { capability: '所属能力', domainName: '所属领域' }
+        : type.value === 'PRODUCT'
+          ? { customers: '客户', channels: '渠道', partners: '合作方' }
+          : {}
+  const merged: Field[] = [...f, ...Object.entries(extras).map(([key, label]) => ({ key, label }))]
+  return [...new Map(merged.map((x) => [x.key, x])).values()].map((x) => ({
+    ...x,
+    readonly: ['parentCode', 'parentName', 'productTier', 'level', 'marketClass', 'processKind'].includes(x.key),
+  }))
+})
+const suggestions = computed(() => {
+  const options = (t: string, byName = false, marketClass = '') =>
+    Object.fromEntries(
+      props.graph.nodes
+        .filter((a) => a.type === t && (!marketClass || a.attributes.marketClass === marketClass))
+        .map((a) => [byName ? a.name : a.code, `${a.code} · ${a.name}`]),
+    )
+  return {
+    domainName: options('DOMAIN', true),
+    businessObject: options('BUSINESS_OBJECT', true),
+    capability: options('CAPABILITY'),
+    ...Object.fromEntries(marketKeys.map((key, i) => [key, options('MARKET', false, markets[i])])),
+  }
+})
+const related = computed(() => (active.value ? [...(index.value.links.get(active.value) || [])] : []))
+const affected = computed(() =>
+  kind === 'CAPABILITY'
+    ? all.value.flatMap((a) =>
+        [...(index.value.links.get(a) || [])]
+          .filter((d) => d.type === 'DOMAIN' && Date.parse(String(d.updatedAt)) > Date.parse(String(a.updatedAt)))
+          .map((d) => ({ a, d })),
+      )
+    : [],
+)
+const paths: Record<string, string> = {
+  DOMAIN: 'domain',
+  PROCESS: 'process',
+  ENTITY: 'entity',
+  BUSINESS_OBJECT: 'entity',
+  CAPABILITY: 'capability',
+  HIGH_REQUIREMENT: 'requirements',
+  PRODUCT: 'product',
+  MARKET: 'market',
+}
+const network = computed(() => {
+  const nodes = props.graph.nodes.filter((a) => a.type === 'DOMAIN' || a.type === kind),
+    set = new Set(nodes)
+  return {
+    tooltip: { show: true, renderMode: 'richText' as const },
+    series: [
+      {
+        type: 'graph' as const,
+        layout: 'force' as const,
+        roam: true,
+        force: { repulsion: 180, edgeLength: 90 },
+        label: { show: true },
+        data: nodes.map((a) => ({
+          id: String(a.id),
+          name: a.name,
+          symbolSize: a.type === 'DOMAIN' ? 32 : 17,
+          itemStyle: { color: a.type === 'DOMAIN' ? '#ad1616' : '#da8b5b' },
+        })),
+        links: nodes.flatMap((a) =>
+          [...index.value.links.get(a)!]
+            .filter((b) => set.has(b) && String(b.id) > String(a.id))
+            .map((b) => ({ source: String(a.id), target: String(b.id) })),
+        ),
+      },
+    ],
+  }
+})
+let serial = 0
+async function open(a?: Asset, mode: 'row' | 'tree' | 'detail' = 'tree') {
+  const ticket = ++serial
+  failure.value = ''
+  retire.value = false
+  sourceLoading.value = false
+  selected.value = mode === 'tree' ? a : selected.value
+  active.value = a
+  inline.value = mode === 'row'
+  dialog.value = mode === 'detail'
+  if (!a) return
+  type.value = a.type
+  name.value = a.name
+  code.value = a.code
+  form.value = JSON.parse(JSON.stringify(a.attributes))
+  if (a.type === 'PROCESS' && !form.value.flow && !props.historical) {
+    sourceLoading.value = true
+    try {
+      const attrs = await processModel(a, false)
+      if (serial === ticket && attrs.flow) form.value = { ...form.value, flow: attrs.flow }
+    } catch (e) {
+      if (serial === ticket) failure.value = errorText(e)
+    } finally {
+      if (serial === ticket) sourceLoading.value = false
+    }
+  }
+}
+watch(
+  () => route.query.asset,
+  (id) => {
+    const a = all.value.find((a) => String(a.id) === id)
+    if (a && market) category.value = String(a.attributes.marketClass || '未分类')
+    void open(
+      a ||
+        (process
+          ? all.value.find((a) => a.attributes.flow) || all.value[0]
+          : props.relations || ['PRODUCT', 'CAPABILITY'].includes(kind)
+            ? all.value[0]
+            : undefined),
+    )
+  },
+  { immediate: true },
+)
+watch(
+  () => props.relations,
+  (value) => {
+    if (value && !active.value) void open(all.value[0])
+  },
+)
+function hierarchy(t: string, p?: Asset): Data {
+  const attrs: Data = { parentCode: p?.code || '', parentName: p?.name || '' }
+  const depth = p ? (p.type === 'DOMAIN' ? 1 : Number(String(p.attributes.level || '').replace('L', ''))) : 0
+  if (t === 'PRODUCT') {
+    const pos = p ? tiers.indexOf(String(p.attributes.productTier)) + 1 : 0
+    if (!tiers[pos] || (p && !pos)) throw new Error('请按产品线、产品组、基础产品逐级分解。')
+    attrs.productTier = tiers[pos]
+  }
+  if (t === 'PROCESS' || t === 'CAPABILITY') {
+    if ((p && !depth) || depth >= (t === 'PROCESS' ? 4 : 3)) throw new Error('上级缺少有效层级或已达到最大层级。')
+    attrs.level = `L${depth + 1}`
+    if (t === 'PROCESS') {
+      attrs.processKind = ['', 'VALUE_STREAM', 'ACTIVITY', 'TASK'][depth]
+      attrs.domainName = p?.type === 'DOMAIN' ? p.name : p?.attributes.domainName || ''
+    }
+  }
+  if (t === 'MARKET') attrs.marketClass = category.value
+  if (t === 'ENTITY') attrs.businessObject = p?.name || ''
+  return attrs
+}
+function create(p?: Asset, t = entity && p ? 'ENTITY' : kind) {
   try {
-    const draft = await api<Draft>('/modeling/drafts', { method: 'POST', body: { domain: 'BUSINESS', type: p.type, name: name.value.trim(), code: code.value.trim(), attributes } })
-    await router.push({ path: '/modeling', query: { draft: String(draft.id) } })
-  } catch (e) { error.value = errorText(e) } finally { busy.value = false }
+    const attrs = hierarchy(t, p)
+    void open()
+    type.value = t
+    code.value = name.value = ''
+    form.value = attrs
+    dialog.value = true
+  } catch (e) {
+    failure.value = errorText(e)
+  }
 }
+function move(p?: Asset) {
+  const item = moving.value
+  moving.value = undefined
+  if (!props.editor || !item || !props.types.includes(item.type)) return
+  if ((p && subtree(item).has(p)) || (p && entity && (p.type !== 'BUSINESS_OBJECT' || item.type !== 'ENTITY'))) {
+    failure.value = '不能移入自身、下级或不兼容的类型。'
+    return
+  }
+  try {
+    const attrs = hierarchy(item.type, p)
+    if (
+      index.value.children.get(item)?.length &&
+      ['level', 'productTier'].some((k) => attrs[k] && attrs[k] !== item.attributes[k])
+    )
+      throw new Error('移动会改变下级层次，请先调整子节点。')
+    void open(item, 'detail')
+    form.value = { ...form.value, ...attrs }
+  } catch (e) {
+    failure.value = errorText(e)
+  }
+}
+function outgoing(row: Draft, base: Asset | undefined, values: Data) {
+  let links: Data[] = (row.relations || []).map((r) => ({ ...r }))
+  const before = base?.attributes || {}
+  const attach = (a: Asset, key: string, relation = 'RELATES_TO') => {
+    if (!links.some((l) => l.relationKey === key && String(l.targetId) === String(a.id)))
+      links.push({ targetId: a.id, type: relation, relationKey: key })
+  }
+  if (values.parentCode !== before.parentCode) {
+    const old = base && index.value.parent.get(base),
+      next = index.value.codes.get(String(values.parentCode))
+    links = links.filter(
+      (r) =>
+        !(
+          old &&
+          String(r.targetId) === String(old.id) &&
+          ['PART_OF', 'BELONGS_TO_OBJECT'].includes(String(r.type)) &&
+          ['parent', 'part_of', 'belongs_to_object', 'in_domain'].includes(String(r.relationKey))
+        ),
+    )
+    if (next)
+      attach(
+        next,
+        row.type === 'ENTITY'
+          ? 'belongs_to_object'
+          : next.type === 'DOMAIN' && row.type === 'PROCESS'
+            ? 'in_domain'
+            : 'parent',
+        row.type === 'ENTITY' ? 'BELONGS_TO_OBJECT' : 'PART_OF',
+      )
+  }
+  if (JSON.stringify(values.entityRelations) !== JSON.stringify(before.entityRelations)) {
+    links = links.filter((r) => !String(r.relationKey).startsWith('business_er:'))
+    if (Array.isArray(values.entityRelations))
+      for (const r of values.entityRelations.filter(isData)) {
+        links.push({
+          targetId: r.target,
+          type: 'RELATES_TO',
+          relationKey: 'business_er:' + r.id,
+          name: r.name || undefined,
+          metadataJson: JSON.stringify(r),
+        })
+      }
+  }
+  for (const key of [...marketKeys, 'capability', 'domainName']) {
+    if (values[key] === before[key]) continue
+    const relationKey = 'business_' + key
+    links = links.filter((r) => r.relationKey !== relationKey)
+    const targets = String(values[key] || '')
+      .split(/[,，、;；\n]/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    for (const target of targets) {
+      const candidates = props.graph.nodes.filter(
+        (a) =>
+          (a.code === target || a.name === target) &&
+          (key === 'domainName'
+            ? a.type === 'DOMAIN'
+            : key === 'capability'
+              ? a.type === 'CAPABILITY'
+              : a.type === 'MARKET' && a.attributes.marketClass === markets[marketKeys.indexOf(key)]),
+      )
+      if (candidates.length === 1 && !links.some((r) => r.targetId === candidates[0].id))
+        attach(candidates[0], relationKey)
+    }
+  }
+  return links
+}
+async function save() {
+  if (!props.editor || busy.value || !name.value.trim() || !code.value.trim()) return
+  busy.value = true
+  failure.value = ''
+  partial.value = ''
+  const base = active.value,
+    values: Data = JSON.parse(JSON.stringify(form.value)),
+    title = name.value.trim()
+  try {
+    const row = base
+      ? await api<Draft>('/modeling/drafts', { method: 'POST', body: { assetId: base.id } })
+      : await draft(type.value, code.value.trim(), title, values)
+    partial.value = String(row.id)
+    if (base && String(row.baseVersion) !== String(base.version)) throw new Error('生效版本已变化，请刷新后核对。')
+    const relations = outgoing(row, base, values)
+    if (base || relations.length)
+      await api(`/modeling/drafts/${segment(row.id)}`, {
+        method: 'PATCH',
+        revision: row.revision,
+        body: { revision: row.revision, name: title, attributes: values, relations },
+      })
+    partial.value = ''
+    await router.push({ path: '/modeling', query: { draft: String(row.id) } })
+  } catch (e) {
+    failure.value = errorText(e)
+  } finally {
+    busy.value = false
+  }
+}
+const exportRows = computed(() =>
+  checked.value.length ? scope.value.filter((a) => checked.value.includes(a.code)) : list.value,
+)
+const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY', 'PRODUCT'].includes(kind))
 </script>
 <template>
-  <section v-if="titles[kind] && assets.length" class="panel">
-    <div class="panel-heading"><h2>{{ titles[kind] }}</h2><button class="link" @click="collapsed.clear()">展开全部</button></div>
-    <div v-for="{item, depth, count, warning} in rows" :key="item.id" class="tree-row" :class="{ picked: selected === String(item.id) }" :style="{ paddingLeft: `${14 + Math.min(depth, 8)*18}px` }">
-      <button v-if="count" class="link" :aria-expanded="!collapsed.has(item.code)" :aria-label="`展开或折叠${item.name}`" @click="collapsed.has(item.code) ? collapsed.delete(item.code) : collapsed.add(item.code)">{{ collapsed.has(item.code) ? '▸' : '▾' }} {{ count }}</button>
-      <button class="link tree-name" @click="emit('select', item)">{{ item.name }}<small>{{ item.code }}</small></button>
-      <span class="tree-note">{{ context(item).filter(Boolean).map(v => text(v)).join(' · ') }} <strong v-if="warning">{{ warning }}</strong></span>
-      <button v-if="canCreate && item.attributes.productTier !== '基础产品' && item.attributes.level !== 'L4'" class="link" @click="start(item)">新增下级</button>
+  <div v-if="market" class="tabs">
+    <button
+      v-for="m in all.some(a=>!markets.includes(String(a.attributes.marketClass))) ? [...markets, '未分类'] : markets"
+      :key="m"
+      :aria-pressed="category === m"
+      @click="
+        category = m;
+        checked = []
+        open()
+      "
+    >
+      {{ m === '未分类' ? m : m + '分类' }}
+    </button>
+  </div>
+  <div class="button-row">
+    <template v-if="editor && (!market || category !== '未分类')"
+      ><button v-for="t in types" :key="t" class="button primary" @click="create(undefined, t)">
+        新增{{ label(t) }}
+      </button>
+      <button class="button" @click="templates = true">从模板新建</button
+      ><RouterLink class="button" to="/imports">导入清单</RouterLink>
+    </template>
+    <button
+      v-if="market && editor && checked.length"
+      class="button"
+      @click="
+        batchOpen = true;
+        batchScope = ''
+        batchResults = []
+      "
+    >
+      批量调整范围 · {{ checked.length }}
+    </button>
+    <button class="button" :disabled="!exportRows.length" @click="saveJson(label(kind) + '清单', exportRows)">
+      导出{{ checked.length ? '选中' : '筛选' }}清单 · {{ exportRows.length }}
+    </button>
+    <button v-if="['CAPABILITY', 'DOMAIN'].includes(kind)" class="button" @click="chart = !chart">
+      {{ chart ? '收起图谱' : label(kind) + '图谱' }}
+    </button>
+  </div>
+  <details v-if="affected.length" class="feedback warning">
+    <summary>{{ affected.length }} 条领域关联更新晚于能力，请评估影响</summary>
+    <p v-for="{ a, d } in affected" :key="a.code + d.code">
+      <button class="link" @click="open(a)">{{ a.name }}</button> · {{ d.name }} v{{ d.version }}
+    </p>
+  </details>
+  <Chart v-if="chart" :option="network" height="460px" />
+  <p v-if="failure && !dialog" class="inline-error" role="alert">{{ failure }}</p>
+  <RouterLink v-if="partial && !busy" class="link" :to="{ path: '/modeling', query: { draft: partial } }"
+    >草稿已创建，更新未确认，请核对草稿</RouterLink
+  >
+  <div class="layout">
+    <section class="panel tree">
+      <input v-model="query" type="search" placeholder="查找名称或编码" aria-label="查找目录" />
+      <div class="button-row" @dragover.prevent @drop.prevent="move()">
+        <button class="link" @click="open()">全部 · {{ scope.length }}</button
+        ><button class="link" @click="collapsed.clear()">展开</button
+        ><button class="link" @click="collapsed = new Set(tree.map((a) => a.code))">折叠</button>
+      </div>
+      <small v-if="editor" class="muted">拖到上方移至顶层，右键查看操作</small>
+      <div
+        v-for="{ a, depth, count } in rows"
+        :key="a.id"
+        class="branch"
+        :class="{ picked: selected === a }"
+        :style="{ paddingLeft: Math.min(depth, 7) * 13 + 'px' }"
+        :draggable="editor && types.includes(a.type)"
+        @dragstart="
+          moving = a;
+          $event.dataTransfer?.setData('text/plain', a.code)
+        "
+        @dragend="moving = undefined"
+        @dragover.prevent
+        @drop.prevent="move(a)"
+        @contextmenu.prevent="open(a, 'detail')"
+      >
+        <button
+          v-if="count"
+          class="link"
+          :aria-expanded="!collapsed.has(a.code)"
+          @click="collapsed.has(a.code) ? collapsed.delete(a.code) : collapsed.add(a.code)"
+        >
+          {{ collapsed.has(a.code) ? '▸' : '▾' }}
+        </button>
+        <button class="link node" @click="open(a)">
+          {{ a.name
+          }}<small
+            >{{ a.type === 'DOMAIN' && process ? 'L1' : a.attributes.level || a.attributes.productTier }}
+            {{ a.code }}</small
+          >
+        </button>
+        <button
+          v-if="editor && (!entity || a.type === 'BUSINESS_OBJECT') && category !== '未分类'"
+          class="link"
+          :aria-label="'新增下级 ' + a.name"
+          @click="create(a)"
+        >
+          ＋
+        </button>
+      </div>
+    </section>
+    <div class="main">
+      <div v-if="active && !inline" class="button-row">
+        <b>{{ active.name }} · v{{ active.version }}</b
+        ><button class="link" @click="dialog = true">完整属性与关联</button
+        ><RouterLink class="link" :to="{ path: '/governance', query: { tab: 'baselines', asset: active.id } }"
+          >追溯基线</RouterLink
+        >
+        <button
+          v-if="editor && ((process && active.type === 'PROCESS') || showForm || relations)"
+          class="button primary"
+          :disabled="busy || sourceLoading"
+          @click="save"
+        >
+          保存草稿并进入评审
+        </button>
+      </div>
+      <template v-if="process && active?.type === 'PROCESS' && !inline"
+        ><p v-if="sourceLoading">加载流程图…</p>
+        <BpmnEditor v-else :key="active.id" v-model="form" :catalog="graph.nodes" :readonly="!editor" :disabled="busy"
+      /></template>
+      <BusinessRelations
+        v-if="entity && relations"
+        :key="active?.code"
+        v-model="form"
+        :graph="graph"
+        :current="active"
+        :editor="editor"
+        @select="open($event)"
+      />
+      <template v-else>
+        <section v-if="showForm" class="panel padded">
+          <FieldEditor v-model="form" :fields="fields" :suggestions="suggestions" :disabled="!editor" />
+          <BusinessAssembly
+            v-if="kind === 'PRODUCT'"
+            :key="active?.code"
+            v-model="form"
+            :products="all"
+            :current="active!"
+            :editor="editor"
+          />
+          <template v-else
+            ><h3>关联需求</h3>
+            <RouterLink
+              v-for="a in related.filter((a) => a.type === 'HIGH_REQUIREMENT')"
+              :key="a.id"
+              class="link"
+              :to="{ path: '/business', query: { tab: 'requirements', asset: a.id } }"
+              >{{ a.name }}</RouterLink
+            >
+            <p v-if="!related.some((a) => a.type === 'HIGH_REQUIREMENT')" class="muted">未找到直接关联需求</p></template
+          >
+        </section>
+        <section class="panel">
+          <div class="filter">
+            <input v-model="filter" type="search" placeholder="筛选名称、编码、属性" aria-label="筛选表格" /><span
+              >{{ list.length }} 项</span
+            >
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>操作</th>
+                  <th
+                    v-for="col in [{ key: 'code', label: '编码' }, { key: 'name', label: '名称' }, ...columns]"
+                    :key="col.key"
+                  >
+                    <button
+                      class="link"
+                      @click="
+                        reverse = sort === col.key && !reverse;
+                        sort = col.key
+                      "
+                    >
+                      {{ col.label }}{{ sort === col.key ? (reverse ? ' ↓' : ' ↑') : '' }}
+                    </button>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="a in list.slice((page - 1) * size, page * size)"
+                  :key="a.id"
+                  class="clickable-row"
+                  @click="open(a, 'detail')"
+                >
+                  <td @click.stop>
+                    <input
+                      v-if="market"
+                      type="checkbox"
+                      v-model="checked"
+                      :value="a.code"
+                      :aria-label="'选择' + a.name"
+                    />
+                    <template v-if="inline && active === a"
+                      ><button class="link" :disabled="busy || sourceLoading" @click="save">存草稿</button
+                      ><button class="link" @click="open(selected)">取消</button></template
+                    >
+                    <button v-else-if="editor" class="link" @click="open(a, 'row')">编辑</button
+                    ><button v-else class="link" @click="open(a, 'detail')">详情</button>
+                  </td>
+                  <td>{{ a.code }}</td>
+                  <td>
+                    <input v-if="inline && active === a" v-model="name" @click.stop aria-label="名称" /><button
+                      v-else
+                      class="link"
+                    >
+                      {{ a.name }}
+                    </button>
+                  </td>
+                  <td v-for="c in columns" :key="c.key">
+                    <template
+                      v-if="
+                        inline && active === a && !['parentName', 'parentCode', 'productTier', 'level'].includes(c.key)
+                      "
+                      ><select v-if="c.options" v-model="form[c.key]" @click.stop :aria-label="c.label">
+                        <option v-for="v in c.options" :key="v">{{ v }}</option></select
+                      ><input
+                        v-else-if="c.kind === 'boolean'"
+                        type="checkbox"
+                        v-model="form[c.key]"
+                        @click.stop
+                        :aria-label="c.label" /><input
+                        v-else
+                        v-model="form[c.key]"
+                        :aria-label="c.label"
+                        @click.stop /></template
+                    ><template v-else>{{ text(a.attributes[c.key]) }}</template>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <Pagination
+            :page="page"
+            :page-size="size"
+            :total="list.length"
+            @update:page="page = $event"
+            @update:page-size="
+              size = $event;
+              page = 1
+            "
+          />
+        </section>
+      </template>
     </div>
-    <el-dialog :model-value="!!parent" :title="`在${parent?.name}下创建${label(kind)}`" width="min(440px, 94vw)" @close="parent = undefined">
-      <form class="child-form" @submit.prevent="create">
-        <label class="field">编码<input v-model.trim="code" required maxlength="64"></label>
-        <label class="field">名称<input v-model.trim="name" required maxlength="200"></label>
-        <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
-        <button class="button primary" :disabled="busy || !code || !name">创建并编辑草稿</button>
-      </form>
-    </el-dialog>
-  </section>
+  </div>
+  <el-drawer v-model="dialog" :title="(active ? '查看与变更' : '新增') + label(type)" size="min(680px,95vw)">
+    <div class="main">
+      <label class="field">编码<input v-model.trim="code" :disabled="!!active || !editor" /></label
+      ><label class="field">名称<input v-model="name" :disabled="!editor" /></label>
+      <FieldEditor v-model="form" :fields="fields" :suggestions="suggestions" :disabled="!editor" />
+      <p v-if="failure" class="inline-error" role="alert">{{ failure }}</p>
+      <RouterLink v-if="partial && !busy" class="link" :to="{ path: '/modeling', query: { draft: partial } }"
+        >草稿已创建，更新未确认，请核对草稿</RouterLink
+      >
+      <div v-if="editor" class="button-row">
+        <button class="button primary" :disabled="!code || !name.trim() || busy || sourceLoading" @click="save">
+          保存草稿并进入评审</button
+        ><button v-if="active" class="button" @click="retire = !retire">申请退役</button>
+      </div>
+      <Operations v-if="retire && active && editor" collection="retirements" :context="{ assetId: active.id }" />
+      <template v-if="active"
+        ><h3>关联与变更影响 · {{ related.length }}</h3>
+        <div v-for="a in related" :key="a.id">
+          <RouterLink
+            v-if="paths[a.type] && !historical"
+            class="link"
+            :to="{ path: '/business', query: { tab: paths[a.type], asset: a.id } }"
+            >{{ label(a.type) }} · {{ a.name }}</RouterLink
+          ><span v-else>{{ label(a.type) }} · {{ a.name }}</span>
+        </div>
+        <details>
+          <summary>基线原始属性</summary>
+          <RecordData :value="active.attributes" />
+        </details>
+      </template>
+    </div>
+  </el-drawer>
+  <el-dialog
+    v-model="batchOpen"
+    title="批量修改市场分类范围"
+    :show-close="!busy"
+    :close-on-click-modal="false"
+    :close-on-press-escape="!busy"
+  >
+    <p>{{ checked.join('、') }}</p>
+    <label class="field">新范围<textarea v-model="batchScope" :disabled="busy || !!batchResults.length" /></label>
+    <button class="button primary" :disabled="busy || !batchScope.trim() || !!batchResults.length" @click="batchEdit">
+      为 {{ checked.length }} 项分别创建评审草稿
+    </button>
+    <p v-for="r in batchResults" :key="r.code">
+      <RouterLink v-if="r.id && !busy" class="link" :to="{ path: '/modeling', query: { draft: r.id } }"
+        >{{ r.code }} · 进入评审</RouterLink
+      ><span v-else>{{ r.code }} · {{ r.error || '草稿已创建' }}</span>
+    </p>
+    <p v-if="batchResults.some((r) => r.error)" role="alert">
+      已停止，剩余 {{ checked.length - batchResults.length }} 项未处理。
+    </p>
+  </el-dialog>
+  <el-dialog v-model="templates" title="选择已发布模板" width="min(960px,95vw)"
+    ><BusinessLibrary v-if="templates" :graph="graph" :editor="editor" :scenario="false" :picker="types"
+  /></el-dialog>
 </template>
 <style scoped>
-.tree-row { display:flex; align-items:center; gap:12px; padding:10px 16px; border-top:1px solid var(--line); flex-wrap:wrap }
-.tree-row.picked { background:var(--selected-surface) }
-.tree-name { text-align:left; min-width:130px; overflow-wrap:anywhere }
-.tree-name small { display:block; color:var(--muted); font-weight:400 }
-.tree-note { flex:1 1 180px; font-size:13px; color:var(--muted); overflow-wrap:anywhere }
-.tree-note strong { color:var(--action-hover) }
-.child-form { display:grid; gap:16px }
+.layout {
+  display: grid;
+  grid-template-columns: clamp(215px, 20%, 300px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.tree {
+  padding: 12px;
+  max-height: 72vh;
+  overflow: auto;
+}
+.tree > .button-row {
+  margin: 10px 0;
+}
+.branch {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--line);
+}
+.branch:hover,
+.picked {
+  background: var(--selected-surface);
+}
+.node {
+  text-align: left;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.node small {
+  display: block;
+  color: var(--muted);
+  font-weight: 400;
+}
+.table-scroll {
+  max-height: 62vh;
+  overflow: auto;
+}
+td input:not([type='checkbox']) {
+  width: 145px;
+}
+td {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+th:first-child,
+td:first-child {
+  position: sticky;
+  left: 0;
+  background: var(--surface);
+  z-index: 1;
+}
+input[type='checkbox'] {
+  width: auto;
+}
+summary {
+  cursor: pointer;
+}
+@media (max-width: 860px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tree {
+    max-height: 280px;
+  }
+}
 </style>

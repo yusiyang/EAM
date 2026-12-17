@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, onBeforeUnmount } from 'vue'
+import ModelLayers from './ModelLayers.vue'
+import { segment } from '../api'
 import { useRoute, useRouter } from 'vue-router'
 import { Download, RefreshCw, Search } from 'lucide-vue-next'
 import { api, download, sameId, user, type Asset, type Domain, type GraphData } from '../api'
@@ -13,12 +15,31 @@ import AssetFreshness from './AssetFreshness.vue'
 const props = defineProps<{ tab: string }>()
 const route = useRoute(), router = useRouter()
 const graph = useResource<GraphData>({ nodes: [], edges: [] })
-const overview = useResource<{ counts?: { changesByStatus?: Record<string, number> } }>({})
-const loadOverview = () => overview.load(() => api('/workbench/overview'))
+const scoped=['738','745','755','818'].includes(props.tab)
+const spaces=useResource<string[]>([]), org=ref(String(user.value?.orgId||'')), created=ref<Record<string,string>>({}),draftCount=ref(0)
+const local=computed(()=>sameId(org.value,user.value?.orgId))
+const root='/modeling/workspace/spaces'
+if(scoped) void spaces.load(async()=>{
+  const list=await api<string[]>(root)
+  const requested=String(route.query.org||'')
+  if(list.includes(requested))org.value=requested
+  return list
+})
 function load() {
-  if (props.tab === '745') void loadOverview()
-  return graph.load(() => api('/modeling/graph'))
+  const key=org.value
+  return graph.load(async()=>{
+    if(!scoped)return api<GraphData>('/modeling/graph')
+    const result=await api<{graph:GraphData;created:Record<string,string>;drafts:number}>(`${root}/${segment(key)}`)
+    if(key===org.value){created.value=result.created;draftCount.value=result.drafts}
+    return result.graph
+  })
 }
+watch(org,()=>{graph.clear();created.value={};void load()})
+const timer=setInterval(()=>{if(props.tab==='745' && !document.hidden && !graph.busy.value)void load()},30000)
+onBeforeUnmount(()=>clearInterval(timer))
+const until=ref(''),tag=ref(''),depth=ref(4)
+const summary=useResource<{org:string;assets:number;drafts:number}[]>([])
+function aggregate(){return summary.load(()=>api('/modeling/workspace/totals'))}
 const topology = ['738', '777', '792'].includes(props.tab)
 const checks = ['772', '808'].includes(props.tab)
 const scope: Record<string, Domain[]> = {
@@ -29,7 +50,7 @@ const domains = scope[props.tab] || Object.keys(domainLabels) as Domain[]
 const domain = ref(domains.find(key => key === route.query.domain) || '')
 const search = ref(''), type = ref(''), level = ref(''), category = ref(''), since = ref(''), edgeType = ref('')
 const page = ref(1), pageSize = ref(20), hit = ref(''), adjacent = ref(false)
-const canEdit = computed(() => ['ADMIN', 'DESIGNER'].includes(user.value?.role || ''))
+const canEdit = computed(() => local.value && ['ADMIN', 'DESIGNER'].includes(user.value?.role || ''))
 const assets = computed(() => graph.data.value.nodes.filter(node => domains.includes(node.domain) && (props.tab !== '772' || ['SYSTEM', 'SERVICE', 'COMPONENT'].includes(node.type))))
 const types = computed(() => [...new Set(assets.value.map(a => a.type))])
 const categories = computed(() => [...new Set(assets.value.map(a => String(a.attributes?.category || '')).filter(Boolean))])
@@ -37,7 +58,10 @@ const levels = computed(() => [...new Set(assets.value.map(a => String(a.attribu
 const filtered = computed(() => assets.value.filter(a =>
   (!domain.value || a.domain === domain.value) && (!type.value || a.type === type.value) &&
   (!level.value || String(a.attributes?.level) === level.value) && (!category.value || a.attributes?.category === category.value) &&
-  (!since.value || new Date(String(a.updatedAt)).getTime() >= new Date(`${since.value}T00:00:00`).getTime()) &&
+  (!since.value || new Date(created.value[a.id]) >= new Date(`${since.value}T00:00:00`)) &&
+  (!until.value || new Date(created.value[a.id]) <= new Date(`${until.value}T23:59:59.999`)) &&
+  (!tag.value || matches([a.attributes.tags],tag.value)) &&
+  (props.tab!=='738' || !/^L[1-4]$/.test(String(a.attributes.level)) || Number(String(a.attributes.level)[1])<=depth.value) &&
   matches([a.name, a.code, a.type, label(a.type), a.attributes?.tags, a.attributes?.owner, a.attributes?.vendor, a.attributes?.location], search.value)))
 const selected = computed(() => filtered.value.find(a => sameId(a.id, route.query.asset)))
 const links = computed(() => {
@@ -63,6 +87,15 @@ const nodes = computed(() => {
 })
 const visibleEdges = computed(() => (adjacent.value || largeGraph.value) && selected.value ? related.value.map(r => r.edge) : edges.value)
 const counts = computed(() => domains.map(key => ({ key, count: filtered.value.filter(a => a.domain === key).length })))
+const children=computed(()=>assets.value.filter(a=>selected.value && a.domain===selected.value.domain && a.attributes.parentCode===selected.value.code))
+const statistics=computed(()=>{
+  const data=filtered.value, first=data.filter(a=>Number(a.version)===1).length
+  const assessed=data.filter(a=>['合规','不合规','COMPLIANT','NON_COMPLIANT'].includes(String(a.attributes.complianceLevel)))
+  const passed=assessed.filter(a=>['合规','COMPLIANT'].includes(String(a.attributes.complianceLevel))).length
+  const month=new Date();month.setDate(1);month.setHours(0,0,0,0)
+  const newCount=data.filter(a=>new Date(created.value[a.id])>=month).length
+  return {'资产总量':data.length,'本月新增':newCount,'首版未变更':first,'已变更资产':data.length-first,'合规 / 已评定':`${passed} / ${assessed.length}`,'合规率':assessed.length?`${(100*passed/assessed.length).toFixed(1)}%`:'无结论'}
+})
 const warnings = computed(() => {
   const names = new Map<string, number>(), connected = new Set<string>(), supports = new Set<string>(), mapped = new Set<string>()
   for (const a of assets.value) names.set(a.name, (names.get(a.name) || 0) + 1)
@@ -71,9 +104,18 @@ const warnings = computed(() => {
     if (e.type === 'SUPPORTS') supports.add(String(e.sourceId))
     if (['PART_OF', 'MAPS_TO'].includes(e.type)) mapped.add(String(e.sourceId))
   }
+  const boundaries=new Map<string,number>(),index=new Map(graph.data.value.nodes.map(a=>[a.id,a]))
+  const cross=new Set(graph.data.value.edges.filter(e=>e.type==='PART_OF' && index.get(e.sourceId)?.domain!==index.get(e.targetId)?.domain).map(e=>e.sourceId))
+  for(const a of assets.value){const b=String(a.attributes.boundary||'').trim();boundaries.set(b,(boundaries.get(b)||0)+1)}
   const result = new Map<Asset, string[]>()
   for (const a of filtered.value) {
     const tips = [], id = String(a.id)
+    if(a.domain==='APPLICATION'){
+      const b=String(a.attributes.boundary||'').trim()
+      if(!b)tips.push('请填写职责边界')
+      else if((boundaries.get(b)||0)>1)tips.push('职责边界相同，请拆分或确认归属')
+      if(cross.has(a.id))tips.push('跨域归属，请核对 PART_OF')
+    }
     if (!connected.has(id)) tips.push('孤立资产，请补充关联')
     if ((names.get(a.name) || 0) > 1) tips.push('存在同名资产，请核对职责范围')
     if (a.domain === 'APPLICATION' && ['SYSTEM', 'SERVICE'].includes(a.type) && !supports.has(id)) tips.push('缺少 SUPPORTS，请核对承载能力')
@@ -92,7 +134,28 @@ watch(selected, asset => { if (!asset) adjacent.value = false })
 watch([graph.busy, selected], ([busy, asset]) => {
   if (!busy && topology && asset) requestAnimationFrame(() => requestAnimationFrame(() => { hit.value = `${asset.id}-${Date.now()}` }))
 }, { flush: 'post' })
-function locate(asset: Asset) { void router.push({ path: '/modeling', query: { tab: '738', asset: String(asset.id) } }) }
+function locate(asset: Asset) { void router.push({ path: '/modeling', query: { tab: '738', org:org.value, asset: String(asset.id) } }) }
+const drawing=ref<HTMLElement>()
+function exportSvg(){
+  const layer=drawing.value?.querySelector<HTMLElement>('.graph-layer')
+  if(!layer)return
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg')
+  const boxes=Array.from(layer.querySelectorAll<HTMLElement>('.graph-node'))
+  const x=Math.min(...boxes.map(b=>b.offsetLeft))-70,y=Math.min(...boxes.map(b=>b.offsetTop))-50
+  const w=Math.max(...boxes.map(b=>b.offsetLeft+b.offsetWidth))-x+80,h=Math.max(...boxes.map(b=>b.offsetTop+b.offsetHeight))-y+50
+  svg.setAttribute('viewBox',`${x} ${y} ${w} ${h}`)
+  const lines=layer.querySelector('svg')!.cloneNode(true) as SVGElement
+  lines.setAttribute('overflow','visible');lines.setAttribute('stroke','#77869a');lines.setAttribute('fill','none')
+  svg.append(lines)
+  for(const box of boxes){
+    const rect=document.createElementNS(svg.namespaceURI,'rect'),text=document.createElementNS(svg.namespaceURI,'text')
+    for(const [key,value] of Object.entries({x:box.offsetLeft,y:box.offsetTop,width:box.offsetWidth,height:box.offsetHeight,rx:6,fill:'white',stroke:'#b32628'}))rect.setAttribute(key,String(value))
+    text.setAttribute('x',String(box.offsetLeft+6));text.setAttribute('y',String(box.offsetTop+32));text.setAttribute('font-size','12');text.textContent=box.title
+    if(box.title.length>13){text.setAttribute('textLength','155');text.setAttribute('lengthAdjust','spacingAndGlyphs')}
+    svg.append(rect,text)
+  }
+  download(new Blob([new XMLSerializer().serializeToString(svg)],{type:'image/svg+xml'}),'eam-topology.svg')
+}
 function select(asset: Asset) { void router.replace({ query: { ...route.query, asset: String(asset.id) } }) }
 function change(asset: Asset) { return { path: '/modeling', query: { new: '1', asset: String(asset.id), domain: asset.domain } } }
 function exportJson() {
@@ -104,6 +167,9 @@ void load()
 
 <template>
   <section class="panel">
+    <div v-if="scoped" class="filter"><label>机构 <select v-model="org" :disabled="spaces.data.value.length<2"><option v-for="s in spaces.data.value" :key="s">{{ s }}</option></select></label><span v-if="!local">跨机构只读</span><span v-if="spaces.error.value">{{ spaces.error.value }}</span>
+      <template v-if="tab==='818'"><span>基线资产 {{ assets.length }} · 机构草稿 {{ draftCount }}</span><RouterLink class="link" :to="{query:{tab:'738',org}}">机构全景</RouterLink><button v-if="spaces.data.value.length>1" class="button" @click="aggregate">总部汇总</button><span v-if="summary.busy.value">汇总中…</span>{{ summary.error.value }}<span v-for="s in summary.data.value" :key="s.org">{{ s.org }} · {{ s.assets }} 项资产 / {{ s.drafts }} 份草稿</span></template>
+    </div>
     <div v-if="tab === '803'" class="panel-heading">
       <div class="button-row"><RouterLink class="button" to="/imports">咨询成果导入</RouterLink><RouterLink class="button" to="/er?tab=batches">ER 导入批次</RouterLink></div>
       <RouterLink class="link" to="/modeling?tab=813">查看生成的草稿</RouterLink>
@@ -121,7 +187,9 @@ void load()
           <select v-model="type" aria-label="资产类型"><option value="">全部类型</option><option v-for="key in types" :key="key" :value="key">{{ label(key) }}</option></select>
           <select v-if="levels.length" v-model="level" aria-label="层级"><option value="">全部层级</option><option v-for="key in levels" :key="key">{{ key }}</option></select>
           <select v-if="tab === '767'" v-model="category" aria-label="系统分类"><option value="">全部分类</option><option v-for="key in categories" :key="key">{{ key }}</option></select>
-          <label v-if="tab === '745' || tab === '755'">更新起日 <input v-model="since" type="date"></label>
+          <template v-if="tab==='745'||tab==='755'"><label>首版起日 <input v-model="since" type="date"></label><label>截至 <input v-model="until" type="date"></label><input v-model="tag" aria-label="标签" placeholder="筛选标签"></template>
+          <template v-if="tab==='738'"><button class="button" :disabled="depth<=1" @click="depth--">收起一级</button>显示至 L{{ depth }}<button class="button" :disabled="depth>=4" @click="depth++">展开一级</button></template>
+          <button v-if="topology && nodes.length && (!largeGraph || selected)" class="button" @click="exportSvg">导出 SVG</button>
           <select v-if="topology" v-model="edgeType" aria-label="关系类型"><option value="">全部关系</option><option v-for="key in relations" :key="key" :value="key">{{ label(key) }}</option></select>
           <label v-if="topology && selected && !largeGraph"><input v-model="adjacent" type="checkbox"> 仅相邻节点</label>
           <button class="button icon-button" aria-label="刷新资产" @click="load"><RefreshCw :size="16" /></button>
@@ -134,14 +202,18 @@ void load()
           <RouterLink v-if="tab === '782'" class="link" to="/it?domain=TECHNOLOGY&tab=523">组件详情</RouterLink>
         </div>
         <ResourceState :empty="!filtered.length" :message="assets.length ? '没有符合条件的资产' : '暂无已发布资产'">
+          <ModelLayers v-if="['767','782','792'].includes(tab)" :tab="tab" :assets="filtered" :all="graph.data.value.nodes" :editable="canEdit" @select="select" />
           <template v-if="tab === '745'">
+            <div class="stats"><div v-for="(value,key) in statistics" :key="key">{{ key }}<h2>{{ value }}</h2></div></div>
             <div class="panel-heading"><h2>{{ filtered.length }} 项资产 · {{ links.length }} 条域内及跨域关系</h2><RouterLink class="link" to="/reports">统计报表</RouterLink></div>
             <div class="domain-counts"><div v-for="item in counts" :key="item.key"><span>{{ domainLabels[item.key] }}</span><progress :value="item.count" :max="filtered.length" :aria-label="domainLabels[item.key]" /><strong>{{ item.count }}</strong></div></div>
           </template>
           <template v-else-if="topology">
             <div class="panel-heading"><h2>{{ nodes.length }} 项资产 · {{ visibleEdges.length }} 条关系</h2><span v-if="largeGraph && selected">当前仅显示所选资产及相邻节点</span><span v-else-if="!largeGraph && !selected">选择节点查看详情</span></div>
             <p v-if="largeGraph && !selected" class="padded muted">当前范围较大，请筛选或从下方选择资产查看相邻关系。</p>
-            <Topology v-else :nodes="nodes" :edges="visibleEdges" :selected="selected?.id" :hit="hit" @select="select" />
+            <div v-else ref="drawing"><Topology :nodes="nodes" :edges="visibleEdges" :selected="selected?.id" :hit="hit" @select="select" /></div>
+            <div v-if="tab==='738' && children.length" class="filter">下级资产<button v-for="a in children" :key="a.id" class="button" @click="depth=4;level='';type='';search='';select(a)">{{ a.name }}</button></div>
+            <div v-if="tab==='777'" class="filter"><button v-for="a in nodes.filter(n=>n.type==='INTERFACE')" :key="a.id" class="button" :title="`${a.attributes.consumer||'调用方未登记'} → ${a.attributes.provider||'提供方未登记'} · ${a.attributes.protocol||'协议未登记'} · ${a.attributes.description||a.code}`" @click="select(a)">{{ a.name }}</button></div>
             <template v-if="largeGraph && !selected">
               <div class="table-scroll"><table><thead><tr><th>资产</th><th>架构域</th><th>类型</th></tr></thead>
                 <tbody><tr v-for="a in paged" :key="a.id"><td><button class="link" @click="select(a)">{{ a.name }}</button><small>{{ a.code }}</small></td><td>{{ domainLabels[a.domain] }}</td><td>{{ label(a.type) }}</td></tr></tbody>
@@ -157,7 +229,7 @@ void load()
           <ResourceState v-else :empty="!rows.length" message="当前筛选下未发现上述问题">
             <div class="table-scroll"><table><thead><tr><th>资产 / 编码</th><th>架构域 / 类型</th><th v-if="checks">核对建议</th><th v-else-if="tab === '782'">厂商 / 版本</th><th v-else>层级 / 分类</th><th>最近更新</th><th>操作</th></tr></thead>
               <tbody><tr v-for="a in paged" :key="a.id" @dblclick="locate(a)"><td>{{ a.name }}<small>{{ a.code }}</small></td><td>{{ domainLabels[a.domain] }} · {{ label(a.type) }}</td>
-                <td v-if="checks">{{ warnings.get(a)?.join('；') }}</td><td v-else-if="tab === '782'">{{ a.attributes?.vendor || '—' }} / {{ a.attributes?.productVersion || '—' }}</td><td v-else>{{ a.attributes?.level || '—' }} / {{ a.attributes?.category || '—' }}</td>
+                <td v-if="checks" class="warning-cell">{{ warnings.get(a)?.join('；') }}</td><td v-else-if="tab === '782'">{{ a.attributes?.vendor || '—' }} / {{ a.attributes?.productVersion || '—' }}</td><td v-else>{{ a.attributes?.level || '—' }} / {{ a.attributes?.category || '—' }}</td>
                 <td>{{ time(a.updatedAt) }}</td><td><div class="button-row"><button class="link" @click="locate(a)">全景定位</button><RouterLink v-if="canEdit" class="link" :to="change(a)">发起变更</RouterLink></div></td>
               </tr></tbody></table></div>
             <Pagination v-model:page="page" v-model:page-size="pageSize" :total="rows.length" />
@@ -165,16 +237,15 @@ void load()
         </ResourceState>
       </template>
     </ResourceState>
-    <template v-if="tab === '745'">
-      <div class="panel-heading"><div><h2>变更工单</h2><p>当前机构全量统计，不随资产筛选变化。</p></div><RouterLink class="link" to="/governance?tab=changes">查看工单</RouterLink></div>
-      <ResourceState :busy="overview.busy.value" :error="overview.error.value" :empty="!Object.keys(overview.data.value.counts?.changesByStatus || {}).length" message="暂无变更统计" @retry="loadOverview">
-        <div class="filter"><span v-for="(count, status) in overview.data.value.counts?.changesByStatus" :key="status">{{ label(String(status)) }} · {{ count }}</span></div>
-      </ResourceState>
-    </template>
+    <RouterLink v-if="tab==='745' && local" class="link" to="/governance?tab=changes">查看本机构变更工单</RouterLink>
   </section>
 </template>
 
 <style scoped>
+.stats {display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));padding:16px;gap:12px}
+.stats div {padding:14px;border:1px solid var(--line);border-radius:8px;color:var(--muted)}
+.stats h2 {margin-top:10px;color:var(--ink)}
+.warning-cell {color:#ad241f;white-space:normal;max-width:38em}
 .domain-counts { display: grid; gap: 16px; padding: 16px; }
 .domain-counts div { display: grid; grid-template-columns: 6em 1fr 4em; gap: 12px; align-items: center; }
 .domain-counts progress { width: 100%; accent-color: var(--action); }

@@ -326,6 +326,7 @@ class CoreController {
     @GetMapping("/reporting/exports")
     ResponseEntity<byte[]> export(@RequestParam String kind) {
         var report = reports.export(Access.user(), kind);
+        data.audit(Access.user(), "REPORT_EXPORTED", "REPORT", CoreData.id(), java.util.Map.of("kind", report.kind()));
         return ResponseEntity.ok().contentType(new MediaType("text", "csv", StandardCharsets.UTF_8))
                 .header(HttpHeaders.CACHE_CONTROL, "no-store")
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()

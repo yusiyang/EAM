@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InboxAlert from './InboxAlert.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Bell, Building2, ChevronDown, LogOut, Menu, Plus, X } from 'lucide-vue-next'
@@ -37,7 +38,34 @@ const hiddenKeys = ref<string[]>(readStorage<string[]>('eam.nav.hidden', []).fil
 const shortcuts = ref<Shortcut[]>(readStorage('eam.nav.shortcuts', defaultShortcuts))
 const expanded = ref<string[]>([])
 const expandedNested = ref<string[]>([])
-const visibleModules = computed(() => modules.filter(module => !hiddenKeys.value.includes(module.key)))
+const menus = ref<string[]>([])
+const menuError = ref('')
+const allowedModules = computed(() => modules.filter(module => menus.value.includes(module.key)))
+const visibleModules = computed(() => allowedModules.value.filter(module => !hiddenKeys.value.includes(module.key)))
+const permitted = (to: string) => {
+  const path = router.resolve(to).path
+  const module = destinations.find(d => d.target.fullPath === to)?.module ?? modules.find(m => router.resolve(m.path).path === path)
+  return menus.value.includes(module?.key ?? (path.startsWith('/er') || path === '/imports' ? 'modeling' : 'business'))
+}
+const allowedShortcuts = computed(() => shortcuts.value.filter(item => permitted(item.to)))
+watch(user, async (actor, _, cleanup) => {
+  menus.value = []
+  menuError.value = ''
+  if (!actor) return
+  let active = true, timer = 0
+  cleanup(() => { active = false; clearTimeout(timer) })
+  try {
+    const grant = actor.role==='ADMIN' ? {} as {menus?:string[];until?:string} : await api<{menus?:string[];until?:string}>('/session/resources')
+    if (!active) return
+    menus.value = grant.menus ?? modules.map(m => m.key)
+    function expire() {
+      const left = Date.parse(grant.until!) - Date.now()
+      if (left > 0) timer = window.setTimeout(expire, Math.min(left, 2147483647))
+      else menus.value = []
+    }
+    if (grant.until) expire()
+  } catch (e) { if (active) menuError.value = e instanceof Error ? e.message : '无法加载菜单权限' }
+}, { immediate:true })
 const allEntries = computed(() => {
   const entries: { key: string; label: string; to: string }[] = []
   const walk = (items: NavChild[], moduleKey: string, prefix: string, pathKey: string) => {
@@ -47,12 +75,12 @@ const allEntries = computed(() => {
       if (item.children?.length) walk(item.children, moduleKey, `${prefix} / ${item.label}`, `${pathKey}:${item.key}`)
     }
   }
-  for (const module of modules) {
+  for (const module of allowedModules.value) {
     entries.push({ key: `module:${module.key}`, label: module.label, to: module.path })
     if (module.children?.length) walk(module.children, module.key, module.label, '')
   }
   for (const item of [...defaultShortcuts, { id: 'crud', label: 'CRUD矩阵', to: '/business?tab=entity&view=crud' }, { id: 'er', label: 'ER 图导入批次', to: '/er?tab=batches' }]) {
-    if (!entries.some(entry => entry.to === item.to)) entries.push({ key: item.id, label: item.label, to: item.to })
+    if (permitted(item.to) && !entries.some(entry => entry.to === item.to)) entries.push({ key: item.id, label: item.label, to: item.to })
   }
   return entries
 })
@@ -160,6 +188,7 @@ async function signOut() {
   <RouterView v-if="route.path === '/login' || !user" />
   <div v-else class="app-shell">
     <div v-if="apiBusy > 0" class="global-loading-bar" aria-hidden="true"></div>
+    <InboxAlert :key="user.id" />
     <a class="skip" href="#workspace">跳到主内容</a>
     <header class="top-nav">
       <RouterLink to="/workbench" class="top-brand">
@@ -201,13 +230,13 @@ async function signOut() {
               <button class="nav-text-btn" :class="{ active: editingNav }" @click="editingNav = !editingNav">{{ editingNav ? '完成' : '编辑' }}</button>
             </div>
           </div>
-          <div v-for="item in shortcuts" :key="item.id" class="nav-shortcut">
+          <div v-for="item in allowedShortcuts" :key="item.id" class="nav-shortcut">
             <RouterLink :to="item.to" class="nav-shortcut-link" :class="{ active: route.fullPath === item.to }" @click="railOpen = false">
               <span class="nav-dot"></span><span>{{ item.label }}</span>
             </RouterLink>
             <button v-if="editingNav" class="nav-remove" :aria-label="`删除快捷入口 ${item.label}`" @click="removeShortcut(item.id)"><X :size="13" /></button>
           </div>
-          <p v-if="!shortcuts.length" class="rail-empty">暂无快捷入口，点击“管理”添加。</p>
+          <p v-if="!allowedShortcuts.length" class="rail-empty">暂无快捷入口，点击“管理”添加。</p>
         </section>
 
         <section class="nav-section modules-section">
@@ -253,7 +282,9 @@ async function signOut() {
             <span v-if="active.item.children">{{ active.item.label }}</span>
             <strong>{{ active.leaf.label }}</strong>
           </div>
-          <RouterView v-slot="{ Component, route: current }">
+          <p v-if="menuError" role="alert">{{ menuError }}</p>
+          <p v-else-if="!menus.length || !(active ? menus.includes(active.module.key) : permitted(route.fullPath))" role="status">当前账号未获得此菜单的访问权限。</p>
+          <RouterView v-else v-slot="{ Component, route: current }">
             <component :is="Component" :key="current.path" />
           </RouterView>
         </main>
@@ -269,18 +300,18 @@ async function signOut() {
         <div class="nav-modal-body">
           <h3>功能模块</h3>
           <div class="nav-module-checks">
-            <label v-for="module in modules" :key="module.key" class="nav-check">
+            <label v-for="module in allowedModules" :key="module.key" class="nav-check">
               <input type="checkbox" :checked="!hiddenKeys.includes(module.key)" @change="toggleModule(module.key, ($event.target as HTMLInputElement).checked)" />
               <component :is="module.icon" :size="15" /><span>{{ module.label }}</span>
             </label>
           </div>
           <div class="nav-modal-subhead"><h3>快捷入口</h3><button class="nav-text-btn" @click="resetShortcuts">恢复默认</button></div>
           <div class="quick-manage-list">
-            <div v-for="item in shortcuts" :key="item.id" class="quick-manage-item">
+            <div v-for="item in allowedShortcuts" :key="item.id" class="quick-manage-item">
               <span>{{ item.label }}</span><small>{{ item.to }}</small>
               <button class="nav-text-btn danger" @click="removeShortcut(item.id)">删除</button>
             </div>
-            <p v-if="!shortcuts.length" class="muted">暂无快捷入口。</p>
+            <p v-if="!allowedShortcuts.length" class="muted">暂无快捷入口。</p>
           </div>
           <div class="quick-add-row">
             <select v-model="addShortcutKey" aria-label="选择要添加的模块或子菜单">

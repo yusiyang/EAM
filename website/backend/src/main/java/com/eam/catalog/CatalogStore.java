@@ -128,12 +128,21 @@ class CatalogStore {
                JsonNode evidence, Item before, Item after, Instant at) {
         jdbc.update("""
                 INSERT INTO eam_catalog_audit (org_id, collection, record_id, actor_id, actor_name, action,
-                    comment_text, evidence_json, before_json, after_json, revision, occurred_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    comment_text, evidence_json, before_json, after_json, revision, occurred_at, client_ip, page_path)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, orgId, collection, after.id(), actor == null ? "system" : actor.id(),
                 actor == null ? "Report scheduler" : actor.displayName(), action, comment,
                 evidence == null ? null : evidence.toString(), before == null ? null : json.valueToTree(before).toString(),
-                json.valueToTree(after).toString(), after.revision(), timestamp(at));
+                json.valueToTree(after).toString(), after.revision(), timestamp(at),
+                com.eam.support.AuditContext.ip(), com.eam.support.AuditContext.page());
+        if (RISKS.equals(collection) && !"CLOSED".equals(after.status())) {
+            boolean high = List.of("HIGH","CRITICAL").contains(after.data().path("severity").asText(""));
+            jdbc.update("""
+                INSERT INTO eam_inbox(org_id,user_id,message_key,category,title,destination,urgent,occurred_at)
+                SELECT org_id,id,?,'RISK',?,?,?,? FROM eam_user WHERE org_id=? AND active=true
+                """, "risk:"+after.id()+":"+after.revision(),(high?"高风险 · ":"风险提醒 · ")+after.name(),
+                    "/workbench?tab=risks&risk="+after.id(),high,timestamp(at),orgId);
+        }
     }
 
     List<Audit> audit(String orgId, String collection, String id, int limit, int offset) {

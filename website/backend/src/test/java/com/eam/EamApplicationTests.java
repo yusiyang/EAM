@@ -12,6 +12,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.OffsetDateTime;
 import java.util.Map;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -216,6 +217,30 @@ class EamApplicationTests {
                 VALUES (?, ?, ?, 'Test project', 'IMPLEMENTING', '', '{}', 1, ?)
                 """, id, orgId, "PROJECT-" + id, OffsetDateTime.now());
         return id;
+    }
+
+    @Test
+    void personalLedgerIsScopedAndReadIsIdempotent() throws Exception {
+        String designer=login("designer"), reviewer=login("reviewer"), other=login("other-viewer");
+        String prefs=API+"/workbench/preferences/workspace";
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(prefs)
+                .header(HttpHeaders.AUTHORIZATION, designer).contentType(MediaType.APPLICATION_JSON).content("{\"layout\":1}"))
+                .andExpect(status().isOk());
+        for (String token:List.of(reviewer,other)) mvc.perform(get(prefs).header(HttpHeaders.AUTHORIZATION,token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.layout").doesNotExist());
+        mvc.perform(get(API+"/workbench/history?keyword=PREFERENCE_SAVED").header(HttpHeaders.AUTHORIZATION,designer))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].ip").isNotEmpty());
+        var meeting=Map.of("title","review-test","at",OffsetDateTime.now().plusDays(1).toString());
+        request(designer,"/workbench/meetings",meeting).andExpect(status().isForbidden());
+        request(reviewer,"/workbench/meetings",meeting).andExpect(status().isOk());
+        var inbox=response(mvc.perform(get(API+"/workbench/messages?category=MEETING&unread=true")
+                .header(HttpHeaders.AUTHORIZATION,reviewer)).andExpect(status().isOk()));
+        var keys=List.of(inbox.get(0).get("id").asText());
+        int index=0;
+        for (String token:List.of(other,designer,reviewer,reviewer)) {
+            var result=response(request(token,"/workbench/messages/read",keys).andExpect(status().isOk()));
+            assertThat(result.get("count").asInt()).isEqualTo(index++==2?1:0);
+        }
     }
 
     private JsonNode newDraft(String token, String code, String name) throws Exception {

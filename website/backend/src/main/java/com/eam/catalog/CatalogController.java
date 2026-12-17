@@ -26,8 +26,11 @@ import org.springframework.web.bind.annotation.RestController;
 class CatalogController {
     private final CatalogService service;
 
-    CatalogController(CatalogService service) {
+    private final ProjectDetailsController projectDetails;
+
+    CatalogController(CatalogService service, ProjectDetailsController projectDetails) {
         this.service = service;
+        this.projectDetails = projectDetails;
     }
 
     @GetMapping("/projects")
@@ -53,7 +56,7 @@ class CatalogController {
 
     @PostMapping("/projects/{id}/actions")
     Item projectAction(@PathVariable String id, @RequestBody JsonNode body) {
-        return service.action(PROJECT, id, body, null);
+        return projectDetails.action(id, CatalogValidation.object(body, "action"));
     }
 
     @GetMapping("/projects/{id}/audit")

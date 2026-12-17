@@ -52,6 +52,20 @@ for (const [username, displayName, role] of [
 const designer = await login(`${SEED_PREFIX}.designer`, SEED_PASSWORD);
 const reviewer = await login(`${SEED_PREFIX}.reviewer`, SEED_PASSWORD);
 
+let secondReviewer;
+async function reviewChange(change, comment) {
+  const decide = auth => api(`/governance/changes/${change.id}/decisions`, {
+    method: 'POST', auth, body: { decision: 'APPROVE', comment, round: change.round },
+  });
+  const result = await decide(reviewer);
+  if (result.status !== 'PENDING_REVIEW') return result;
+  const { EAM_SECOND_REVIEWER, EAM_SECOND_REVIEWER_PASSWORD } = process.env;
+  assert.ok(EAM_SECOND_REVIEWER && EAM_SECOND_REVIEWER_PASSWORD,
+    '当前工单等待下一位评审人，请使用 EAM_SECOND_REVIEWER 与 EAM_SECOND_REVIEWER_PASSWORD 配置独立测试账号');
+  secondReviewer ??= await login(EAM_SECOND_REVIEWER, EAM_SECOND_REVIEWER_PASSWORD);
+  return decide(secondReviewer);
+}
+
 const assetCache = new Map();
 async function loadAssets() {
   for (const domain of ['BUSINESS', 'APPLICATION', 'DATA', 'TECHNOLOGY', 'INTEGRATION']) {
@@ -85,10 +99,7 @@ async function publishAsset(spec, existing) {
     method: 'POST', auth: designer,
     body: { draftId: draft.id, draftRevision: edited.revision, reason: `演示数据：${spec.name}` },
   });
-  let decided = await api(`/governance/changes/${change.id}/decisions`, {
-    method: 'POST', auth: reviewer,
-    body: { decision: 'APPROVE', comment: '演示数据初始化审批通过', round: change.round },
-  });
+  let decided = await reviewChange(change, '演示数据初始化审批通过');
   for (let attempt = 0; attempt < 20 && !decided.baselineId; attempt++) {
     if (decided.status === 'RELEASE_FAILED') {
       decided = await api(`/governance/changes/${change.id}/retry`, { method: 'POST', auth: reviewer });
@@ -310,10 +321,7 @@ if (!projectChangeExists) {
     method: 'POST', auth: designer,
     body: { draftId: draft.id, draftRevision: draft.revision, reason: '项目实施变更：信贷核心接口治理与限流调整', projectId: pj1.id },
   });
-  await api(`/governance/changes/${change.id}/decisions`, {
-    method: 'POST', auth: reviewer,
-    body: { decision: 'APPROVE', comment: '项目变更评审通过', round: change.round },
-  });
+  await reviewChange(change, '项目变更评审通过');
 }
 
 const gate1 = await ops('project-gates', 'DEMO-GATE-003', '核心信贷立项预审门禁', '核心信贷项目立项架构预审',

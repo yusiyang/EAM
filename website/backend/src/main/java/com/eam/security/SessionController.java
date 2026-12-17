@@ -19,8 +19,24 @@ import java.util.List;
 class SessionController {
     private final Accounts accounts;
 
-    SessionController(Accounts accounts) {
+    private final AdministrationStore administration;
+
+    SessionController(Accounts accounts, AdministrationStore administration) {
         this.accounts = accounts;
+        this.administration = administration;
+    }
+
+    @GetMapping("/session/resources")
+    java.util.Map<String,Object> resources() {
+        var actor = Access.user();
+        if (actor.role().equals("ADMIN")) return java.util.Map.of();
+        for (var entry : administration.entries(actor.orgId(),"grant",actor.id())) {
+            var grant = entry.fields();
+            if (grant.get("role").isBlank()) break;
+            var role = administration.get(actor.orgId(),"role",grant.get("role")).fields();
+            return java.util.Map.of("menus", role.get("menus").split(","), "until", grant.get("until"));
+        }
+        return java.util.Map.of();
     }
 
     record Credentials(String username, String password) {}

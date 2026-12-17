@@ -5,9 +5,10 @@ import { titles } from '../navigation'
 import FeatureView from '../FeatureView.vue'
 import CrudMatrix from '../CrudMatrix.vue'
 import type { Collection } from '../fields'
+import BusinessStudio from '../BusinessStudio.vue'
 
 interface Tab { key: string; title: string; description: string; types?: string[]; collections?: Collection[]; graph?: boolean; diff?: boolean }
-type EntityView = 'ledger' | 'crud'
+type EntityView = 'ledger' | 'relations' | 'crud'
 
 const route = useRoute(), router = useRouter()
 const tabs: Tab[] = [
@@ -27,19 +28,20 @@ const tabs: Tab[] = [
 ]
 const entityViews: { key: EntityView; title: string }[] = [
   { key: 'ledger', title: '对象列表' },
+  { key: 'relations', title: '关系画布' },
   { key: 'crud', title: 'CRUD矩阵' },
 ]
 const active = computed(() => {
   const requested = route.query.tab === 'crud' ? 'entity' : route.query.tab
   return tabs.find(tab => tab.key === requested) || tabs[0]
 })
-const entityView = computed<EntityView>(() => route.query.tab === 'crud' || (route.query.tab === 'entity' && route.query.view === 'crud') ? 'crud' : 'ledger')
+const entityView = computed<EntityView>(() => route.query.tab === 'crud' || (route.query.tab === 'entity' && route.query.view === 'crud') ? 'crud' : route.query.view === 'relations' ? 'relations' : 'ledger')
 function changeEntityView(view: EntityView) {
-  void router.replace({ query: { tab: 'entity', view } })
+  void router.replace({ query: { ...route.query, tab: 'entity', view } })
 }
 watch(() => route.fullPath, () => {
   if (route.query.tab === 'crud') void router.replace({ query: { ...route.query, tab: 'entity', view: 'crud' } })
-  else if (route.query.tab === 'entity' && route.query.view !== 'ledger' && route.query.view !== 'crud') void router.replace({ query: { ...route.query, view: 'ledger' } })
+  else if (route.query.tab === 'entity' && !entityViews.some(v => v.key === route.query.view)) void router.replace({ query: { ...route.query, view: 'ledger' } })
 }, { immediate: true })
 </script>
 
@@ -60,6 +62,7 @@ watch(() => route.fullPath, () => {
     <RouterLink class="button" to="/er?tab=diagrams">ER 图纸台账</RouterLink>
   </div>
   <CrudMatrix v-if="active.key === 'entity' && entityView === 'crud'" />
+  <BusinessStudio v-else-if="!['requirements','stakeholders'].includes(active.key)" :key="active.key" :tab="active.key" :title="active.title" :types="active.types || []" :relations="entityView === 'relations'" />
   <FeatureView v-else :key="active.key === 'entity' ? 'entity-ledger' : active.key" :title="active.title" :description="active.description" domain="BUSINESS" :types="active.types ? [...active.types] : []" :collections="active.collections ? [...active.collections] : []" :graph="!!active.graph" :diff="!!active.diff" :new-type="active.types?.[0] || ''" />
 </template>
 

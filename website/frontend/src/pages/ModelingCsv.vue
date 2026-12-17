@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { Download, Upload } from 'lucide-vue-next'
-import { api, user, download, errorText, getList, isData, segment, type Data, type Domain, type Draft, type GraphData, type Id } from '../api'
+import { api, user, download, errorText, getList, isData, type Data, type Domain, type Draft, type GraphData, type Id } from '../api'
 import { domainTypes } from '../fields'
 import { domainLabels, label } from '../ui'
 
@@ -20,13 +20,10 @@ function saveCsv(name: string, rows: string[][]) {
   const csv = [headers, ...rows].map(row => row.map(csvCell).join(',')).join('\r\n')
   download(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }), name)
 }
-function template() {
-  const target = props.graph.nodes[0]
-  saveCsv('eam-import-template.csv', [
-    ['业务架构','DOMAIN','BD-DEMO','示例业务领域','零售信贷部','含逗号, 和"引号"','{"level":"L1"}','',''],
-    ['APPLICATION','SYSTEM','APP-DEMO','示例应用系统','科技部','','{}',target ? 'RELATES_TO' : '',target ? key(target.domain, target.code) : ''],
-  ])
-}
+function template() { saveCsv('eam-import-template.csv', []) }
+const format=ref('csv')
+function json(name:string,value:unknown){download(new Blob([JSON.stringify(value,null,2)],{type:'application/json'}),name)}
+function exportLog(){json('eam-model-log.json',preview.value.rows.map(row=>({line:row.line,code:row.id,errors:row.errors,result:results.value.get(row.id)?.message,draft:results.value.get(row.id)?.draft?.id})))}
 function exportAssets() {
   const assets = new Map(props.graph.nodes.map(a => [String(a.id), key(a.domain, a.code)]))
   const outgoing = new Map<string, { type: string; target: string }[]>()
@@ -155,11 +152,7 @@ async function run() {
           results.value.set(row.id, { message: '已有同域编码草稿，请在我的草稿中核对', done: false })
           continue
         }
-        draft ??= await api<Draft>('/modeling/drafts', { method: 'POST', body: row.body })
-        if (row.relations.length) {
-          const { id, revision } = draft
-          await api(`/modeling/drafts/${segment(id)}`, { method: 'PATCH', revision, body: { revision, relations: row.relations } })
-        }
+        draft = await api<Draft>('/modeling/workspace/drafts', { method: 'POST', body: {draft:row.body,relations:row.relations} })
         results.value.set(row.id, { draft, done: true, message: row.relations.length ? '草稿及关系已保存' : '草稿已创建' })
       } catch (e) {
         results.value.set(row.id, { draft, done: false, message: `${draft ? '草稿已创建，关系保存失败' : '创建失败'} · ${errorText(e)}` })
@@ -174,7 +167,8 @@ function reset() { source.value = ''; failure.value = ''; results.value.clear() 
 <template>
   <button class="button" @click="template"><Download :size="16" />下载模板</button>
   <button v-if="user?.role === 'ADMIN' || user?.role === 'DESIGNER'" class="button" :disabled="disabled" @click="open = true"><Upload :size="16" />批量导入</button>
-  <button class="button" :disabled="disabled || !graph.nodes.length" title="导出全部生效资产及出向关系" @click="exportAssets"><Download :size="16" />导出资产</button>
+  <select v-model="format" aria-label="批量导出格式"><option value="csv">CSV 台账</option><option value="json">JSON 模型及关系</option><option value="diagram">JSON 内嵌 ER 与流程图</option></select>
+  <button class="button" :disabled="disabled || !graph.nodes.length" @click="format==='csv'?exportAssets():json('eam-models.json',format==='json'?graph:graph.nodes.filter(a=>a.attributes.flow || a.attributes.er))"><Download :size="16" />批量导出</button>
   <el-dialog v-model="open" title="咨询成果批量导入" width="min(980px, 94vw)" :show-close="!busy" :close-on-click-modal="false" :close-on-press-escape="!busy">
     <p>仅创建新草稿，跳过错误行，不覆盖正式版本。属性填 JSON 对象，责任人和描述列优先。</p>
     <p class="muted">关系目标须已发布，填写编码或 APPLICATION:APP-01。多条关系按顺序用分号分隔，如 SUPPORTS;CALLS。</p>
@@ -182,6 +176,7 @@ function reset() { source.value = ''; failure.value = ''; results.value.clear() 
     <textarea v-model="source" rows="4" aria-label="CSV 内容" :disabled="busy || !!results.size" placeholder="粘贴带表头的 UTF-8 CSV 或选择文件" @input="failure = ''"></textarea>
     <p v-if="failure || preview.error" role="alert" class="problem">{{ failure || preview.error }}</p>
     <template v-if="preview.rows.length">
+      <progress v-if="valid.length" :value="results.size" :max="valid.length" aria-label="已处理行数"/><button class="link" @click="exportLog">下载校验与执行日志</button>
       <p role="status">预览 {{ preview.rows.length }} 行 · 校验错误 {{ preview.rows.length - valid.length }} · 待导入 {{ pending.length - failed }} · 成功 {{ valid.length - pending.length }} · 失败 {{ failed }}</p>
       <div class="table-scroll preview"><table><thead><tr><th>行号</th><th>架构域 / 类型</th><th>名称 / 编码</th><th>属性 / 关系目标</th><th>校验与导入结果</th></tr></thead>
         <tbody><tr v-for="row in preview.rows" :key="row.line">
