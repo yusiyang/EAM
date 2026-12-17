@@ -15,6 +15,10 @@ const spec = computed(() => operations[props.collection])
 const endpoint = computed(() => props.collection === 'projects' ? '/projects' : `/operations/${props.collection}`)
 const { data: rows, busy, error, load } = useResource<RecordRow[]>([])
 const detail = useResource<RecordRow | null>(null)
+const jobs = useResource<RecordRow[]>([])
+function loadJobs(row: RecordRow) {
+  return jobs.load(() => getList(`/operations/report-schedules/${segment(row.id)}/jobs`))
+}
 const catalog = useResource<Definition[]>([])
 const projectFields = ['sourceSystem', 'sourceId', 'department', 'businessDomain', 'objective', 'plannedStart', 'plannedEnd']
 const definition = computed<Definition | undefined>(() => props.collection === 'projects' ? {
@@ -83,6 +87,7 @@ function populate(row: RecordRow | null) {
 function create() { current.value = null; mode.value = 'create'; populate(null); open.value = true }
 async function view(row: RecordRow) {
   current.value = row; mode.value = 'view'; failure.value = ''; open.value = true
+  if (props.collection === 'report-schedules') void loadJobs(row)
   await detail.load(() => api<RecordRow>(`${endpoint.value}/${segment(row.id)}`))
   if (detail.data.value && sameId(detail.data.value.id, row.id) && sameId(current.value?.id, row.id)) { current.value = detail.data.value; populate(current.value) }
 }
@@ -157,6 +162,14 @@ async function act() {
       <template v-if="current">
         <div class="detail-meta"><Status :value="current.status" /><span>{{ current.code }}</span><span>修订 {{ current.revision ?? '—' }}</span><span>更新于 {{ time(current.updatedAt) }}</span></div>
         <p v-if="current.description">{{ current.description }}</p><RecordData :value="current.data" :fields="fieldLabels(fields)" />
+        <template v-if="collection === 'report-schedules'">
+          <div class="panel-heading"><h3>最近 100 条调度记录</h3><button class="button" :disabled="jobs.busy.value" @click="loadJobs(current)">刷新记录</button></div>
+          <ResourceState :busy="jobs.busy.value" :error="jobs.error.value" :empty="!jobs.data.value.length" message="暂无调度记录" @retry="loadJobs(current)">
+            <div class="table-scroll"><table><thead><tr><th>计划时间</th><th>触发方式</th><th>状态</th><th>入队时间</th></tr></thead>
+              <tbody><tr v-for="job in jobs.data.value" :key="job.id"><td>{{ time(job.scheduledFor) }}</td><td>{{ label(job.triggerType) }}</td><td><Status :value="job.status" /></td><td>{{ time(job.createdAt) }}</td></tr></tbody>
+            </table></div>
+          </ResourceState>
+        </template>
         <div v-if="editable" class="dialog-actions"><button class="button" :disabled="saving" @click="edit(current)">编辑记录</button></div>
         <form v-if="availableActions.length" class="action-form" @submit.prevent="act">
           <h3>流程操作</h3><label class="field"><span>操作</span><select v-model="action" required :disabled="saving"><option value="">选择操作</option><option v-for="item in availableActions" :key="item.action" :value="item.action">{{ actionLabels[item.action] || item.action }}</option></select></label>

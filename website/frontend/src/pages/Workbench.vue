@@ -1,5 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { titles } from '../navigation'
+import type { Asset } from '../api'
+import GovernanceAnalysis from './GovernanceAnalysis.vue'
+import FilteredLedger from './FilteredLedger.vue'
 import { useRoute } from 'vue-router'
 import type { EChartsOption } from 'echarts'
 import {
@@ -56,12 +60,11 @@ const kpis = computed(() => domains.map(domain => ({
 })))
 const openRisks = computed(() => risks.value.filter(risk => !['CLOSED'].includes(String(risk.status))))
 const riskCounts = computed(() => ({
-  high: openRisks.value.filter(risk => risk.data?.severity === 'HIGH').length,
+  high: openRisks.value.filter(risk => severityRank(risk) >= 3).length,
   medium: openRisks.value.filter(risk => risk.data?.severity === 'MEDIUM').length,
   low: openRisks.value.filter(risk => risk.data?.severity === 'LOW').length,
 }))
 const topRisks = computed(() => [...openRisks.value].sort((a, b) => severityRank(b) - severityRank(a)).slice(0, 3))
-const refresh = ref(0)
 const baselines = ref<RecordRow[]>([]), remediations = ref<RecordRow[]>([])
 const reviewer = computed(() => user.value?.role === 'REVIEWER')
 const catalogReviewer = computed(() => reviewer.value || user.value?.role === 'ADMIN')
@@ -98,12 +101,21 @@ const approvalRows = computed(() => {
   if (approvalTab.value === 'returned') return returnedChanges.value
   return changes.value.filter(change => sameId(change.authorId, user.value?.id))
 })
-const myAudit = computed(() => audit.value.filter(row => row.actor === user.value?.displayName || row.actor === user.value?.username).slice(0, 5))
+const myAudit = computed(() => audit.value.filter(row => sameId(row.actorId, user.value?.id)))
+const personalKey = `eam.workbench.${user.value?.id}`
+function local<T>(name: string, fallback: T): T {
+  try { return JSON.parse(localStorage.getItem(`${personalKey}.${name}`) || 'null') ?? fallback } catch { return fallback }
+}
+const readIds = ref(local<string[]>('read', []))
+function markRead(ids: string[]) {
+  readIds.value = [...new Set([...readIds.value, ...ids])]
+  localStorage.setItem(`${personalKey}.read`, JSON.stringify(readIds.value))
+}
 const messages = computed(() => [
-  ...(messagePrefs.value.change ? returnedChanges.value.slice(0, 2).map(change => ({ id: String(change.id), title: `${change.name || change.id} 已退回`, at: change.createdAt, to: `/governance?change=${change.id}`, tone: 'warning' as const })) : []),
-  ...(messagePrefs.value.risk ? openRisks.value.filter(risk => risk.data?.severity === 'HIGH').slice(0, 2).map(risk => ({ id: String(risk.id), title: `${risk.name || risk.code} 高风险待处置`, at: risk.updatedAt, to: '/governance?tab=risks', tone: 'danger' as const })) : []),
-  ...(messagePrefs.value.change ? pendingChanges.value.slice(0, 2).map(change => ({ id: String(change.id), title: `${change.name || change.id} 等待评审`, at: change.createdAt, to: `/governance?change=${change.id}`, tone: 'info' as const })) : []),
-].slice(0, 5))
+  ...(messagePrefs.value.risk ? openRisks.value.filter(risk => severityRank(risk) >= 3).map(risk => ({ id: `risk-${risk.id}-${risk.updatedAt}`, type: '风险预警', title: `${risk.name || risk.code} ${label(risk.data?.severity)}风险待处置`, at: risk.updatedAt, to: '/governance?tab=risks', tone: 'danger' })) : []),
+  ...(messagePrefs.value.change ? returnedChanges.value.map(change => ({ id: `return-${change.id}-${change.round}`, type: '退回提醒', title: `${change.name || change.id} 已退回`, at: change.createdAt, to: `/governance?change=${change.id}`, tone: 'warning' })) : []),
+  ...(messagePrefs.value.change ? pendingApprovals.value.map(item => ({ id: `pending-${item.source}-${item.id}-${item.round}`, type: '待审批', title: `${item.title} 等待评审`, at: item.createdAt, to: item.link, tone: 'info' })) : []),
+])
 const feed = computed(() => audit.value.slice(0, 6))
 const progressRows = computed(() => projects.value.slice(0, 5).map(project => {
   const linked = changes.value.filter(change => sameId(change.projectId, project.id))
@@ -114,9 +126,49 @@ const progressRows = computed(() => projects.value.slice(0, 5).map(project => {
     summary: linked.length ? `已发布 ${released}/${linked.length}` : '暂无可见关联变更',
   }
 }))
-const pendingTab = computed(() => route.query.tab === 'pending')
+const headings: Record<string, string> = { overview: titles[299], risks: titles[306], pending: titles[311], workspace: titles[316], progress: titles[321], history: titles[326], messages: titles[331] }
+const tab = computed(() => Object.hasOwn(headings, String(route.query.tab)) ? String(route.query.tab) : 'overview')
+const assets = ref<Asset[]>([])
+const sections = { risk: '风险预警', todo: '我的待办', message: '消息通知', history: '我的操作', space: '我的空间' }
+const order = ref(local('order', Object.keys(sections)))
+const dragging = ref('')
+function move(key: string, target: number) {
+  if (!key || target < 0 || target >= order.value.length) return
+  order.value = order.value.filter(item => item !== key)
+  order.value.splice(target, 0, key)
+  localStorage.setItem(`${personalKey}.order`, JSON.stringify(order.value))
+}
+const groups = ref(local<Record<string,string[]>>('groups', {}))
+const selectedFavorites = ref<string[]>([]), groupName = ref(''), group = ref('')
+function assignGroup() {
+  const name = groupName.value.trim() || group.value
+  const ids = selectedFavorites.value
+  for (const key of Object.keys(groups.value)) groups.value[key] = groups.value[key].filter(id => !ids.includes(id))
+  if (name) groups.value = { ...groups.value, [name]: [...(Object.hasOwn(groups.value,name) ? groups.value[name] : []), ...ids] }
+  groupName.value = ''; group.value = name; selectedFavorites.value = []
+  localStorage.setItem(`${personalKey}.groups`, JSON.stringify(groups.value))
+}
+function resetLayout() {
+  localStorage.removeItem('eam.dash.layout'); localStorage.removeItem(`${personalKey}.order`)
+  layout.value = loadLayout(); order.value = Object.keys(sections)
+}
+const listTab = ref('pending')
+const listTabs = { pending: '待我审批', mine: '我提交的', returned: '退回给我', done: '已发布' }
+const pendingList = computed<ApprovalItem[]>(() => {
+  if (listTab.value === 'pending') return pendingApprovals.value
+  const rows = listTab.value === 'returned' ? returnedChanges.value : changes.value.filter(row =>
+    listTab.value === 'done' ? row.status === 'RELEASED' : sameId(row.authorId, user.value?.id))
+  return rows.map(row => ({ id: String(row.id), source: 'CHANGE', title: String(row.name || row.reason || row.id), status: String(row.status),
+    author: String(row.author || ''), createdAt: row.createdAt ? String(row.createdAt) : undefined, round: String(row.round ?? ''), link: `/governance?change=${segment(row.id)}` }))
+})
+function approvalCells(item: ApprovalItem) {
+  const scale = item.source === 'CHANGE' ? '1 项资产变更' : `${item.itemCount ?? '—'} 项 / ${item.linkCount ?? '—'} 关系 / ${item.issueCount ?? '—'} 问题`
+  return [item.id, sourceLabel(item.source), item.title, label(item.status), item.author, item.round, scale, item.createdAt]
+}
+watch(tab, () => { if (!batchBusy.value) approvalOpen.value = false })
 
 const donutOption = computed<EChartsOption>(() => ({
+  toolbox: { feature: { saveAsImage: {} } },
   tooltip: { trigger: 'item', formatter: '{b}：{c}（{d}%）' },
   legend: { bottom: 0, icon: 'circle', itemWidth: 9, itemHeight: 9, textStyle: { color: '#7a8699', fontSize: 12 } },
   color: ['#f58220', '#ffa940', '#ffc069', '#ffd8a8', '#ffe7ba'],
@@ -142,7 +194,8 @@ const trendOption = computed<EChartsOption>(() => {
     }).length)
   }
   return {
-    tooltip: { trigger: 'axis' },
+    toolbox: { feature: { saveAsImage: {} } },
+  tooltip: { trigger: 'axis' },
     legend: { top: 0, right: 0, icon: 'circle', itemWidth: 8, itemHeight: 8, textStyle: { color: '#7a8699', fontSize: 12 } },
     grid: { left: 34, right: 12, top: 30, bottom: 24 },
     xAxis: { type: 'category', data: months.map(month => month.label), axisLine: { lineStyle: { color: '#e5e8ee' } }, axisLabel: { color: '#7a8699' } },
@@ -155,10 +208,10 @@ const trendOption = computed<EChartsOption>(() => {
 })
 
 function severityRank(risk: RecordRow) {
-  return ({ HIGH: 3, MEDIUM: 2, LOW: 1 } as Record<string, number>)[String(risk.data?.severity)] ?? 0
+  return ({ CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1 } as Record<string, number>)[String(risk.data?.severity)] ?? 0
 }
 function severityTone(severity: unknown) {
-  return severity === 'HIGH' ? 'danger' : severity === 'MEDIUM' ? 'warning' : 'info'
+  return severity === 'HIGH' || severity === 'CRITICAL' ? 'danger' : severity === 'MEDIUM' ? 'warning' : 'info'
 }
 const batchNotice = ref(''), comment = ref('')
 function resetBatch() {
@@ -167,9 +220,9 @@ function resetBatch() {
 function loadLayout(): Record<string, boolean> {
   try {
     const value = JSON.parse(localStorage.getItem('eam.dash.layout') || '{}')
-    return { risk: true, todo: true, message: true, space: true, ...value }
+    return { history: true, risk: true, todo: true, message: true, space: true, ...value }
   } catch {
-    return { risk: true, todo: true, message: true, space: true }
+    return { history: true, risk: true, todo: true, message: true, space: true }
   }
 }
 function toggleMessage(key: string, value: boolean) {
@@ -213,22 +266,27 @@ const assetLink = (item: { id: string; domain: string }) =>
   item.domain === 'BUSINESS' ? `/business?asset=${encodeURIComponent(item.id)}` : `/it?domain=${item.domain}&asset=${encodeURIComponent(item.id)}`
 const domainName = (domain: string) => domainLabels[domain as keyof typeof domainLabels] || domain
 
+let generation = 0
 async function load() {
+  const request = ++generation, active = tab.value
+  const needed = (...tabs: string[]) => active === 'overview' || tabs.includes(active)
   busy.value = true
   error.value = ''
   try {
-    const [summary, changeRows, approvalRows, riskRows, projectRows, retirementRows, auditRows, releases, tasks] = await Promise.all([
-      api<Overview>('/workbench/overview'),
-      getList<RecordRow>('/governance/changes'),
-      getList<ApprovalItem>('/workbench/approvals'),
-      getList<RecordRow>('/operations/risks'),
-      getList<RecordRow>('/projects'),
-      getList<RecordRow>('/operations/retirements'),
-      getList<AuditRow>('/governance/audit'),
-      getList<RecordRow>('/governance/baselines'),
-      getList<RecordRow>('/operations/remediations'),
+    const [summary, changeRows, approvalRows, riskRows, projectRows, retirementRows, auditRows, releases, tasks, assetRows] = await Promise.all([
+      active === 'overview' ? api<Overview>('/workbench/overview') : null,
+      needed('pending','progress','messages') ? getList<RecordRow>('/governance/changes') : [],
+      needed('pending','messages') ? getList<ApprovalItem>('/workbench/approvals') : [],
+      needed('risks','messages') ? getList<RecordRow>('/operations/risks') : [],
+      needed('pending','progress') ? getList<RecordRow>('/projects') : [],
+      needed('pending') ? getList<RecordRow>('/operations/retirements') : [],
+      needed('history') ? getList<AuditRow>('/governance/audit') : [],
+      active === 'overview' ? getList<RecordRow>('/governance/baselines') : [],
+      needed('pending') ? getList<RecordRow>('/operations/remediations') : [],
+      active === 'risks' ? getList<Asset>('/modeling/assets') : [],
     ])
-    refresh.value++
+    if (request !== generation) return
+    assets.value = assetRows
     baselines.value = releases
     remediations.value = tasks
     selectedIds.value = []
@@ -240,22 +298,23 @@ async function load() {
     retirements.value = retirementRows
     audit.value = auditRows
   } catch (failure) {
-    error.value = errorText(failure)
+    if (request === generation) error.value = errorText(failure)
   } finally {
-    busy.value = false
+    if (request === generation) busy.value = false
   }
 }
 onMounted(load)
+watch(tab, () => { overview.value = null; void load() })
 </script>
 
 <template>
   <div class="dash-head">
     <div>
-      <h1>{{ user?.displayName || user?.username }}，欢迎使用架构资产管控平台</h1>
-      <p>今天是 {{ new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' }) }}，查看全域架构资产与治理动态。</p>
+      <h1>{{ headings[tab] }}</h1>
+      <p v-if="tab === 'overview'">{{ user?.displayName || user?.username }}，今天是 {{ new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' }) }}，查看全域架构资产与治理动态。</p>
     </div>
     <div class="button-row">
-      <details class="layout-menu">
+      <details v-if="tab === 'overview'" class="layout-menu">
         <summary class="button"><Settings2 :size="16" />自定义布局</summary>
         <div class="layout-pop">
           <label v-for="item in [{ key: 'risk', label: '风险预警' }, { key: 'todo', label: '我的待办' }, { key: 'message', label: '消息通知' }, { key: 'space', label: '我的空间' }]" :key="item.key">
@@ -264,26 +323,58 @@ onMounted(load)
         </div>
       </details>
       <button class="button" :disabled="busy" @click="load"><RefreshCw :size="16" />刷新</button>
-      <RouterLink to="/modeling?new=1" class="button primary">新建资产</RouterLink>
+      <RouterLink v-if="tab === 'overview'" to="/reports?tab=summary" class="button">统计与导出</RouterLink>
+      <RouterLink v-if="tab === 'overview'" to="/modeling?new=1" class="button primary">新建资产</RouterLink>
     </div>
   </div>
 
   <ResourceState :busy="busy && !overview" :error="error" @retry="load">
-    <section v-if="pendingTab" class="panel">
-      <div class="panel-heading"><div><h2>我的审批</h2><p>当前等待处理的架构变更、六模型导入与 ER 图评审批次。</p></div><RouterLink to="/governance" class="link">全部工单</RouterLink></div>
-      <div v-if="pendingApprovals.length" class="table-scroll"><table><thead><tr><th>类型</th><th>待审批内容</th><th>状态</th><th>提交人</th><th>规模</th><th>提交时间</th><th>操作</th></tr></thead><tbody>
-        <tr v-for="item in pendingApprovals" :key="`${item.source}-${item.id}`">
-          <td><span class="chip chip-neutral">{{ sourceLabel(item.source) }}</span></td>
-          <td><RouterLink class="link row-name" :to="item.link">{{ item.title }}</RouterLink><small v-if="item.round">第 {{ item.round }} 轮</small></td>
-          <td><Status :value="item.status" /></td><td>{{ item.author || '—' }}</td>
-          <td><small>{{ item.source === 'CHANGE' ? '1 项资产变更' : `${item.itemCount || 0} 项 / ${item.linkCount || 0} 关系 / ${item.issueCount || 0} 问题` }}</small></td>
-          <td>{{ time(item.createdAt) }}</td>
-          <td><RouterLink class="button primary" :to="item.link">进入评审</RouterLink></td>
-        </tr>
-      </tbody></table></div>
-      <p v-else class="empty-mini">当前没有待审批内容。</p>
-    </section>
+    <GovernanceAnalysis v-if="tab === 'risks' || tab === 'progress'" :key="tab" :mode="tab" :records="tab === 'risks' ? risks : projects" :changes="changes" :assets="assets" />
+    <template v-else-if="tab === 'history'">
+      <p class="muted">从最近 500 条可见治理审计中按账号筛选。接口未提供访问页面和终端 IP。</p>
+      <FilteredLedger title="我的治理操作" :rows="myAudit" :columns="['操作时间','对象类型','操作行为','对象编号','操作详情']" :filters="['对象类型','操作行为']" date="操作时间" :cells="row => [row.createdAt, label(row.entityType), actionNames[String(row.action)] || row.action, row.entityId, row.details]">
+        <template #action="{ row }"><RouterLink class="link" :to="feedLink(row)">查看记录</RouterLink></template>
+      </FilteredLedger>
+    </template>
+    <template v-else-if="tab === 'messages'">
+      <div class="button-row"><label v-for="(name,key) in {change:'审批与退回',risk:'高风险与重大风险'}" :key="key"><input type="checkbox" :checked="messagePrefs[key]" @change="toggleMessage(key, ($event.target as HTMLInputElement).checked)">{{ name }}</label></div>
+      <p class="muted">由当前工单和风险生成，时间为工单提交或风险更新时间。已读状态保存在本机，暂无推送历史。</p>
+      <FilteredLedger title="当前治理提醒" :rows="messages" :columns="['类型','内容','关联时间','状态']" :filters="['类型','状态']" date="关联时间" :cells="row => [row.type, row.title, row.at, readIds.includes(row.id) ? '已读' : '未读']">
+        <template #default="{ filtered }"><div class="padded"><button class="button" :disabled="!filtered.length" @click="markRead(filtered.map(row => row.id))">筛选结果标为已读</button></div></template>
+        <template #action="{ row }"><RouterLink :to="row.to" class="link" @click="markRead([row.id])">查看事项</RouterLink></template>
+      </FilteredLedger>
+    </template>
+    <div v-else-if="tab === 'workspace'" class="dash-row">
+      <section class="panel"><div class="card-head"><h2>首页侧栏 · 拖动排序，自动保存到本机</h2><button class="button" @click="resetLayout">恢复默认</button></div>
+        <div v-for="(key,index) in order" :key="key" draggable="true" class="todo-row" @dragstart="dragging = key" @dragover.prevent @drop="move(dragging, index)" @dragend="dragging = ''">
+          <label class="grow"><input type="checkbox" :checked="layout[key] !== false" @change="toggleLayout(key, ($event.target as HTMLInputElement).checked)">{{ sections[key as keyof typeof sections] }}</label>
+          <button class="button" :disabled="!index" @click="move(key,index-1)">上移</button><button class="button" :disabled="index === order.length - 1" @click="move(key,index+1)">下移</button>
+        </div>
+      </section>
+      <section class="panel"><div class="card-head"><h2>资产收藏分组</h2><RouterLink class="link" to="/modeling?tab=755">查找资产</RouterLink></div>
+        <div class="button-row padded"><select v-model="group" aria-label="目标分组"><option value="">未分组</option><option v-for="name in Object.keys(groups)" :key="name">{{ name }}</option></select><input v-model="groupName" placeholder="新分组名称" aria-label="新分组名称"><button class="button" :disabled="!groupName.trim() && !selectedFavorites.length" @click="assignGroup">{{ groupName.trim() ? '新建并移入' : '移动所选' }}</button></div>
+        <div v-for="item in favorites" :key="item.id" class="todo-row"><input v-model="selectedFavorites" type="checkbox" :value="item.id" :aria-label="item.name"><RouterLink :to="assetLink(item)" class="link grow">{{ item.name }}</RouterLink>{{ Object.keys(groups).find(name => groups[name].includes(item.id)) || '未分组' }}</div>
+        <p v-if="!favorites.length" class="empty-mini">在资产详情点击星标后可分组。</p>
+      </section>
+    </div>
+    <template v-else-if="tab === 'pending'">
+      <div class="button-row">
+        <button class="button primary" @click="resetBatch(); approvalTab = reviewer ? 'pending' : 'mine'; approvalOpen = true">变更中心与批量审批</button>
+        <RouterLink v-for="row in todoRows.slice(1)" :key="row.label" class="button" :to="row.to">{{ row.label }} · {{ row.count }}</RouterLink>
+        <RouterLink to="/governance" class="link">全部工单</RouterLink>
+      </div>
+      <div class="tabs"><button v-for="(name,key) in listTabs" :key="key" :aria-pressed="listTab === key" @click="listTab = key">{{ name }}</button>
+        <RouterLink v-if="['ADMIN','DESIGNER'].includes(user?.role || '')" class="link" to="/modeling?tab=drafts">我的草稿</RouterLink>
+      </div>
+      <p class="muted">待审批包含架构变更、六模型导入与 ER 图评审。其他分类仅展示可见变更，暂无审批时限数据。</p>
+      <FilteredLedger :key="listTab" :title="listTab === 'pending' ? '我的审批' : '变更工单'" :rows="pendingList" :columns="['工单编号','类型','事项','状态','提交人','轮次','规模','提交时间']" :filters="['类型','状态']" date="提交时间" :cells="approvalCells">
+        <template #cell="{ column, row, value }"><Status v-if="column === '状态'" :value="row.status" /><RouterLink v-else-if="column === '事项'" class="link" :to="row.link">{{ value }}</RouterLink><template v-else>{{ value }}</template></template>
+        <template #action="{ row }"><RouterLink class="button primary" :to="row.link">{{ listTab === 'pending' ? '进入评审' : '查看详情' }}</RouterLink></template>
+      </FilteredLedger>
+    </template>
 
+    <template v-else>
+    <section class="metrics"><div class="metric"><span>架构资产</span><strong>{{ totalAssets }}</strong></div><RouterLink class="metric" to="?tab=risks"><span>开放风险</span><strong>{{ overview?.riskCount }}</strong></RouterLink><RouterLink class="metric" to="?tab=pending"><span>我的审批</span><strong>{{ pendingApprovals.length }}</strong></RouterLink><RouterLink class="metric" to="?tab=messages"><span>未读提醒</span><strong>{{ messages.filter(item => !readIds.includes(item.id)).length }}</strong></RouterLink></section>
     <section class="kpi-grid" aria-label="架构资产概况">
       <RouterLink v-for="item in kpis" :key="item.key" :to="item.to" class="kpi-card">
         <div><div class="kpi-label">{{ item.label }}数量</div><div class="kpi-value">{{ item.value }}</div><div class="kpi-foot">占全域资产 {{ item.share }}%</div></div>
@@ -306,20 +397,20 @@ onMounted(load)
       </div>
 
       <aside class="dash-rail">
-        <section v-if="layout.risk" class="panel">
-          <div class="card-head"><h2><AlertTriangle :size="16" />风险预警</h2><RouterLink to="/governance?tab=risks" class="link">更多</RouterLink></div>
+        <section v-if="layout.risk" :style="{order: order.indexOf('risk')}" class="panel">
+          <div class="card-head"><h2><AlertTriangle :size="16" />风险预警</h2><RouterLink to="?tab=risks" class="link">更多</RouterLink></div>
           <div class="risk-summary">
-            <RouterLink to="/governance?tab=risks" class="risk-tile high"><strong>{{ riskCounts.high }}</strong><small>高风险</small></RouterLink>
-            <RouterLink to="/governance?tab=risks" class="risk-tile medium"><strong>{{ riskCounts.medium }}</strong><small>中风险</small></RouterLink>
-            <RouterLink to="/governance?tab=risks" class="risk-tile low"><strong>{{ riskCounts.low }}</strong><small>低风险</small></RouterLink>
+            <RouterLink to="?tab=risks" class="risk-tile high"><strong>{{ riskCounts.high }}</strong><small>高及重大风险</small></RouterLink>
+            <RouterLink to="?tab=risks" class="risk-tile medium"><strong>{{ riskCounts.medium }}</strong><small>中风险</small></RouterLink>
+            <RouterLink to="?tab=risks" class="risk-tile low"><strong>{{ riskCounts.low }}</strong><small>低风险</small></RouterLink>
           </div>
           <ul class="side-list">
-            <li v-for="risk in topRisks" :key="risk.id"><RouterLink :to="{ path: '/governance', query: { tab: 'risks' } }"><span class="grow"><strong>{{ risk.name || risk.code }}</strong><small>{{ risk.data?.owner || '未指定责任人' }}</small></span><span class="chip" :class="`chip-${severityTone(risk.data?.severity)}`">{{ risk.data?.severity === 'HIGH' ? '高风险' : risk.data?.severity === 'MEDIUM' ? '中风险' : '低风险' }}</span></RouterLink></li>
+            <li v-for="risk in topRisks" :key="risk.id"><RouterLink :to="{ path: '/governance', query: { tab: 'risks' } }"><span class="grow"><strong>{{ risk.name || risk.code }}</strong><small>{{ risk.data?.owner || '未指定责任人' }}</small></span><span class="chip" :class="`chip-${severityTone(risk.data?.severity)}`">{{ label(risk.data?.severity) + '风险' }}</span></RouterLink></li>
             <li v-if="!topRisks.length" class="empty-mini">暂无开放风险。</li>
           </ul>
         </section>
 
-        <section v-if="layout.todo" class="panel">
+        <section v-if="layout.todo" :style="{order: order.indexOf('todo')}" class="panel">
           <div class="card-head"><h2><ClipboardCheck :size="16" />我的待办</h2><button class="link" @click="resetBatch(); approvalTab = reviewer ? 'pending' : 'mine'; approvalOpen = true">变更中心</button></div>
           <div>
             <RouterLink v-for="row in todoRows" :key="row.label" :to="row.to" class="todo-row">
@@ -328,20 +419,20 @@ onMounted(load)
           </div>
         </section>
 
-        <section v-if="layout.message" class="panel">
+        <section v-if="layout.message" :style="{order: order.indexOf('message')}" class="panel">
           <div class="card-head"><h2><BellRing :size="16" />消息通知</h2><details class="layout-menu"><summary class="link">设置</summary><div class="layout-pop"><label><input type="checkbox" :checked="messagePrefs.change" @change="toggleMessage('change', ($event.target as HTMLInputElement).checked)">变更提醒</label><label><input type="checkbox" :checked="messagePrefs.risk" @change="toggleMessage('risk', ($event.target as HTMLInputElement).checked)">风险提醒</label></div></details></div>
           <ul class="side-list">
-            <li v-for="item in messages" :key="item.id"><RouterLink :to="item.to"><span class="grow"><strong>{{ item.title }}</strong><small>{{ time(item.at) }}</small></span><span class="chip" :class="`chip-${item.tone}`">提醒</span></RouterLink></li>
+            <li v-for="item in messages.slice(0, 5)" :key="item.id"><RouterLink :to="item.to"><span class="grow"><strong>{{ item.title }}</strong><small>{{ time(item.at) }}</small></span><span class="chip" :class="`chip-${item.tone}`">提醒</span></RouterLink></li>
             <li v-if="!messages.length" class="empty-mini">暂无治理提醒。</li>
           </ul>
         </section>
 
-        <section class="panel">
+        <section v-if="layout.history" :style="{order: order.indexOf('history')}" class="panel">
           <div class="card-head"><h2><FilePenLine :size="16" />我的操作</h2><RouterLink to="/admin?tab=audit" class="link">审计</RouterLink></div>
-          <ul class="side-list"><li v-for="row in myAudit" :key="String(row.id)"><RouterLink :to="feedLink(row)"><span class="grow"><strong>{{ actionNames[String(row.action)] || row.action }}</strong><small>{{ time(row.createdAt) }}</small></span></RouterLink></li><li v-if="!myAudit.length" class="empty-mini">暂无个人操作记录。</li></ul>
+          <ul class="side-list"><li v-for="row in myAudit.slice(0, 5)" :key="String(row.id)"><RouterLink :to="feedLink(row)"><span class="grow"><strong>{{ actionNames[String(row.action)] || row.action }}</strong><small>{{ time(row.createdAt) }}</small></span></RouterLink></li><li v-if="!myAudit.length" class="empty-mini">暂无个人操作记录。</li></ul>
         </section>
-        <section v-if="layout.space" class="panel">
-          <div class="card-head"><h2><Star :size="16" />我的空间</h2><RouterLink to="/modeling" class="link">资产查询</RouterLink></div>
+        <section v-if="layout.space" :style="{order: order.indexOf('space')}" class="panel">
+          <div class="card-head"><h2><Star :size="16" />我的空间</h2><RouterLink to="/modeling?tab=755" class="link">资产查询</RouterLink></div>
           <div v-if="favorites.length" class="space-list">
             <RouterLink v-for="item in favorites.slice(0, 5)" :key="item.id" :to="assetLink(item)" class="space-item"><Star :size="14" />{{ item.name }}<small>{{ domainName(item.domain) }}</small></RouterLink>
           </div>
@@ -369,6 +460,7 @@ onMounted(load)
         <p v-else class="empty-mini">暂无项目。</p>
       </section>
     </div>
+    </template>
   </ResourceState>
   <el-dialog v-model="approvalOpen" title="审批待办中心" class="workspace-dialog" :before-close="(done: () => void) => { if (!batchBusy) done() }">
     <div class="tabs" aria-label="待办状态">

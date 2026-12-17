@@ -6,7 +6,7 @@ import { matches, time, useResource } from './ui'
 import ResourceState from './ResourceState.vue'
 import RecordData from './RecordData.vue'
 
-const props = defineProps<{ endpoint: string }>()
+const props = defineProps<{ endpoint: string; versionsOnly?: boolean }>()
 const { data, busy, error, load } = useResource<RecordRow[]>([])
 const search = ref(''), action = ref(''), start = ref(''), end = ref('')
 const selected = ref<RecordRow | null>(null)
@@ -16,7 +16,10 @@ const filtered = computed(() => data.value.filter(row => {
   return (!action.value || row.action === action.value) && (!start.value || date >= start.value) && (!end.value || date <= end.value) && matches([row.actor, row.actorName, row.entityId, row.action, row.id, row.targetId], search.value)
 }))
 const actionNames: Record<string, string> = { CHANGE_SUBMITTED: '提交变更', CHANGE_APPROVE: '评审通过', CHANGE_RETURN: '评审退回', BASELINE_PUBLISHED: '发布基线', RELEASE_FAILED: '发布失败', SIMULATION_COMPLETED: '完成仿真', create: '创建记录', patch: '编辑记录' }
-const reload = () => load(() => getList(props.endpoint))
+const reload = () => load(async () => {
+  const records = await getList<RecordRow>(props.endpoint)
+  return props.versionsOnly ? records.filter(row => /BASELINE|VERSION|RELEASE|RESTORE|ROLLBACK|PUBLISH/i.test(String(row.action))) : records
+})
 watch(() => props.endpoint, reload, { immediate: true })
 </script>
 <template>

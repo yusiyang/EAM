@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { modules } from '../navigation'
 import { computed, reactive, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { Plus, RefreshCw } from 'lucide-vue-next'
 import { api, errorText, getList, user, type RecordRow, type User } from '../api'
 import { roleLabel, time, useResource } from '../ui'
@@ -8,7 +9,7 @@ import Audit from '../Audit.vue'
 import ResourceState from '../ResourceState.vue'
 import Operations from '../Operations.vue'
 import Status from '../Status.vue'
-const tabs = [{ key: 'users', title: '账号管理' }, { key: 'roles', title: '角色权限' }, { key: 'audit', title: '操作审计' }, { key: 'jobs', title: '发布任务' }, { key: 'files', title: '文件存储' }, { key: 'backup', title: '备份恢复' }, { key: 'config', title: '平台配置' }, { key: 'message', title: '消息模板' }]
+const tabs = modules.find(module => module.key === 'admin')!.children.map(item => ({ key: item.to.split('tab=')[1], title: item.label }))
 const editing = ref<{ id: string; displayName: string; role: string; active: boolean | undefined } | null>(null)
 const editOpen = ref(false), editBusy = ref(false), editError = ref('')
 const backupBusy = ref(false), backupMessage = ref('')
@@ -72,14 +73,13 @@ const roleMatrix = [
   { capability: '报表导出', ADMIN: true, DESIGNER: true, REVIEWER: true, VIEWER: true },
 ]
 const roleCounts = computed(() => Object.fromEntries(['ADMIN', 'DESIGNER', 'REVIEWER', 'VIEWER'].map(role => [role, loadUsers.data.value.filter(account => account.role === role).length])))
-const route = useRoute(), router = useRouter()
-const tab = ref(typeof route.query.tab === 'string' ? route.query.tab : 'users'), loadUsers = useResource<User[]>([]), jobs = useResource<RecordRow[]>([]), open = ref(false), busy = ref(false), failure = ref('')
+const route = useRoute()
+const tab = ref(tabs.find(item => item.key === route.query.tab)?.key || 'users'), loadUsers = useResource<User[]>([]), jobs = useResource<RecordRow[]>([]), open = ref(false), busy = ref(false), failure = ref('')
 const admin = computed(() => user.value?.role === 'ADMIN')
 const form = reactive({ username: '', displayName: '', password: '', role: 'VIEWER' })
 const reload = () => ['users', 'roles'].includes(tab.value) ? loadUsers.load(() => getList('/admin/users')) : tab.value === 'jobs' ? jobs.load(() => getList('/admin/jobs')) : undefined
 watch([tab, admin], () => { if (admin.value) { void reload(); if (tab.value === 'files') void loadFiles() } }, { immediate: true })
-watch(() => route.query.tab, value => { if (typeof value === 'string' && tabs.some(item => item.key === value)) tab.value = value })
-function changeTab(key: string) { tab.value = key; void router.replace({ query: { ...route.query, tab: key } }) }
+watch(() => route.query.tab, value => { tab.value = tabs.find(item => item.key === value)?.key || 'users' })
 function create() { Object.assign(form, { username: '', displayName: '', password: '', role: 'VIEWER' }); failure.value = ''; open.value = true }
 async function save() {
   if (!form.password.trim() || new TextEncoder().encode(form.password).length > 72) { failure.value = '密码不能为空白，且最多 72 个 UTF-8 字节。'; return }
@@ -90,11 +90,11 @@ async function save() {
 </script>
 
 <template>
-  <header class="page-heading"><div><h1>系统管理</h1><p>维护机构账号、审计记录和后台任务。</p></div><button v-if="admin && ['users','jobs'].includes(tab)" class="button" @click="reload"><RefreshCw :size="16" />刷新</button></header>
+  <header class="page-heading"><div><h1>{{ tabs.find(item => item.key === tab)?.title }}</h1><p>维护机构账号、审计记录和后台任务。</p></div><button v-if="admin && ['users','jobs'].includes(tab)" class="button" @click="reload"><RefreshCw :size="16" />刷新</button></header>
   <ResourceState v-if="!admin" error="系统管理仅供管理员访问。" />
-  <template v-else><div class="tabs module-tabs" aria-label="系统管理"><button v-for="item in tabs" :key="item.key" :aria-pressed="tab === item.key" @click="changeTab(item.key)">{{ item.title }}</button></div>
+  <template v-else>
   <Audit v-if="tab === 'audit'" endpoint="/admin/audit" /><Operations v-else-if="tab === 'config'" collection="admin-config" /><Operations v-else-if="tab === 'message'" collection="admin-notifications" />
-  <section v-else-if="tab === 'jobs'" class="panel"><div class="panel-heading"><h2>发布任务</h2></div><ResourceState :busy="jobs.busy.value" :error="jobs.error.value" :empty="!jobs.data.value.length" message="暂无发布任务" @retry="reload"><div class="table-scroll"><table><thead><tr><th>关联工单</th><th>状态</th><th>尝试次数</th><th>更新时间</th></tr></thead><tbody><tr v-for="job in jobs.data.value" :key="job.id"><td>{{ job.changeId || job.id }}</td><td><Status :value="job.status" /></td><td>{{ job.attempt || job.attempts || 0 }}</td><td>{{ time(job.updatedAt || job.createdAt) }}</td></tr></tbody></table></div></ResourceState></section>
+  <section v-else-if="tab === 'jobs'" class="panel"><div class="panel-heading"><h2>发布任务</h2><RouterLink class="button" to="/reports?tab=report-schedules">管理报表定时任务</RouterLink></div><ResourceState :busy="jobs.busy.value" :error="jobs.error.value" :empty="!jobs.data.value.length" message="暂无发布任务" @retry="reload"><div class="table-scroll"><table><thead><tr><th>关联工单</th><th>状态</th><th>尝试次数</th><th>更新时间</th></tr></thead><tbody><tr v-for="job in jobs.data.value" :key="job.id"><td>{{ job.changeId || job.id }}</td><td><Status :value="job.status" /></td><td>{{ job.attempt || job.attempts || 0 }}</td><td>{{ time(job.updatedAt || job.createdAt) }}</td></tr></tbody></table></div></ResourceState></section>
   <section v-else-if="tab === 'files'" class="panel"><div class="panel-heading"><div><h2>文件存储</h2><p>架构图纸、方案文档与导出附件；上传后按机构与上传人授权访问。</p></div><label class="button primary">{{ uploading ? '上传中…' : '上传文件' }}<input type="file" accept=".pdf,.png,.jpg,.jpeg,.txt,.csv" aria-label="上传文件" :disabled="uploading" @change="uploadFile"></label></div><p v-if="fileMessage" class="padded" role="status">{{ fileMessage }}</p><div class="table-scroll"><table><thead><tr><th>文件名</th><th>大小</th><th>上传时间</th><th>操作</th></tr></thead><tbody><tr v-for="file in files" :key="file.id"><td>{{ file.fileName }}</td><td>{{ Math.ceil(file.sizeBytes / 1024) }} KB</td><td>{{ time(file.createdAt) }}</td><td><button class="link" @click="downloadFile(file.id)">下载</button></td></tr><tr v-if="!files.length"><td colspan="4" class="muted">暂无附件。</td></tr></tbody></table></div></section>
   <section v-else-if="tab === 'backup'" class="panel"><div class="panel-heading"><div><h2>备份与恢复</h2><p>通过服务器 pg_dump 生成当前数据库逻辑备份。</p></div><div class="button-row"><button class="button primary" :disabled="backupBusy" @click="downloadBackup">{{ backupBusy ? '正在备份…' : '下载数据库备份' }}</button><button class="button" :disabled="purgeBusy" @click="purgeDemoData">{{ purgeBusy ? '清理中…' : '清空演示数据' }}</button></div></div><div class="padded backup-notes"><p v-if="backupMessage" role="status">{{ backupMessage }}</p><p v-if="purgeMessage" role="status">{{ purgeMessage }}</p><ol><li>备份文件由服务器 <code>pg_dump</code> 生成，包含当前机构与架构资产数据。</li><li>恢复前请先停止 <code>eam-backend</code> 服务，并在测试库验证恢复脚本。</li><li>恢复命令示例：<code>psql -U eam -d eam &lt; eam-backup.sql</code>，执行后重启后端。</li><li>附件目录需与数据库备份一同归档：<code>/www/wwwroot/eam/attachments</code>。</li><li>“清空演示数据”用于正式导入前清理演示资产与非管理员账号，仅保留 admin，执行后需重新登录。</li></ol></div></section>
   <section v-else-if="tab === 'roles'" class="panel"><div class="panel-heading"><div><h2>角色权限矩阵</h2><p>平台按角色控制功能与数据范围，账号权限以服务端鉴权为准。</p></div></div><div class="table-scroll"><table><thead><tr><th>能力</th><th>系统管理员</th><th>架构建模人</th><th>评审人</th><th>查看者</th></tr></thead><tbody><tr v-for="row in roleMatrix" :key="row.capability"><td>{{ row.capability }}</td><td>{{ row.ADMIN ? '✓' : '—' }}</td><td>{{ row.DESIGNER ? '✓' : '—' }}</td><td>{{ row.REVIEWER ? '✓' : '—' }}</td><td>{{ row.VIEWER ? '✓' : '—' }}</td></tr></tbody></table></div><div class="role-summary"><span v-for="(count, role) in roleCounts" :key="role">{{ roleLabel(String(role)) }}：{{ count }} 人</span></div></section>

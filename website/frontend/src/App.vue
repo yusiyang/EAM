@@ -1,20 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import {
-  Bell, Boxes, BriefcaseBusiness, Building2, ChartNoAxesColumnIncreasing, ChevronDown,
-  ClipboardCheck, Database, Layers3, LayoutDashboard, LogOut, Menu, Network, Plus, Route,
-  Server, Settings2, ShieldCheck, Workflow, X,
-} from 'lucide-vue-next'
+import { Bell, Building2, ChevronDown, Layers3, LogOut, Menu, Plus, X } from 'lucide-vue-next'
+import { modules, type NavChild } from './navigation'
 import { api, apiBusy, logout, user } from './api'
 import { recents } from './recents'
 import { domainLabels, roleLabel } from './ui'
 
-interface NavChild { key: string; label: string; to: string; children?: NavChild[] }
-interface NavModule { key: string; label: string; path: string; icon: unknown; children?: NavChild[] }
 interface Shortcut { id: string; label: string; to: string }
-type NavStructureEntry = { type: 'module'; key: string; module: NavModule } | { type: 'group'; key: string; label: string; modules: NavModule[] }
-type NavRenderEntry = { type: 'group'; key: string; label: string } | { type: 'module'; key: string; module: NavModule }
 
 const route = useRoute()
 const router = useRouter()
@@ -25,131 +18,6 @@ const pending = ref<number | null>(null)
 const editingNav = ref(false)
 const navSettingsOpen = ref(false)
 const addShortcutKey = ref('')
-
-const child = (key: string, label: string, to: string, children?: NavChild[]): NavChild => ({ key, label, to, ...(children?.length ? { children } : {}) })
-
-const workbench: NavModule = { key: 'workbench', label: '工作台', path: '/workbench', icon: LayoutDashboard }
-const business: NavModule = {
-  key: 'business', label: '业务架构', path: '/business', icon: Layers3, children: [
-    child('domain', '领域建模', '/business?tab=domain'),
-    child('process', '流程建模', '/business?tab=process'),
-    child('entity', '实体建模', '/business?tab=entity', [
-      child('entity-ledger', '业务对象与实体台账', '/business?tab=entity&view=ledger'),
-      child('entity-crud', 'CRUD矩阵', '/business?tab=entity&view=crud'),
-      child('entity-attributes', '实体属性', '/er?tab=attributes'),
-      child('entity-keys', '主外键', '/er?tab=keys'),
-      child('entity-relations', '关系约束', '/er?tab=relations'),
-      child('entity-diagrams', 'ER 图纸台账', '/er?tab=diagrams'),
-    ]),
-    child('product', '产品建模', '/business?tab=product'),
-    child('market', '市场建模', '/business?tab=market'),
-    child('capability', '能力建模', '/business?tab=capability'),
-    child('requirements', '高阶需求', '/business?tab=requirements'),
-    child('stakeholders', '干系人 / 角色 / 事件', '/business?tab=stakeholders'),
-    child('templates', '模板库', '/business?tab=templates'),
-    child('scenarios', '场景架构', '/business?tab=scenarios'),
-    child('compare', '流程对比', '/business?tab=compare'),
-    child('maturity', '成熟度评估', '/business?tab=maturity'),
-    child('issues', '问题台账', '/business?tab=issues'),
-  ],
-}
-const application: NavModule = {
-  key: 'application', label: '应用架构', path: '/it?domain=APPLICATION', icon: Boxes, children: [
-    child('entry', '数据录入', '/it?domain=APPLICATION&tab=entry'),
-    child('capability', '能力与需求', '/it?domain=APPLICATION&tab=capability'),
-    child('ledger', '应用台账与拓扑', '/it?domain=APPLICATION&tab=ledger'),
-    child('dependency', '依赖与影响', '/it?domain=APPLICATION&tab=dependency'),
-    child('baseline', '基线与版本', '/it?domain=APPLICATION&tab=baseline'),
-    child('retire', '退役与冗余', '/it?domain=APPLICATION&tab=retire'),
-    child('maturity', '评级与成熟度', '/it?domain=APPLICATION&tab=maturity'),
-  ],
-}
-const data: NavModule = {
-  key: 'data', label: '数据架构', path: '/it?domain=DATA', icon: Database, children: [
-    child('entry', '数据录入', '/it?domain=DATA&tab=entry'),
-    child('model', '三层模型与台账', '/it?domain=DATA&tab=model'),
-    child('lineage', '血缘与流转', '/it?domain=DATA&tab=lineage'),
-    child('standard', '标准与质量', '/it?domain=DATA&tab=standard'),
-    child('classification', '分级与瘦身', '/it?domain=DATA&tab=classification'),
-    child('version', '版本与变更', '/it?domain=DATA&tab=version'),
-    child('mapping', '数据架构映射', '/er?tab=mappings'),
-  ],
-}
-const technology: NavModule = {
-  key: 'technology', label: '技术架构', path: '/it?domain=TECHNOLOGY', icon: Server, children: [
-    child('entry', '数据录入', '/it?domain=TECHNOLOGY&tab=entry'),
-    child('deploy', '组件与部署', '/it?domain=TECHNOLOGY&tab=deploy'),
-    child('lifecycle', '生命周期与老旧', '/it?domain=TECHNOLOGY&tab=lifecycle'),
-    child('xinchuang', '信创与兼容', '/it?domain=TECHNOLOGY&tab=xinchuang'),
-    child('cost', '成本与路线', '/it?domain=TECHNOLOGY&tab=cost'),
-    child('risk', '机柜与风险', '/it?domain=TECHNOLOGY&tab=risk'),
-  ],
-}
-const integration: NavModule = {
-  key: 'integration', label: '集成架构', path: '/it?domain=INTEGRATION', icon: Network, children: [
-    child('entry', '数据录入', '/it?domain=INTEGRATION&tab=entry'),
-    child('interface', '接口与流程', '/it?domain=INTEGRATION&tab=interface'),
-    child('monitor', '拓扑与监控', '/it?domain=INTEGRATION&tab=monitor'),
-    child('template', '模板与异常', '/it?domain=INTEGRATION&tab=template'),
-    child('cross', '性能与跨境', '/it?domain=INTEGRATION&tab=cross'),
-    child('baseline', '版本与基线', '/it?domain=INTEGRATION&tab=baseline'),
-  ],
-}
-const imports: NavModule = {
-  key: 'imports', label: '成果导入', path: '/imports', icon: ClipboardCheck, children: [
-    child('six-model', '六模型资料导入', '/imports'),
-    child('er-batches', 'ER 图导入批次', '/er?tab=batches'),
-    child('release-records', '发布记录与基线', '/governance?tab=baselines'),
-  ],
-}
-const governance: NavModule = {
-  key: 'governance', label: '智能管控', path: '/governance', icon: ShieldCheck, children: [
-    child('changes', '变更工单', '/governance?tab=changes'),
-    child('baselines', '历史基线', '/governance?tab=baselines'),
-    child('audit', '审计追溯', '/governance?tab=audit'),
-    child('compliance-runs', '合规巡检', '/governance?tab=compliance-runs'),
-    child('risks', '风险预警', '/governance?tab=risks'),
-    child('remediations', '整改督办', '/governance?tab=remediations'),
-    child('retirements', '资产处置', '/governance?tab=retirements'),
-  ],
-}
-const simulation: NavModule = { key: 'simulation', label: '影响仿真', path: '/simulation', icon: Route }
-const projects: NavModule = { key: 'projects', label: '项目联动', path: '/projects', icon: BriefcaseBusiness }
-const modeling: NavModule = {
-  key: 'modeling', label: '建模工作台', path: '/modeling', icon: Workflow, children: [
-    child('drafts', '我的草稿', '/modeling?tab=drafts'),
-    child('freshness', '资产保鲜', '/modeling?tab=freshness'),
-    child('metamodels', '元模型', '/modeling?tab=metamodels'),
-  ],
-}
-const reports: NavModule = {
-  key: 'reports', label: '统计分析', path: '/reports', icon: ChartNoAxesColumnIncreasing, children: [
-    child('summary', '治理指标', '/reports?tab=summary'),
-    child('report-schedules', '报表计划', '/reports?tab=report-schedules'),
-    child('designer', '看板设计器', '/reports?tab=designer'),
-    child('report-dashboards', '已保存看板', '/reports?tab=report-dashboards'),
-  ],
-}
-const admin: NavModule = {
-  key: 'admin', label: '系统管理', path: '/admin', icon: Settings2, children: [
-    child('users', '账号管理', '/admin?tab=users'),
-    child('roles', '角色权限', '/admin?tab=roles'),
-    child('audit', '操作审计', '/admin?tab=audit'),
-    child('jobs', '发布任务', '/admin?tab=jobs'),
-    child('files', '文件存储', '/admin?tab=files'),
-    child('backup', '备份恢复', '/admin?tab=backup'),
-    child('config', '平台配置', '/admin?tab=config'),
-    child('message', '消息模板', '/admin?tab=message'),
-  ],
-}
-
-const modules: NavModule[] = [workbench, business, application, data, technology, integration, imports, governance, simulation, projects, modeling, reports, admin]
-const structure: NavStructureEntry[] = [
-  { type: 'module', key: 'workbench', module: workbench },
-  { type: 'group', key: 'assets', label: '架构资产', modules: [business, application, data, technology, integration] },
-  { type: 'group', key: 'delivery', label: '治理与交付', modules: [imports, governance, simulation, projects, modeling] },
-  { type: 'group', key: 'platform', label: '平台管理', modules: [reports, admin] },
-]
 
 const defaultShortcuts: Shortcut[] = [
   { id: 'new-asset', label: '新建资产', to: '/modeling?new=1' },
@@ -164,25 +32,11 @@ function readStorage<T>(key: string, fallback: T): T {
     return raw ? JSON.parse(raw) as T : fallback
   } catch { return fallback }
 }
-const hiddenKeys = ref<string[]>(readStorage('eam.nav.hidden', []))
+const hiddenKeys = ref<string[]>(readStorage<string[]>('eam.nav.hidden', []).filter(key => modules.some(module => module.key === key)))
 const shortcuts = ref<Shortcut[]>(readStorage('eam.nav.shortcuts', defaultShortcuts))
 const expanded = ref<string[]>([])
 const expandedNested = ref<string[]>([])
 const visibleModules = computed(() => modules.filter(module => !hiddenKeys.value.includes(module.key)))
-const visibleNavEntries = computed<NavRenderEntry[]>(() => {
-  const entries: NavRenderEntry[] = []
-  for (const entry of structure) {
-    if (entry.type === 'module') {
-      if (!hiddenKeys.value.includes(entry.module.key)) entries.push({ type: 'module', key: `m:${entry.module.key}`, module: entry.module })
-    } else {
-      const visible = entry.modules.filter(module => !hiddenKeys.value.includes(module.key))
-      if (!visible.length) continue
-      entries.push({ type: 'group', key: `g:${entry.key}`, label: entry.label })
-      visible.forEach(module => entries.push({ type: 'module', key: `m:${module.key}`, module }))
-    }
-  }
-  return entries
-})
 const allEntries = computed(() => {
   const entries: { key: string; label: string; to: string }[] = []
   const walk = (items: NavChild[], moduleKey: string, prefix: string, pathKey: string) => {
@@ -196,6 +50,9 @@ const allEntries = computed(() => {
     entries.push({ key: `module:${module.key}`, label: module.label, to: module.path })
     if (module.children?.length) walk(module.children, module.key, module.label, '')
   }
+  for (const item of [...defaultShortcuts, { id: 'crud', label: 'CRUD矩阵', to: '/business?tab=entity&view=crud' }, { id: 'er', label: 'ER 图导入批次', to: '/er?tab=batches' }]) {
+    if (!entries.some(entry => entry.to === item.to)) entries.push({ key: item.id, label: item.label, to: item.to })
+  }
   return entries
 })
 
@@ -205,30 +62,28 @@ function persist() {
     localStorage.setItem('eam.nav.shortcuts', JSON.stringify(shortcuts.value))
   } catch { /* storage unavailable */ }
 }
-function parts(to: string) {
-  const [path, query = ''] = to.split('?')
-  return { path, query: new URLSearchParams(query) }
-}
-function linkMatches(to: string, defaultFirst = false, index = 0) {
-  const { path, query } = parts(to)
-  if (route.path !== path) return false
-  for (const [key, value] of query.entries()) {
-    if (key === 'tab') {
-      const current = typeof route.query.tab === 'string' ? route.query.tab : ''
-      if (current ? current !== value : !(defaultFirst && index === 0)) return false
-    } else if (route.query[key] !== value) return false
-  }
-  return true
-}
-function isExactLinkActive(to: string) { return linkMatches(to, false, 0) }
-function isChildActive(item: NavChild, index: number) {
-  if (linkMatches(item.to, true, index)) return true
-  return !!item.children?.some(grand => isExactLinkActive(grand.to))
-}
-function isModuleActive(module: NavModule) {
-  if (linkMatches(module.path, false, 0)) return true
-  return !!module.children?.some((item, index) => isChildActive(item, index))
-}
+const destinations = modules.flatMap(module => module.children.flatMap(item =>
+  (item.children || [item]).map(leaf => ({ module, item, leaf, target: router.resolve(leaf.to) }))))
+const active = computed(() => {
+  const path = route.matched[0]?.aliasOf?.path || route.path
+  const tab = String(route.query.tab || '')
+  const match = destinations.find(({ target }) => target.path === path && target.query.tab === tab
+    && target.query.domain === route.query.domain
+    && (target.query.view === 'export') === (route.query.view === 'export'))
+  if (match) return match
+  let key: number | undefined
+  if (path === '/imports' || (path === '/er' && (!tab || tab === 'batches'))) key = 803
+  else if (path.startsWith('/er')) key = tab === 'mappings' ? 469 : 354
+  else if (path === '/business') key = tab === 'requirements' ? 375 : tab === 'stakeholders' ? 347 : tab === 'crud' ? 354 : 340
+  else if (path === '/modeling') key = tab === 'metamodels' ? 798 : tab === 'graph' || (!tab && route.query.asset && !route.query.new) ? 738 : 813
+  else if (path === '/projects') key = tab === 'project-gates' ? 710 : tab === 'project-closeouts' ? 725 : 705
+  else if (path === '/simulation') key = ['cases', 'simulation-cases'].includes(tab) ? 852 : 832
+  else if (path === '/governance') key = tab === 'risks' ? 888 : 867
+  else if (path === '/reports') key = tab === 'report-dashboards' ? 636 : 629
+  else if (path === '/it') return destinations.find(d => d.target.query.domain === (route.query.domain || 'APPLICATION'))
+  return destinations.find(d => key ? d.leaf.key === String(key) : d.target.path === path)
+})
+function isChildActive(item: NavChild) { return active.value?.item === item }
 function isExpanded(key: string) { return expanded.value.includes(key) }
 function toggleExpand(key: string) {
   expanded.value = isExpanded(key) ? expanded.value.filter(item => item !== key) : [...expanded.value, key]
@@ -238,33 +93,6 @@ function isChildExpanded(moduleKey: string, childKey: string) { return expandedN
 function toggleChildExpand(moduleKey: string, childKey: string) {
   const key = nestedKey(moduleKey, childKey)
   expandedNested.value = isChildExpanded(moduleKey, childKey) ? expandedNested.value.filter(item => item !== key) : [...expandedNested.value, key]
-}
-function handleModuleClick(module: NavModule) {
-  if (!module.children?.length) {
-    railOpen.value = false
-    void router.push(module.path)
-    return
-  }
-  const active = isModuleActive(module)
-  if (active && isExpanded(module.key)) {
-    toggleExpand(module.key)
-    return
-  }
-  if (!isExpanded(module.key)) expanded.value = [...expanded.value, module.key]
-  if (!active) void router.push(module.path)
-  railOpen.value = false
-}
-function handleChildClick(module: NavModule, item: NavChild) {
-  railOpen.value = false
-  if (!item.children?.length) { void router.push(item.to); return }
-  const key = nestedKey(module.key, item.key)
-  const containsCurrent = isExactLinkActive(item.to) || item.children.some(grand => isExactLinkActive(grand.to))
-  if (containsCurrent && isChildExpanded(module.key, item.key)) {
-    expandedNested.value = expandedNested.value.filter(value => value !== key)
-    return
-  }
-  if (!isChildExpanded(module.key, item.key)) expandedNested.value = [...expandedNested.value, key]
-  void router.push(item.to)
 }
 function hideModule(key: string) {
   if (!hiddenKeys.value.includes(key)) hiddenKeys.value = [...hiddenKeys.value, key]
@@ -290,16 +118,12 @@ function addShortcut() {
 }
 function resetShortcuts() { shortcuts.value = [...defaultShortcuts]; persist() }
 function syncExpanded() {
-  const nextModules = new Set(expanded.value)
-  const nextNested = new Set(expandedNested.value)
-  for (const module of modules) {
-    if (module.children?.length && isModuleActive(module)) nextModules.add(module.key)
-    for (const [index, item] of (module.children || []).entries()) {
-      if (item.children?.length && isChildActive(item, index)) nextNested.add(nestedKey(module.key, item.key))
-    }
-  }
-  expanded.value = [...nextModules]
-  expandedNested.value = [...nextNested]
+  const current = active.value
+  if (!current) return
+  const { module, item, leaf } = current
+  if (!isExpanded(module.key)) toggleExpand(module.key)
+  if (item.children && !isChildExpanded(module.key, item.key)) toggleChildExpand(module.key, item.key)
+  document.title = `${leaf.label} · 架构资产管控平台`
 }
 
 const orgLabel = computed(() => {
@@ -388,34 +212,27 @@ async function signOut() {
         <section class="nav-section modules-section">
           <div class="nav-section-head"><span>功能模块</span></div>
           <nav class="nav-modules" aria-label="功能导航">
-            <template v-for="entry in visibleNavEntries" :key="entry.key">
-              <div v-if="entry.type === 'group'" class="nav-group-head nav-group-label"><span>{{ entry.label }}</span></div>
-              <div v-else class="nav-module" :class="{ active: isModuleActive(entry.module) }">
-                <div class="nav-module-row">
-                  <button v-if="entry.module.children?.length" class="nav-module-link nav-module-toggle" :class="{ active: isModuleActive(entry.module) }" :aria-expanded="isExpanded(entry.module.key)" @click="handleModuleClick(entry.module)">
-                    <component :is="entry.module.icon" :size="17" /><span>{{ entry.module.label }}</span>
-                    <ChevronDown class="nav-chevron" :class="{ open: isExpanded(entry.module.key) }" :size="14" />
+            <div v-for="module in visibleModules" :key="module.key" class="nav-module" :class="{ active: active?.module === module }">
+              <div class="nav-module-row">
+                <button class="nav-module-link nav-module-toggle" :aria-expanded="isExpanded(module.key)" @click="toggleExpand(module.key)">
+                  <component :is="module.icon" :size="17" /><span>{{ module.label }}</span>
+                  <ChevronDown class="nav-chevron" :class="{ open: isExpanded(module.key) }" :size="14" />
+                </button>
+                <button v-if="editingNav" class="nav-remove" :aria-label="`移除模块 ${module.label}`" @click="hideModule(module.key)"><X :size="13" /></button>
+              </div>
+              <div v-if="isExpanded(module.key)" class="nav-submenu">
+                <div v-for="item in module.children" :key="item.key" class="nav-subgroup">
+                  <button v-if="item.children" class="nav-subitem nav-subtoggle" :class="{ active: isChildActive(item) }" :aria-expanded="isChildExpanded(module.key, item.key)" @click="toggleChildExpand(module.key, item.key)">
+                    <span>{{ item.label }}</span><ChevronDown class="nav-chevron" :class="{ open: isChildExpanded(module.key, item.key) }" :size="12" />
                   </button>
-                  <RouterLink v-else :to="entry.module.path" class="nav-module-link" :class="{ active: isModuleActive(entry.module) }" @click="railOpen = false">
-                    <component :is="entry.module.icon" :size="17" /><span>{{ entry.module.label }}</span>
-                  </RouterLink>
-                  <button v-if="editingNav" class="nav-remove" :aria-label="`移除模块 ${entry.module.label}`" @click="hideModule(entry.module.key)"><X :size="13" /></button>
-                </div>
-                <div v-if="entry.module.children?.length && isExpanded(entry.module.key)" class="nav-submenu">
-                  <template v-for="(item, index) in entry.module.children" :key="item.key">
-                    <div v-if="item.children?.length" class="nav-subgroup">
-                      <button class="nav-subitem nav-subtoggle" :class="{ active: isChildActive(item, index) }" :aria-expanded="isChildExpanded(entry.module.key, item.key)" @click="handleChildClick(entry.module, item)">
-                        <span>{{ item.label }}</span><ChevronDown class="nav-chevron" :class="{ open: isChildExpanded(entry.module.key, item.key) }" :size="12" />
-                      </button>
-                      <div v-if="isChildExpanded(entry.module.key, item.key)" class="nav-submenu-deep">
-                        <RouterLink v-for="grand in item.children" :key="grand.key" :to="grand.to" class="nav-subitem" :class="{ active: isExactLinkActive(grand.to) }" @click="railOpen = false">{{ grand.label }}</RouterLink>
-                      </div>
-                    </div>
-                    <RouterLink v-else :to="item.to" class="nav-subitem" :class="{ active: isChildActive(item, index) }" @click="railOpen = false">{{ item.label }}</RouterLink>
-                  </template>
+                  <div v-if="!item.children || isChildExpanded(module.key, item.key)" :class="{ 'nav-submenu-deep': item.children }">
+                    <RouterLink v-for="leaf in item.children || [item]" :key="leaf.key" :to="leaf.to" custom v-slot="{ href, navigate }">
+                      <a :href="href" class="nav-subitem" :class="{ active: active?.leaf === leaf }" :aria-current="active?.leaf === leaf ? 'page' : undefined" @click="navigate($event); railOpen = false">{{ leaf.label }}</a>
+                    </RouterLink>
+                  </div>
                 </div>
               </div>
-            </template>
+            </div>
           </nav>
           <button v-if="editingNav || hiddenKeys.length" class="nav-add-module" @click="navSettingsOpen = true"><Plus :size="13" />{{ hiddenKeys.length ? `恢复或管理模块（已隐藏 ${hiddenKeys.length}）` : '管理模块' }}</button>
         </section>
@@ -430,6 +247,11 @@ async function signOut() {
 
       <div class="app-main">
         <main id="workspace" class="workspace" tabindex="-1">
+          <div v-if="active" class="module-trail" aria-label="当前位置">
+            <span>{{ active.module.label }}</span>
+            <span v-if="active.item.children">{{ active.item.label }}</span>
+            <strong>{{ active.leaf.label }}</strong>
+          </div>
           <RouterView v-slot="{ Component, route: current }">
             <component :is="Component" :key="current.path" />
           </RouterView>

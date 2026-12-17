@@ -3,7 +3,8 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, ArrowRight, Check, GitCompareArrows, History, RefreshCw, RotateCcw, Search } from 'lucide-vue-next'
 import { api, errorText, getList, isData, sameId, segment, user, type Asset, type Data, type Draft, type Edge, type Id, type RecordRow } from '../api'
-import { operations, type Collection } from '../fields'
+import { modules } from '../navigation'
+import type { Collection } from '../fields'
 import { differences, label, matches, text, time, useResource } from '../ui'
 import Audit from '../Audit.vue'
 import BpmnEditor from '../BpmnEditor.vue'
@@ -16,8 +17,23 @@ import Status from '../Status.vue'
 interface Baseline extends RecordRow { assets?: Asset[]; edges?: Edge[]; previousId?: Id; predecessorId?: Id; changeId?: Id; version?: number }
 const route = useRoute(), router = useRouter()
 const collections: Collection[] = ['compliance-runs', 'risks', 'remediations', 'retirements']
-const tabs = [{ value: 'changes', title: '变更工单' }, { value: 'baselines', title: '历史基线' }, { value: 'audit', title: '审计追溯' }, ...collections.map(value => ({ value, title: operations[value].title }))]
-const tab = computed(() => tabs.find(item => item.value === route.query.tab)?.value ?? 'changes')
+const functions = modules.find(module => module.key === 'governance')!.children.flatMap(item => item.children || [])
+const mode = computed(() => String(route.query.tab || 'changes'))
+const title = computed(() => functions.find(item => item.to === `/governance?tab=${mode.value}`)?.label || '风险预警')
+const tab = computed(() => {
+  if (['baselines', 'compare', 'restore'].includes(mode.value)) return 'baselines'
+  if (['version-audit', 'audit'].includes(mode.value)) return 'audit'
+  return collections.find(item => item === mode.value) || 'changes'
+})
+const guide = computed(() => {
+  switch (mode.value) {
+    case 'restore': return '打开历史基线，选择资产生成恢复草稿。通过评审后生效，保留已有版本。'
+    case 'compare': return '打开一份基线，再选择对照基线，查看资产版本与关系差异。'
+    case 'create': return '新建资产草稿并提交评审，在下方跟踪工单进度。'
+    case 'published': return '查看已发布工单，进入详情可追溯生效基线。'
+    default: return '跟踪变更评审、正式发布和资产治理。'
+  }
+})
 const collection = computed(() => collections.find(item => item === tab.value))
 const changeId = computed(() => typeof route.query.change === 'string' ? route.query.change : '')
 const baselineId = computed(() => typeof route.query.baseline === 'string' ? route.query.baseline : '')
@@ -77,15 +93,14 @@ const loadBaselines = async () => {
 const loadChange = () => change.load(() => api(`/governance/changes/${segment(changeId.value)}`))
 const loadBaseline = () => baseline.load(() => api(`/governance/baselines/${segment(baselineId.value)}`))
 const loadComparison = () => comparison.load(() => api(`/governance/baselines/${segment(other.value)}`))
-watch(() => route.query.status, value => { status.value = typeof value === 'string' ? value : '' }, { immediate: true })
-watch([tab, changeId, baselineId, assetFilter], ([active, changeKey, baselineKey]) => {
+watch([mode, () => route.query.status], ([view, value]) => { search.value = ''; status.value = view === 'published' ? 'RELEASED' : typeof value === 'string' ? value : '' }, { immediate: true })
+watch([tab, changeId, baselineId, assetFilter, mode], ([active, changeKey, baselineKey]) => {
   if (active === 'changes') { if (changeKey) { change.clear(); round.value = ''; detailTab.value = 'diff'; void loadChange() } else void loadChanges() }
   if (active === 'baselines') { if (baselineKey) { baseline.clear(); other.value = ''; comparison.clear(); void loadBaseline() }; void loadBaselines() }
   actionError.value = ''; actionMessage.value = ''; decision.value = ''; comment.value = ''
 }, { immediate: true })
 watch(other, value => { if (value) { comparison.clear(); void loadComparison() } else comparison.clear() })
-function navigate(value: string) { search.value = ''; void router.push({ query: value === 'changes' ? {} : { tab: value } }) }
-function openBaseline(id: Id) { void router.push({ query: { tab: 'baselines', baseline: String(id), asset: assetFilter.value || undefined } }) }
+function openBaseline(id: Id) { void router.push({ query: { tab: mode.value, baseline: String(id), asset: assetFilter.value || undefined } }) }
 async function decide() {
   if (!current.value || !decision.value || actionBusy.value) return
   if (decision.value === 'RETURN' && !comment.value.trim()) { actionError.value = '请填写退回意见。'; return }
@@ -116,14 +131,20 @@ async function restore(asset: Asset) {
 </script>
 
 <template>
-  <header class="page-heading"><div><h1>智能管控</h1><p>跟踪变更评审、正式发布和资产治理。</p></div><RouterLink to="/modeling?tab=drafts" class="button">我的草稿<ArrowRight :size="16" /></RouterLink></header>
-  <div class="tabs module-tabs" aria-label="管控功能"><button v-for="item in tabs" :key="item.value" :aria-pressed="tab === item.value" @click="navigate(item.value)">{{ item.title }}</button></div>
+  <header class="page-heading"><div><h1>{{ title }}</h1><p>{{ guide }}</p></div>
+    <div class="button-row">
+      <RouterLink v-if="mode === 'create' && canRestore" to="/modeling?new=1" class="button primary">新建资产</RouterLink>
+      <RouterLink v-if="mode === 'compliance-runs'" to="/governance?tab=risks" class="button">风险预警</RouterLink>
+      <RouterLink v-if="tab === 'changes'" to="/workbench?tab=pending" class="button">我的审批</RouterLink>
+      <RouterLink to="/modeling?tab=drafts" class="button">我的草稿<ArrowRight :size="16" /></RouterLink>
+    </div>
+  </header>
   <Operations v-if="collection" :key="collection" :collection="collection" />
-  <Audit v-else-if="tab === 'audit'" endpoint="/governance/audit" />
+  <Audit v-else-if="tab === 'audit'" :key="mode" :versions-only="mode === 'version-audit'" endpoint="/governance/audit" />
   <template v-else-if="tab === 'changes'">
-    <section v-if="!changeId" class="panel"><div class="panel-heading"><div><h2>变更工单</h2><p>查询提交轮次、评审结果及关联基线。</p></div><button class="button icon-button" aria-label="刷新工单" :disabled="changes.busy.value" @click="loadChanges"><RefreshCw :size="16" /></button></div><div class="filter"><div class="search"><Search :size="16" /><input v-model="search" aria-label="搜索变更工单" placeholder="搜索资产、申请人或工单号"></div><select v-model="status" aria-label="工单状态"><option value="">全部状态</option><option v-for="item in statuses" :key="item" :value="item">{{ label(item) }}</option></select></div><ResourceState :busy="changes.busy.value" :error="changes.error.value" :empty="!displayed.length" message="暂无符合条件的变更工单" @retry="loadChanges"><div class="table-scroll"><table><thead><tr><th>变更资产</th><th>状态</th><th>轮次</th><th>申请人</th><th>提交时间</th><th>操作</th></tr></thead><tbody><tr v-for="row in displayed" :key="row.id"><td><RouterLink class="link row-name" :to="{ query: { change: row.id } }">{{ row.name || row.id }}</RouterLink><small>{{ row.reason }}</small></td><td><Status :value="row.status" /></td><td>{{ row.round ?? '—' }}</td><td>{{ row.author || '—' }}</td><td>{{ time(row.createdAt) }}</td><td><RouterLink class="link" :to="{ query: { change: row.id } }">查看</RouterLink></td></tr></tbody></table></div></ResourceState></section>
+    <section v-if="!changeId" class="panel"><div class="panel-heading"><div><h2>{{ mode === 'published' ? '已发布工单' : '变更工单' }}</h2><p>查询提交轮次、评审结果及关联基线。</p></div><button class="button icon-button" aria-label="刷新工单" :disabled="changes.busy.value" @click="loadChanges"><RefreshCw :size="16" /></button></div><div class="filter"><div class="search"><Search :size="16" /><input v-model="search" aria-label="搜索变更工单" placeholder="搜索资产、申请人或工单号"></div><select v-if="mode !== 'published'" v-model="status" aria-label="工单状态"><option value="">全部状态</option><option v-for="item in statuses" :key="item" :value="item">{{ label(item) }}</option></select></div><ResourceState :busy="changes.busy.value" :error="changes.error.value" :empty="!displayed.length" message="暂无符合条件的变更工单" @retry="loadChanges"><div class="table-scroll"><table><thead><tr><th>变更资产</th><th>状态</th><th>轮次</th><th>申请人</th><th>提交时间</th><th>操作</th></tr></thead><tbody><tr v-for="row in displayed" :key="row.id"><td><RouterLink class="link row-name" :to="{ query: { tab: mode, change: row.id } }">{{ row.name || row.id }}</RouterLink><small>{{ row.reason }}</small></td><td><Status :value="row.status" /></td><td>{{ row.round ?? '—' }}</td><td>{{ row.author || '—' }}</td><td>{{ time(row.createdAt) }}</td><td><RouterLink class="link" :to="{ query: { tab: mode, change: row.id } }">查看</RouterLink></td></tr></tbody></table></div></ResourceState></section>
     <section v-else class="panel">
-      <div class="panel-heading"><RouterLink to="/governance" class="link"><ArrowLeft :size="15" />返回工单列表</RouterLink><button class="button icon-button" aria-label="刷新工单详情" :disabled="change.busy.value || actionBusy" @click="loadChange"><RefreshCw :size="16" /></button></div>
+      <div class="panel-heading"><RouterLink :to="{ query: { tab: mode } }" class="link"><ArrowLeft :size="15" />返回工单列表</RouterLink><button class="button icon-button" aria-label="刷新工单详情" :disabled="change.busy.value || actionBusy" @click="loadChange"><RefreshCw :size="16" /></button></div>
       <ResourceState :busy="change.busy.value" :error="change.error.value" @retry="loadChange"><div v-if="current">
         <div class="detail-body change-summary"><div class="detail-meta"><Status :value="current.status" /><span>第 {{ current.round ?? 1 }} 轮</span><span>{{ current.author || '—' }} · {{ time(current.createdAt) }}</span></div><h2>{{ current.name || current.id }}</h2><p>{{ current.reason }}</p><div class="button-row"><RouterLink v-if="current.projectId" class="link" :to="{ path: '/projects', query: { project: String(current.projectId) } }">关联项目<ArrowRight :size="14" /></RouterLink><RouterLink v-if="current.baselineId" class="button" :to="{ query: { tab: 'baselines', baseline: String(current.baselineId) } }"><History :size="15" />已发布基线</RouterLink><RouterLink v-if="isAuthor && current.draftId && ['RETURNED', 'RESUBMISSION_REQUIRED'].includes(String(current.status))" class="button primary" :to="{ path: '/modeling', query: { tab: 'drafts', draft: String(current.draftId) } }">修改草稿并重提</RouterLink><button v-if="current.status === 'RELEASE_FAILED' && (reviewer || user?.role === 'ADMIN')" class="button" :disabled="actionBusy" @click="retryPublish"><RotateCcw :size="16" />重试发布</button></div></div>
         <div class="tabs" aria-label="工单材料"><button v-for="item in detailTabs" :key="item.key" :aria-pressed="detailTab === item.key" @click="detailTab = item.key">{{ item.name }}</button><select v-if="Array.isArray(current.rounds) && current.rounds.length > 1" v-model="round" class="filter-end" aria-label="历史评审轮次"><option value="">当前轮次</option><option v-for="item in current.rounds" :key="item.round" :value="String(item.round)">第 {{ item.round }} 轮</option></select></div>
@@ -143,10 +164,10 @@ async function restore(asset: Asset) {
   </template>
   <template v-else>
     <section v-if="!baselineId" class="panel"><div class="panel-heading"><div><h2>{{ assetFilter ? '资产历史基线' : '历史基线' }}</h2><p>查看当前生效与历史快照，追溯版本及来源工单。</p></div><button class="button icon-button" aria-label="刷新基线" :disabled="baselines.busy.value || assetHistory.busy.value" @click="loadBaselines"><RefreshCw :size="16" /></button></div><div class="filter"><div class="search"><Search :size="16"/><input v-model="search" aria-label="搜索历史基线" placeholder="搜索基线编号、名称或状态"></div><RouterLink v-if="assetFilter" class="button" to="/governance?tab=baselines">查看全部基线</RouterLink></div><ResourceState :busy="baselines.busy.value || assetHistory.busy.value" :error="baselines.error.value || assetHistory.error.value" :empty="!baselineRows.length" message="暂无符合条件的基线" @retry="loadBaselines"><div class="table-scroll"><table><thead><tr><th>基线名称 / 编号</th><th>状态</th><th>资产版本数</th><th>发布时间</th><th>操作</th></tr></thead><tbody><tr v-for="row in baselineRows" :key="row.id"><td><button class="link row-name" @click="openBaseline(row.id)">{{ row.name || row.code || row.id }}</button><small>{{ row.code }}</small></td><td><Status :value="row.status || row.state" /></td><td>{{ row.assetCount ?? row.assets?.length ?? '—' }}</td><td>{{ time(row.publishedAt || row.effectiveAt || row.createdAt) }}</td><td><button class="link" @click="openBaseline(row.id)">查看</button></td></tr></tbody></table></div></ResourceState></section>
-    <section v-else class="panel"><div class="panel-heading"><RouterLink :to="{ query: { tab: 'baselines', asset: assetFilter || undefined } }" class="link"><ArrowLeft :size="15" />返回历史基线</RouterLink><button class="button icon-button" aria-label="刷新基线详情" :disabled="baseline.busy.value" @click="loadBaseline"><RefreshCw :size="16" /></button></div><ResourceState :busy="baseline.busy.value" :error="baseline.error.value" @retry="loadBaseline"><div v-if="currentBaseline">
+    <section v-else class="panel"><div class="panel-heading"><RouterLink :to="{ query: { tab: mode, asset: assetFilter || undefined } }" class="link"><ArrowLeft :size="15" />返回历史基线</RouterLink><button class="button icon-button" aria-label="刷新基线详情" :disabled="baseline.busy.value" @click="loadBaseline"><RefreshCw :size="16" /></button></div><ResourceState :busy="baseline.busy.value" :error="baseline.error.value" @retry="loadBaseline"><div v-if="currentBaseline">
       <div class="detail-body change-summary"><div class="detail-meta"><Status :value="currentBaseline.status || currentBaseline.state" /><span>{{ currentBaseline.code }}</span><span>生效于 {{ time(currentBaseline.publishedAt || currentBaseline.effectiveAt || currentBaseline.createdAt) }}</span></div><h2>{{ currentBaseline.name || currentBaseline.code || currentBaseline.id }}</h2><div class="button-row"><RouterLink v-if="currentBaseline.changeId" class="link" :to="{ query: { change: String(currentBaseline.changeId) } }">来源工单<ArrowRight :size="14" /></RouterLink><button v-if="currentBaseline.previousId || currentBaseline.predecessorId" class="button" @click="other = String(currentBaseline.previousId || currentBaseline.predecessorId)"><GitCompareArrows :size="16" />与前序基线比较</button></div></div>
-      <div class="detail-body"><p v-if="actionError" class="feedback danger" role="alert">{{ actionError }}</p><h3>资产版本清单</h3><div v-if="baselineAssets.length" class="table-scroll"><table><thead><tr><th>资产 / 编码</th><th>架构域</th><th>版本</th><th v-if="canRestore">操作</th></tr></thead><tbody><tr v-for="asset in baselineAssets" :key="asset.id"><td>{{ asset.name }}<small>{{ asset.code }}</small></td><td>{{ label(asset.domain) }}</td><td>{{ asset.version }}</td><td v-if="canRestore"><button class="link" :disabled="actionBusy" @click="restore(asset)">基于此版本建草稿</button></td></tr></tbody></table></div><p v-else class="muted">暂无可展示的资产版本。</p>
-      <div class="compare-control"><label class="field"><span>选择对照基线</span><select v-model="other"><option value="">请选择</option><option v-for="item in baselines.data.value.filter(row => !sameId(row.id, baselineId))" :key="item.id" :value="String(item.id)">{{ item.code || item.id }} · {{ item.name }}</option></select></label></div>
+      <div class="detail-body"><p v-if="actionError" class="feedback danger" role="alert">{{ actionError }}</p><h3 v-if="mode !== 'compare'">资产版本清单</h3><template v-if="mode !== 'compare'"><div v-if="baselineAssets.length" class="table-scroll"><table><thead><tr><th>资产 / 编码</th><th>架构域</th><th>版本</th><th v-if="canRestore">操作</th></tr></thead><tbody><tr v-for="asset in baselineAssets" :key="asset.id"><td>{{ asset.name }}<small>{{ asset.code }}</small></td><td>{{ label(asset.domain) }}</td><td>{{ asset.version }}</td><td v-if="canRestore"><button class="link" :disabled="actionBusy" @click="restore(asset)">基于此版本创建恢复草稿</button></td></tr></tbody></table></div><p v-else class="muted">暂无可展示的资产版本。</p></template>
+      <div v-if="mode !== 'restore'" class="compare-control"><label class="field"><span>选择对照基线</span><select v-model="other"><option value="">请选择</option><option v-for="item in baselines.data.value.filter(row => !sameId(row.id, baselineId))" :key="item.id" :value="String(item.id)">{{ item.code || item.id }} · {{ item.name }}</option></select></label></div>
       <ResourceState v-if="other" :busy="comparison.busy.value" :error="comparison.error.value" :empty="!baselineDiff.length && !edgeDiff.length" message="两份快照中没有可见差异" @retry="loadComparison"><h3>快照差异</h3><div v-if="baselineDiff.length" class="table-scroll"><table><thead><tr><th>资产</th><th>对照版本</th><th>所选版本</th><th>变动</th></tr></thead><tbody><tr v-for="row in baselineDiff" :key="row.id"><td>{{ row.after?.name || row.before?.name }}</td><td>{{ row.before?.version ?? '—' }}</td><td>{{ row.after?.version ?? '—' }}</td><td>{{ row.before && row.after ? '更新' : row.after ? '新增' : '移除' }}</td></tr></tbody></table></div><ul v-if="edgeDiff.length" class="compact-list"><li v-for="row in edgeDiff" :key="row.id"><span>{{ baselineAssetName(row.edge.sourceId) }} → {{ baselineAssetName(row.edge.targetId) }} · {{ label(row.edge.type) }}</span><strong>{{ row.addition ? '新增关系' : '移除关系' }}</strong></li></ul></ResourceState>
       </div></div></ResourceState></section>
   </template>

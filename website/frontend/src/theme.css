@@ -217,7 +217,7 @@ tr.selected { background: var(--selected-surface); box-shadow: inset 3px 0 0 var
 
 /* ===== 左侧模块导航 ===== */
 .app-shell .quick-rail.side-nav {
-  width: 232px; flex: 0 0 232px; padding: 10px 8px 22px; display: flex; flex-direction: column; gap: 6px;
+  width: min(284px, 90vw); flex: 0 0 min(284px, 90vw); padding: 10px 8px 22px; display: flex; flex-direction: column; gap: 6px;
   background: #fff; border-right: 1px solid var(--line); position: sticky; top: 60px; height: calc(100vh - 60px); overflow-y: auto;
 }
 .nav-mobile-head { display: none; }
@@ -246,7 +246,11 @@ tr.selected { background: var(--selected-surface); box-shadow: inset 3px 0 0 var
 .nav-expand:hover, .nav-remove:hover { background: var(--selected-surface); color: var(--action); }
 .nav-remove:hover { color: var(--danger); }
 .nav-submenu { display: flex; flex-direction: column; gap: 1px; margin: 1px 0 4px 20px; padding-left: 8px; border-left: 1px solid var(--line); }
-.nav-subitem { padding: 6px 8px; border-radius: 6px; color: var(--muted); text-decoration: none; font-size: 12px; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nav-subitem { display: block; padding: 6px 8px; border-radius: 6px; color: var(--muted); text-decoration: none; font-size: 12px; line-height: 18px; white-space: normal; overflow-wrap: anywhere; text-wrap: pretty; }
+.nav-subtoggle svg { flex: none; }
+.module-trail { display: flex; flex-wrap: wrap; gap: 4px 8px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.module-trail span::after { content: '/'; margin-left: 8px; color: var(--muted); }
+.module-trail strong { color: var(--ink); }
 .nav-subitem:hover { background: #fffaf4; color: var(--action); text-decoration: none; }
 .nav-subitem.active { background: var(--selected-surface); color: var(--action); font-weight: 600; }
 .nav-add-module { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; border: 1px dashed var(--line); background: none; border-radius: 7px; padding: 7px 8px; margin-top: 4px; color: var(--muted); font-size: 12px; cursor: pointer; }
