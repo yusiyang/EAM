@@ -114,10 +114,10 @@ function onPointerMove(event: PointerEvent) {
 }
 function onPointerUp(event: PointerEvent) { dragging.value = false; dragStart = null; svgRef.value?.releasePointerCapture?.(event.pointerId) }
 function onWheel(event: WheelEvent) { event.preventDefault(); zoomBy(event.deltaY < 0 ? 1.12 : 0.9) }
-function nodeFill(node: FlowNode) { return node.fill || (node.type === 'gateway' ? '#ffd391' : node.type === 'start' || node.type === 'end' ? '#e9f8ef' : '#fff7ef') }
-function nodeStroke(node: FlowNode) { return node.stroke || (node.type === 'gateway' ? '#b96612' : node.type === 'start' || node.type === 'end' ? '#1f9d55' : '#f0b37a') }
+function nodeFill(node: FlowNode) { return node.fill || (node.type === 'gateway' ? '#ffd391' : node.type === 'start' || node.type === 'end' ? '#e9f8ef' : '#fff8f8') }
+function nodeStroke(node: FlowNode) { return node.stroke || (node.type === 'gateway' ? '#b96612' : node.type === 'start' || node.type === 'end' ? '#1f9d55' : '#dc9696') }
 function laneHeight(lane: FlowLane, index: number) { return Math.max(8, Number(lane.h || 60)) }
-function laneColor(index: number) { return index % 2 === 0 ? '#fffaf4' : '#f7fafc' }
+function laneColor(index: number) { return index % 2 === 0 ? '#fff7f7' : '#f7fafc' }
 </script>
 
 <template>
@@ -153,8 +153,8 @@ function laneColor(index: number) { return index % 2 === 0 ? '#fffaf4' : '#f7faf
               <g class="flow-lanes">
                 <template v-for="(lane, index) in laneList" :key="lane.id">
                   <rect :x="0" :y="lane.y" :width="flow.width" :height="laneHeight(lane, index)" :fill="laneColor(index)" />
-                  <line x1="0" :y1="lane.y" :x2="flow.width" :y2="lane.y" stroke="#edc19c" stroke-width="1" />
-                  <rect :x="lane.labelX ?? lane.x" :y="lane.y" :width="lane.labelW ?? 130" :height="laneHeight(lane, index)" fill="#ffebd9" stroke="#edbb92" stroke-width="1" />
+                  <line x1="0" :y1="lane.y" :x2="flow.width" :y2="lane.y" stroke="#edbaba" stroke-width="1" />
+                  <rect :x="lane.labelX ?? lane.x" :y="lane.y" :width="lane.labelW ?? 130" :height="laneHeight(lane, index)" fill="#ffeaea" stroke="#e3baba" stroke-width="1" />
                   <text v-for="(line, lineIndex) in wrap(lane.name, Math.max(30, Number(lane.labelW ?? 130) - 10), 11, 4)" :key="`${lane.id}-${lineIndex}`" :x="(lane.labelX ?? lane.x) + (lane.labelW ?? 130) / 2" :y="lane.y + laneHeight(lane, index) / 2 - (wrap(lane.name, Math.max(30, Number(lane.labelW ?? 130) - 10), 11, 4).length - 1) * 6 + lineIndex * 12 + 4" text-anchor="middle" class="lane-text">{{ line }}</text>
                 </template>
               </g>
@@ -209,7 +209,7 @@ function laneColor(index: number) { return index % 2 === 0 ? '#fffaf4' : '#f7faf
 .flow-tools select { width: auto; max-width: 340px; min-height: 30px; padding: 3px 8px; }
 .flow-actions { display: flex; align-items: center; gap: 5px; margin-left: auto; }
 .flow-btn { border: 1px solid var(--line); background: #fff; border-radius: 6px; min-width: 28px; height: 28px; padding: 0 6px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; color: var(--ink); cursor: pointer; font-size: 13px; }
-.flow-btn:hover { border-color: #f3c79d; color: var(--action); background: #fffaf4; }
+.flow-btn:hover { border-color: #ecb3b3; color: var(--action); background: #fff7f7; }
 .flow-expand { padding: 0 8px; font-size: 12px; }
 .flow-zoom { min-width: 42px; text-align: center; font-size: 11px; color: var(--muted); }
 .flow-canvas-wrap { flex: 1; min-height: 0; overflow: hidden; background: radial-gradient(#e3e8ee 1px, transparent 1px) 0 0/18px 18px #fbfcfd; }
@@ -218,7 +218,7 @@ function laneColor(index: number) { return index % 2 === 0 ? '#fffaf4' : '#f7faf
 .flow-foot { padding: 6px 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; text-align: center; }
 .flow-nodes text { fill: #303133; pointer-events: none; }
 .flow-nodes .event-label { fill: #4a3f39; }
-.lane-text { fill: #7d3a00; font-weight: 700; pointer-events: none; }
-.flow-annotations text { fill: #6f4b36; pointer-events: none; }
+.lane-text { fill: #852323; font-weight: 700; pointer-events: none; }
+.flow-annotations text { fill: #684444; pointer-events: none; }
 @media (max-width: 760px) { .flow-frame { height: 440px; } .flow-frame.expanded { inset: 8px; } }
 </style>

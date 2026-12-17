@@ -51,8 +51,8 @@ const compareOption = computed<EChartsOption>(() => ({
   tooltip: { trigger: 'axis' }, legend: { top: 0, right: 0 }, grid: { left: 40, right: 16, top: 30, bottom: 28 },
   xAxis: { type: 'category', data: compare.value.map(run => run.scenario) }, yAxis: { type: 'value', minInterval: 1 },
   series: [
-    { name: '直接影响', type: 'bar', stack: 'total', barWidth: 26, data: compare.value.map(run => run.result.directCount), itemStyle: { color: '#f58220' } },
-    { name: '间接影响', type: 'bar', stack: 'total', data: compare.value.map(run => run.result.indirectCount), itemStyle: { color: '#ffc069' } },
+    { name: '直接影响', type: 'bar', stack: 'total', barWidth: 26, data: compare.value.map(run => run.result.directCount), itemStyle: { color: '#c00000' } },
+    { name: '间接影响', type: 'bar', stack: 'total', data: compare.value.map(run => run.result.indirectCount), itemStyle: { color: '#de9820' } },
   ],
 }))
 const canRun = computed(() => ['ADMIN', 'DESIGNER', 'REVIEWER'].includes(user.value?.role || ''))

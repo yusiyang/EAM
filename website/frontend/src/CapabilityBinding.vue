@@ -114,7 +114,7 @@ onMounted(load)
 .binding-main { padding: 12px 16px 16px; border-right: 1px solid var(--line); }
 .capability-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; padding: 12px 0; }
 .capability-item { display: flex; gap: 8px; align-items: flex-start; border: 1px solid var(--line); border-radius: 8px; padding: 10px; background: #fff; cursor: pointer; }
-.capability-item.bound { border-color: #f5c896; background: #fff8f0; }
+.capability-item.bound { border-color: #edbaba; background: var(--selected-surface); }
 .capability-item span { display: grid; gap: 2px; }
 .capability-item small { color: var(--muted); }
 .binding-actions { padding-top: 6px; }

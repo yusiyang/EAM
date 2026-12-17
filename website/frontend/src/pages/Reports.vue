@@ -103,7 +103,7 @@ const donutOption = computed<EChartsOption>(() => ({
   toolbox: { feature: { saveAsImage: {} } },
   tooltip: { trigger: 'item', formatter: '{b}：{c}（{d}%）' },
   legend: { bottom: 0, icon: 'circle', itemWidth: 9, itemHeight: 9, textStyle: { color: '#7a8699', fontSize: 12 } },
-  color: ['#f58220', '#ffa940', '#ffc069', '#ffd8a8', '#ffe7ba'],
+  color: ['#c00000', '#e3423b', '#de9820', '#f5b355', '#ffda98'],
   series: [{ type: 'pie', radius: ['50%', '72%'], center: ['50%', '44%'], label: { show: false }, itemStyle: { borderColor: '#fff', borderWidth: 2 }, data: domains.map(domain => ({ name: domainLabels[domain as keyof typeof domainLabels], value: domainCounts.value[domain] ?? 0 })) }],
 }))
 const statusOption = computed<EChartsOption>(() => ({
@@ -112,7 +112,7 @@ const statusOption = computed<EChartsOption>(() => ({
   grid: { left: 38, right: 14, top: 24, bottom: 34 },
   xAxis: { type: 'category', data: Object.keys(statusCounts.value).map(label), axisLabel: { color: '#7a8699', interval: 0, rotate: 20 }, axisLine: { lineStyle: { color: '#e5e8ee' } } },
   yAxis: { type: 'value', minInterval: 1, splitLine: { lineStyle: { color: '#f0f2f5' } }, axisLabel: { color: '#7a8699' } },
-  series: [{ type: 'bar', barWidth: 22, itemStyle: { color: '#f58220', borderRadius: [4, 4, 0, 0] }, data: Object.values(statusCounts.value) }],
+  series: [{ type: 'bar', barWidth: 22, itemStyle: { color: '#c00000', borderRadius: [4, 4, 0, 0] }, data: Object.values(statusCounts.value) }],
 }))
 const riskOption = computed<EChartsOption>(() => ({
   toolbox: { feature: { saveAsImage: {} } },
@@ -138,7 +138,7 @@ const trendOption = computed<EChartsOption>(() => {
       if (!change.createdAt) return false
       const date = new Date(String(change.createdAt))
       return `${date.getFullYear()}-${date.getMonth()}` === month.key
-    }).length), lineStyle: { width: 2.5, color: '#f58220' }, itemStyle: { color: '#f58220' }, areaStyle: { color: 'rgba(245,130,32,0.10)' } }],
+    }).length), lineStyle: { width: 2.5, color: '#c00000' }, itemStyle: { color: '#c00000' }, areaStyle: { color: 'rgba(192,0,0,0.10)' } }],
   }
 })
 const rows = computed(() => Object.entries(summary.value?.counts ?? {}).map(([key, counts]) => ({ title: key === 'assetsByDomain' ? '架构域资产分布' : key === 'changesByStatus' ? '工单状态分布' : key, items: isData(counts) ? Object.entries(counts) : [] })))

@@ -24,7 +24,7 @@
   --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
     'Helvetica Neue', Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, monospace;
-  --focus: 0 0 0 3px rgba(17, 104, 95, 0.28);
+  --focus: 0 0 0 3px rgba(192, 0, 0, 0.2);
   --overlay: 0 8px 24px rgba(32, 42, 50, 0.16);
 }
 
@@ -316,7 +316,7 @@ td .link { font-size: 14px; font-weight: 500; }
 .login-story { margin: auto 0; padding: 40px 0; }
 .login-flow { margin-top: 26px; }
 .login-brand { display: flex; align-items: center; gap: 10px; font-size: 15px; color: #e5f1ef; }
-.login-brand .brand-symbol { background: rgba(255, 255, 255, 0.14); color: #fff; }
+.login-brand .brand-mark { width: 52px; height: 52px; }
 .login-story h1 { font-size: 32px; line-height: 42px; font-weight: 600; max-width: 420px; color: #fff; }
 .login-story p { color: #cfe5e1; max-width: 400px; line-height: 22px; margin-top: 12px; }
 .login-flow { display: flex; align-items: center; gap: 10px; margin: 30px 0 0; padding: 0; list-style: none; flex-wrap: wrap; color: #d9ece8; font-size: 13px; }
@@ -356,7 +356,7 @@ td .link { font-size: 14px; font-weight: 500; }
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .metric strong { font-size: 24px; }
   .login-page { grid-template-columns: 1fr; }
-  .login-aside { display: none; }
+  .login-story { padding: 20px 0; }
   .filter .search { flex-basis: 100%; }
   td, th { padding: 8px 10px; }
   .form-grid { grid-template-columns: 1fr; }

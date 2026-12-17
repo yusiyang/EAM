@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Bell, Building2, ChevronDown, Layers3, LogOut, Menu, Plus, X } from 'lucide-vue-next'
+import { Bell, Building2, ChevronDown, LogOut, Menu, Plus, X } from 'lucide-vue-next'
 import { modules, type NavChild } from './navigation'
 import { api, apiBusy, logout, user } from './api'
+import logo from './cnpc.png?inline'
 import { recents } from './recents'
 import { domainLabels, roleLabel } from './ui'
 
@@ -162,7 +163,7 @@ async function signOut() {
     <a class="skip" href="#workspace">跳到主内容</a>
     <header class="top-nav">
       <RouterLink to="/workbench" class="top-brand">
-        <span class="brand-mark"><Layers3 :size="22" /></span>
+        <img class="brand-mark" :src="logo" alt="中国石油">
         <strong>架构资产管控平台</strong>
       </RouterLink>
       <div class="top-actions">

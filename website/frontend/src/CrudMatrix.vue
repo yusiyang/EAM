@@ -358,7 +358,7 @@ function exportCsv() {
 .diag-label { position: absolute; left: 50%; bottom: 4px; z-index: 5; display: block; max-width: var(--crud-label-max, 224px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transform-origin: left bottom; transform: rotate(-50deg); font-size: var(--crud-fs, 10px); font-weight: 500; line-height: 1; color: var(--ink); text-align: left; }
 .crud-table thead th.task-head.col-hot::after { content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--action); z-index: 4; }
 .crud-table thead.has-hot .diag-label { opacity: .32; }
-.crud-table thead.has-hot .task-head.col-hot .diag-label { opacity: 1; z-index: 7; background: #fff3e3; box-shadow: 0 0 0 2px #fff3e3; }
+.crud-table thead.has-hot .task-head.col-hot .diag-label { opacity: 1; z-index: 7; background: #ffe8e8; box-shadow: 0 0 0 2px #ffe8e8; }
 .crud-table tbody th.entity-cell { position: sticky; left: 0; z-index: 2; height: var(--crud-row-h, 22px); padding: 0 8px; background: var(--surface); border-bottom: 1px solid #f1f3f6; box-shadow: 1px 0 0 var(--line); text-align: left; font-weight: 500; white-space: nowrap; vertical-align: middle; }
 .entity-name { display: block; overflow: hidden; text-overflow: ellipsis; font-size: calc(var(--crud-fs, 10px) + 1px); line-height: calc(var(--crud-row-h, 22px) - 1px); color: var(--ink); }
 .crud-cell { width: var(--crud-col-w, 21px); min-width: var(--crud-col-w, 21px); max-width: var(--crud-col-w, 21px); height: var(--crud-row-h, 22px); padding: 0; border-right: 1px solid #f4f6f8; border-bottom: 1px solid #f1f3f6; text-align: center; vertical-align: middle; background: #fff; }
@@ -373,7 +373,7 @@ function exportCsv() {
 .crud-table tbody.has-row-hot .entity-cell .entity-name { opacity: .32; }
 .crud-table tbody tr.row-hot .entity-cell .entity-name { opacity: 1; }
 .crud-table tbody tr.row-hot td:not(.hit) { background: #f1f5fb; }
-.crud-table tbody td.crud-cell.col-hot:not(.hit) { background: #fff3e3; }
+.crud-table tbody td.crud-cell.col-hot:not(.hit) { background: #ffe8e8; }
 .crud-notes { padding: 10px 14px; }
 .crud-notes h3 { font-size: 12px; margin-bottom: 4px; }
 .crud-notes ul { margin: 0; padding-left: 18px; display: grid; gap: 2px; color: var(--muted); font-size: 11.5px; line-height: 1.55; }

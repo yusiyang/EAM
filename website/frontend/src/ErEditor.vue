@@ -151,8 +151,8 @@ function caption(node: string, field: string) {
       <div class="board" :style="board" @pointermove="move" @pointerup="drag = undefined" @pointercancel="drag = undefined" @lostpointercapture="drag = undefined">
         <svg width="100%" height="100%" aria-hidden="true">
           <g v-for="l in lines" :key="l.e.id">
-            <path :d="l.path" stroke="#df741a" stroke-width="2" fill="none" />
-            <circle :cx="l.x" :cy="l.y" r="4" fill="#df741a"/><circle :cx="l.u" :cy="l.v" r="4" fill="#df741a"/>
+            <path :d="l.path" stroke="#b0080d" stroke-width="2" fill="none" />
+            <circle :cx="l.x" :cy="l.y" r="4" fill="#b0080d"/><circle :cx="l.u" :cy="l.v" r="4" fill="#b0080d"/>
             <text :x="l.mid" :y="(l.y+l.v)/2+4" text-anchor="middle">{{ l.e.cardinality }}</text>
           </g>
         </svg>
@@ -206,16 +206,16 @@ function caption(node: string, field: string) {
 .field-row { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto auto; padding-top: 0; }
 .viewport { overflow: auto; max-height: 510px; background: radial-gradient(#e3e8ee 1px, transparent 1px) 0 0/18px 18px #fbfcfd; }
 .board { position: relative; }
-.entity { position: absolute; background: white; border-radius: 7px; box-shadow: 0 0 0 1px #f0b37a; overflow: hidden; }
-.active { box-shadow: 0 0 0 2px #f58220; z-index: 1; }
+.entity { position: absolute; background: white; border-radius: 7px; box-shadow: 0 0 0 1px #dc9696; overflow: hidden; }
+.active { box-shadow: 0 0 0 2px #c00000; z-index: 1; }
 .entity button { width: 100%; text-align: left; padding: 0 10px; border: 0; opacity: 1; color: inherit; }
-.title { height: 36px; background: #fff2e5; font-weight: 600; touch-action: none; cursor: grab; }
+.title { height: 36px; background: #ffeded; font-weight: 600; touch-action: none; cursor: grab; }
 .column { height: 30px; display: grid; align-items: center; grid-template-columns: 40px 1fr auto; background: white; font-size: 12px; }
 .title,.column span,.column small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .column small { max-width: 78px; color: #697586; }
-.column b { color: #bc5500; font-size: 10px; }
-.column:enabled:hover,.column.chosen { background: #fff1e3; }
-.entity button:focus-visible { outline: 2px solid #df741a; outline-offset: -2px; }
-text { font-size: 12px; fill: #a64a00; stroke: white; stroke-width: 5px; paint-order: stroke; }
+.column b { color: var(--action); font-size: 10px; }
+.column:enabled:hover,.column.chosen { background: #ffe6e6; }
+.entity button:focus-visible { outline: 2px solid #b0080d; outline-offset: -2px; }
+text { font-size: 12px; fill: var(--action-hover); stroke: white; stroke-width: 5px; paint-order: stroke; }
 p { margin: 12px; }
 </style>

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowDown, ArrowRight, Eye, EyeOff, Layers3, LockKeyhole, Network, ShieldCheck, UserRound } from 'lucide-vue-next'
+import { ArrowDown, ArrowRight, Eye, EyeOff, LockKeyhole, Network, ShieldCheck, UserRound } from 'lucide-vue-next'
+import logo from '../cnpc.png?inline'
 import { errorText, login } from '../api'
 
 const router = useRouter()
@@ -30,9 +31,9 @@ async function signIn() {
 <template>
   <main class="login-page">
     <section class="login-identity" aria-labelledby="login-platform">
-      <div class="login-brand"><span class="brand-symbol"><Layers3 :size="23" /></span><strong>EAM 架构资产</strong></div>
+      <div class="login-brand"><img class="brand-mark" :src="logo" alt="中国石油"><strong>中油财务公司</strong></div>
       <div class="login-story">
-        <h1 id="login-platform">企业架构资产<br>管理平台</h1>
+        <h1 id="login-platform">企业架构资产管控平台</h1>
         <p>统一管理业务与 IT 架构资产，追踪建模、评审与发布。</p>
         <ol class="login-flow" aria-label="架构资产治理流程">
           <li><Network :size="21" /><span>架构建模</span></li><ArrowDown :size="15" aria-hidden="true" />

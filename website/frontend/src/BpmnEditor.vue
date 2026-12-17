@@ -157,8 +157,8 @@ defineExpose({ validate })
       <div class="canvas" :style="{ width: `${width}px`,height: `${height}px` }" @pointermove="moveDrag" @pointerup="drag = undefined" @pointercancel="drag = undefined" @lostpointercapture="drag = undefined">
         <div v-for="(lane,i) in lanes" :key="lane.id" class="lane" :style="{ top: `${i*laneHeight}px`, height: `${laneHeight}px` }"><strong>{{ lane.name }}</strong></div>
         <svg :width="width" :height="height" aria-hidden="true">
-          <defs><marker :id="marker" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#ac631c"/></marker></defs>
-          <g v-for="p in paths" :key="p.edge.id"><path :d="p.path" :marker-end="`url(#${marker})`" stroke="#ac631c" stroke-width="1.8"/><text :x="p.x" :y="p.y-6" text-anchor="middle">{{ p.edge.label }}</text></g>
+          <defs><marker :id="marker" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#a33535"/></marker></defs>
+          <g v-for="p in paths" :key="p.edge.id"><path :d="p.path" :marker-end="`url(#${marker})`" stroke="#a33535" stroke-width="1.8"/><text :x="p.x" :y="p.y-6" text-anchor="middle">{{ p.edge.label }}</text></g>
         </svg>
         <button v-for="node in flow.nodes" :key="node.id" type="button" class="bpmn-node" :class="[node.type,{selected:selected===node.id}]" :title="node.name" :style="{ left:`${node.x}px`,top:`${node.y}px`,width:`${nodeWidth}px`,height:`${nodeHeight}px` }" @pointerdown="startDrag($event,node)" @click="selected=node.id"><span>{{ node.name }}</span></button>
       </div>
@@ -192,17 +192,17 @@ defineExpose({ validate })
 .tools select,.tools input { width: auto; max-width: 100%; }
 .viewport { overflow: auto; max-height: 540px; background: radial-gradient(#e3e8ee 1px, transparent 1px) 0 0/18px 18px #fbfcfd; }
 .canvas { position: relative; min-width: 100%; }
-.lane { position: absolute; width: 100%; border-top: 1px solid #edbb92; }
-.lane:nth-child(even) { background: #fff5e980; }
-.lane strong { display: inline-block; padding: 4px 12px; color: #a54b00; background: #ffebd9; }
+.lane { position: absolute; width: 100%; border-top: 1px solid #e3baba; }
+.lane:nth-child(even) { background: #fff3f380; }
+.lane strong { display: inline-block; padding: 4px 12px; color: #a00000; background: #ffeaea; }
 svg { position: relative; pointer-events: none; }
-text { fill: #994900; font-size: 12px; stroke: white; stroke-width: 4px; paint-order: stroke; }
-.bpmn-node { position: absolute; border: 1.5px solid #f0b37a; background: #fff7ef; color: #303133; border-radius: 6px; font-size: 12px; cursor: grab; padding: 4px 8px; touch-action: none; opacity: 1; }
+text { fill: #980000; font-size: 12px; stroke: white; stroke-width: 4px; paint-order: stroke; }
+.bpmn-node { position: absolute; border: 1.5px solid #dc9696; background: #fff8f8; color: #303133; border-radius: 6px; font-size: 12px; cursor: grab; padding: 4px 8px; touch-action: none; opacity: 1; }
 .bpmn-node span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .start,.end { border-radius: 50%; background: #e9f8ef; border-color: #1f9d55; }
 .event { border-radius: 50%; background: #fff2cc; border-color: #d48806; }
 .end { border: 3px double #1f9d55; }
 .gateway { background: #ffd391; clip-path: polygon(50% 0,100% 50%,50% 100%,0 50%); padding-inline: 28px; }
-.selected,.bpmn-node:focus-visible { box-shadow: 0 0 0 3px #f5822040; border-color: #f58220; background: #ffddbe; }
-.gateway.selected,.gateway:focus-visible { background: #f89e4c; }
+.selected,.bpmn-node:focus-visible { box-shadow: 0 0 0 3px #c0000040; border-color: #c00000; background: #ffd6d6; }
+.gateway.selected,.gateway:focus-visible { background: #e76767; }
 </style>

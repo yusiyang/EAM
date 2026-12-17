@@ -70,7 +70,7 @@ const loadError = computed(() => resources.find(resource => resource.error.value
 const statusOption = computed<EChartsOption>(() => ({
   tooltip: { trigger: 'item' },
   legend: { bottom: 0, icon: 'circle', itemWidth: 8, itemHeight: 8, textStyle: { color: '#7a8699', fontSize: 12 } },
-  color: ['#f58220', '#ffa940', '#ffc069', '#ffd8a8', '#ffe7ba'],
+  color: ['#c00000', '#e3423b', '#de9820', '#f5b355', '#ffda98'],
   series: [{ type: 'pie', radius: ['48%', '70%'], center: ['50%', '44%'], label: { show: false }, itemStyle: { borderColor: '#fff', borderWidth: 2 }, data: [...new Set(projects.data.value.map(project => String(project.status)))].map(status => ({ name: label(status), value: projects.data.value.filter(project => project.status === status).length })) }],
 }))
 const changeOption = computed<EChartsOption>(() => ({
@@ -78,7 +78,7 @@ const changeOption = computed<EChartsOption>(() => ({
   grid: { left: 34, right: 14, top: 24, bottom: 40 },
   xAxis: { type: 'category', data: projects.data.value.map(project => project.code), axisLabel: { color: '#7a8699', rotate: 20 }, axisLine: { lineStyle: { color: '#e5e8ee' } } },
   yAxis: { type: 'value', minInterval: 1, splitLine: { lineStyle: { color: '#f0f2f5' } }, axisLabel: { color: '#7a8699' } },
-  series: [{ type: 'bar', barWidth: 22, itemStyle: { color: '#f58220', borderRadius: [4, 4, 0, 0] }, data: projects.data.value.map(project => changes.data.value.filter(change => sameId(change.projectId, project.id)).length) }],
+  series: [{ type: 'bar', barWidth: 22, itemStyle: { color: '#c00000', borderRadius: [4, 4, 0, 0] }, data: projects.data.value.map(project => changes.data.value.filter(change => sameId(change.projectId, project.id)).length) }],
 }))
 const summary = computed(() => ({
   total: projects.data.value.length,
@@ -248,7 +248,7 @@ async function run(action: string, needs?: string) {
 .project-timeline .dot { width: 18px; height: 18px; border-radius: 50%; border: 2px solid #d9dee7; background: #fff; display: grid; place-items: center; color: #fff; z-index: 1; }
 .project-timeline li.done .dot { background: var(--action); border-color: var(--action); }
 .project-timeline li.current { color: var(--action); font-weight: 600; }
-.project-timeline li.current .dot { border-color: var(--action); box-shadow: 0 0 0 3px rgba(245, 130, 32, 0.16); }
+.project-timeline li.current .dot { border-color: var(--action); box-shadow: 0 0 0 3px rgba(192, 0, 0, 0.16); }
 .project-facts { display: grid; grid-template-columns: 1fr; gap: 8px; margin: 0; }
 .project-facts div { display: grid; grid-template-columns: 76px 1fr; gap: 8px; font-size: 13px; }
 .project-facts dt { color: var(--muted); }

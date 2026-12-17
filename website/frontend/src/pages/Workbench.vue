@@ -171,7 +171,7 @@ const donutOption = computed<EChartsOption>(() => ({
   toolbox: { feature: { saveAsImage: {} } },
   tooltip: { trigger: 'item', formatter: '{b}：{c}（{d}%）' },
   legend: { bottom: 0, icon: 'circle', itemWidth: 9, itemHeight: 9, textStyle: { color: '#7a8699', fontSize: 12 } },
-  color: ['#f58220', '#ffa940', '#ffc069', '#ffd8a8', '#ffe7ba'],
+  color: ['#c00000', '#e3423b', '#de9820', '#f5b355', '#ffda98'],
   series: [{
     type: 'pie', radius: ['52%', '74%'], center: ['50%', '44%'], avoidLabelOverlap: true,
     label: { show: false }, itemStyle: { borderColor: '#fff', borderWidth: 2 },
@@ -201,8 +201,8 @@ const trendOption = computed<EChartsOption>(() => {
     xAxis: { type: 'category', data: months.map(month => month.label), axisLine: { lineStyle: { color: '#e5e8ee' } }, axisLabel: { color: '#7a8699' } },
     yAxis: { type: 'value', minInterval: 1, splitLine: { lineStyle: { color: '#f0f2f5' } }, axisLabel: { color: '#7a8699' } },
     series: [
-      { name: '提交变更', type: 'line', smooth: true, symbolSize: 6, data: bucket(), lineStyle: { width: 2.5, color: '#f58220' }, itemStyle: { color: '#f58220' }, areaStyle: { color: 'rgba(245,130,32,0.10)' } },
-      { name: '已发布', type: 'line', smooth: true, symbolSize: 5, data: bucket('RELEASED'), lineStyle: { width: 2, color: '#ffc069' }, itemStyle: { color: '#ffc069' } },
+      { name: '提交变更', type: 'line', smooth: true, symbolSize: 6, data: bucket(), lineStyle: { width: 2.5, color: '#c00000' }, itemStyle: { color: '#c00000' }, areaStyle: { color: 'rgba(192,0,0,0.10)' } },
+      { name: '已发布', type: 'line', smooth: true, symbolSize: 5, data: bucket('RELEASED'), lineStyle: { width: 2, color: '#de9820' }, itemStyle: { color: '#de9820' } },
     ],
   }
 })

@@ -235,7 +235,7 @@ onMounted(async () => { await load(); await loadBaselines() })
 .edge-layer { position: absolute; left: 0; top: 0; pointer-events: none; }
 .er-card { position: absolute; background: #dbeef3; border: 1px solid #8b959c; border-radius: 8px; padding: 6px 8px; overflow: hidden; cursor: pointer; box-shadow: 0 1px 2px rgba(20, 35, 45, 0.08); user-select: none; }
 .er-card.core { background: #fff2cc; }
-.er-card.selected { outline: 2px solid #11685f; box-shadow: 0 0 0 4px rgba(17, 104, 95, 0.12); }
+.er-card.selected { outline: 2px solid var(--action); box-shadow: 0 0 0 4px rgba(192, 0, 0, 0.12); }
 .er-card.unbound { border-style: dashed; }
 .er-card.editing { cursor: grab; }
 .er-card header { font-size: 12px; font-weight: 700; border-bottom: 1px solid rgba(120, 130, 140, 0.25); padding-bottom: 3px; margin-bottom: 3px; display: flex; justify-content: space-between; gap: 6px; }

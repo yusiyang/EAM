@@ -106,10 +106,10 @@ async function create() {
 </template>
 <style scoped>
 .tree-row { display:flex; align-items:center; gap:12px; padding:10px 16px; border-top:1px solid var(--line); flex-wrap:wrap }
-.tree-row.picked { background:#fff6eb }
+.tree-row.picked { background:var(--selected-surface) }
 .tree-name { text-align:left; min-width:130px; overflow-wrap:anywhere }
 .tree-name small { display:block; color:var(--muted); font-weight:400 }
 .tree-note { flex:1 1 180px; font-size:13px; color:var(--muted); overflow-wrap:anywhere }
-.tree-note strong { color:#a74e06 }
+.tree-note strong { color:var(--action-hover) }
 .child-form { display:grid; gap:16px }
 </style>

@@ -4,6 +4,12 @@ import App from './App.vue'
 import { errorText, onSessionExpired, restoreSession, user } from './api'
 import './styles.css'
 import './theme.css'
+import logo from './cnpc.png?inline'
+
+const icon = document.createElement('link')
+icon.rel = 'icon'
+icon.href = logo
+document.head.append(icon)
 
 const router = createRouter({
   history: createWebHistory(),

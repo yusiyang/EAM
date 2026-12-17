@@ -317,7 +317,7 @@ function clip(value: string, max = 10) { return value.length > max ? value.slice
                 <title>{{ edge.detail }}</title>
               </g>
               <g v-for="node in chartNodesPositioned" :key="node.id" class="chart-node" :class="{ center: node.id === String(assetId) }" :transform="`translate(${node.x} ${node.y})`" @pointerdown="onNodeDown($event, node)">
-                <circle :r="node.id === String(assetId) ? 29 : 23" :fill="node.id === String(assetId) ? '#11685f' : '#ffffff'" stroke="#11685f" stroke-width="1.6" />
+                <circle :r="node.id === String(assetId) ? 29 : 23" :fill="node.id === String(assetId) ? 'var(--action)' : '#ffffff'" stroke="var(--action)" stroke-width="1.6" />
                 <text y="3" text-anchor="middle" :fill="node.id === String(assetId) ? '#fff' : '#23343f'">{{ clip(node.name, node.id === String(assetId) ? 5 : 4) }}</text>
                 <title>{{ node.name }} · {{ node.code }} {{ node.edge ? `· ${node.edge}` : '' }}</title>
               </g>

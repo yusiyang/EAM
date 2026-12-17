@@ -73,7 +73,7 @@ function schedule(rows: Project[]): EChartsOption {
     xAxis: { type: 'value', minInterval: day, axisLabel: { formatter: value => new Date(first + value).toISOString().slice(0,10), hideOverlap: true } },
     yAxis: { type: 'category', inverse: true, axisLabel: { width: 118, overflow: 'truncate' }, data: dated.map(row => row.name || String(row.id)) },
     series: [{ type: 'bar', stack: 'plan', silent: true, itemStyle: { color: 'transparent' }, data: dated.map(row => Date.parse(row.start)-first) },
-      { type: 'bar', stack: 'plan', barMaxWidth: 16, data: dated.map(row => ({ value: Date.parse(row.end)-Date.parse(row.start)+day, itemStyle: { color: row.late ? '#ce4039' : '#f58220' } })) }] }
+      { type: 'bar', stack: 'plan', barMaxWidth: 16, data: dated.map(row => ({ value: Date.parse(row.end)-Date.parse(row.start)+day, itemStyle: { color: row.late ? '#ce4039' : '#c00000' } })) }] }
 }
 function domains(rows: Project[]) {
   const groups = new Map<string, Project[]>()
