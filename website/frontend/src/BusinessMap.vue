@@ -3,7 +3,7 @@ import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { ChevronRight, Ellipsis, FileText, Folder, FolderOpen } from 'lucide-vue-next'
 import { useRoute, useRouter } from 'vue-router'
 import { api, errorText, isData, segment, type Asset, type GraphData, type Data, type Draft } from './api'
-import { draft, indexGraph, marketKeys, markets, processModel, saveJson, tiers } from './businessModel'
+import { draft, hasFlow, indexGraph, marketKeys, markets, processModel, saveJson, tiers } from './businessModel'
 import { label, text, matches } from './ui'
 import { assetFields, type Field } from './fields'
 import BpmnEditor from './BpmnEditor.vue'
@@ -127,7 +127,7 @@ const rows = computed(() => {
 const viewport = ref<HTMLElement>()
 const rowHeight = 68, buffer = 6
 const first = ref(0), capacity = ref(12)
-const virtual = computed(() => rows.value.length > 80)
+const virtual = computed(() => hierarchyRows.value.length > 80)
 function updateWindow() {
   const el = viewport.value
   if (!el || !virtual.value) return
@@ -174,14 +174,18 @@ async function toggle(a?: Asset, expand = false) {
   const changes = rows.value.length - before
   if (!changes) return
   const motion = !window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  const large = virtual.value || before > 80
-  animateRows.value = motion && !large
+  animateRows.value = motion && !virtual.value
   await nextTick()
-  if (large) updateWindow()
-  if (motion && large) directory.value?.animate([
-    { transform: `translateY(${changes > 0 ? -14 : 14}px)`, opacity: .6 },
-    { transform: 'translateY(0)', opacity: 1 },
-  ], { duration: 210, easing: 'ease-out' })
+  if (virtual.value) updateWindow()
+  if (motion && virtual.value && directory.value) {
+    const rendered = Array.from(directory.value.children)
+    const parent = a ? rendered.findIndex(el => el.getAttribute('data-id') === String(a.id)) : -1
+    const changed = a ? rendered.slice(parent + 1, parent + 1 + Math.abs(changes)) : rendered.filter(el => !el.classList.contains('root'))
+    for (const row of changed) {
+      row.animate([{ transform: `translateY(${changes > 0 ? -8 : 8}px)`, opacity: .55 },
+        { transform: 'translateY(0)', opacity: 1 }], { duration: 160, easing: 'ease-out' })
+    }
+  }
   animateRows.value = false
 }
 async function context(event: MouseEvent | KeyboardEvent, a: Asset, count: number) {
@@ -316,12 +320,14 @@ const network = computed(() => {
     ],
   }
 })
+const drawing = ref(false)
 let serial = 0
 async function open(a?: Asset, mode: 'row' | 'tree' | 'detail' = 'tree') {
   const ticket = ++serial
   failure.value = ''
   retire.value = false
   sourceLoading.value = false
+  drawing.value = false
   selected.value = mode === 'tree' ? a : selected.value
   active.value = a
   inline.value = mode === 'row'
@@ -331,7 +337,7 @@ async function open(a?: Asset, mode: 'row' | 'tree' | 'detail' = 'tree') {
   name.value = a.name
   code.value = a.code
   form.value = JSON.parse(JSON.stringify(a.attributes))
-  if (a.type === 'PROCESS' && !form.value.flow && !props.historical) {
+  if (a.type === 'PROCESS' && !hasFlow(form.value.flow) && !props.historical) {
     sourceLoading.value = true
     try {
       const attrs = await processModel(a, false)
@@ -517,6 +523,16 @@ async function save() {
 const exportRows = computed(() =>
   checked.value.length ? scope.value.filter((a) => checked.value.includes(a.code)) : list.value,
 )
+const hasDiagram = computed(() => hasFlow(form.value.flow) || drawing.value)
+const processProperties = computed(() => {
+  const a = active.value
+  if (!a || !process) return []
+  const parent = index.value.parent.get(a)
+  return [['编码', a.code], ['层级', a.type === 'DOMAIN' ? 'L1' : a.attributes.level],
+    ['上级', parent?.name], ['所属领域', a.attributes.domainName],
+    ...fields.value.filter(f => !['level', 'parentCode', 'processKind'].includes(f.key)).map(f => [f.label, a.attributes[f.key]])]
+    .filter(([, value]) => value != null && value !== '')
+})
 const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY', 'PRODUCT'].includes(kind))
 </script>
 <template>
@@ -586,6 +602,7 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
         v-for="{ a, depth, count } in windowRows.items"
         :key="a.id"
         class="branch"
+        :data-id="a.id"
         :class="{ picked: selected === a, root: depth === 0 }"
         :style="{ '--indent': Math.min(depth, 7) * 20 + 'px' }"
         @keydown.shift.f10.prevent="context($event,a,count)"
@@ -639,7 +656,7 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
           >追溯基线</RouterLink
         >
         <button
-          v-if="editor && ((process && active.type === 'PROCESS') || showForm || relations)"
+          v-if="editor && ((process && active.type === 'PROCESS' && hasDiagram) || showForm || relations)"
           class="button primary"
           :disabled="busy || sourceLoading"
           @click="save"
@@ -647,10 +664,19 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
           保存草稿并进入评审
         </button>
       </div>
-      <template v-if="process && active?.type === 'PROCESS' && !inline"
-        ><p v-if="sourceLoading">加载流程图…</p>
-        <BpmnEditor v-else :key="active.id" v-model="form" :catalog="graph.nodes" :readonly="!editor" :disabled="busy"
-      /></template>
+      <template v-if="process && active && !inline">
+        <p v-if="sourceLoading">加载流程图…</p>
+        <BpmnEditor v-else-if="hasDiagram" :key="active.id" v-model="form" :catalog="graph.nodes" :readonly="!editor" :disabled="busy" />
+        <section v-else class="panel process-properties">
+          <div class="panel-heading">
+            <h3>{{ active.type === 'DOMAIN' ? '领域属性' : '流程属性' }}</h3>
+            <button v-if="active.type === 'PROCESS' && editor && !historical && !failure" class="link" @click="drawing = true">绘制流程图</button>
+          </div>
+          <table><tbody><tr v-for="([key, value], i) in processProperties" :key="i">
+            <th scope="row">{{ key }}</th><td>{{ text(value) }}</td>
+          </tr></tbody></table>
+        </section>
+      </template>
       <BusinessRelations
         v-if="entity && relations"
         :key="active?.code"
@@ -847,12 +873,15 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 }
+.process-properties th { width: 110px; text-align: left; }
+.process-properties td { white-space: pre-wrap; overflow-wrap: anywhere; }
 .virtual .branch { box-sizing: border-box; height: var(--row-height); }
 .virtual .node span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 18px; overflow: hidden; }
 .virtual .node small { line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tree {
   position: relative;
   overflow-anchor: none;
+  scrollbar-gutter: stable;
   padding: 12px;
   max-height: 72vh;
   overflow: auto;

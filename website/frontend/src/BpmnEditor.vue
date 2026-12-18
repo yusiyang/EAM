@@ -75,9 +75,7 @@ const selected = ref(''),
   linkTo = ref('')
 const marker = useId()
 const names = { start: '开始', task: '任务', gateway: '网关', event: '事件', end: '结束' }
-const nodeWidth = 124,
-  nodeHeight = 44,
-  laneHeight = 174
+import { connector, nodeHeight, nodeWidth, laneHeight } from './bpmnLayout'
 const initial: Flow = { nodes: [], edges: [] }
 const palette = { ...names, gateway: '排他网关', parallel: '并行网关' }
 function drop(e: DragEvent) {
@@ -112,20 +110,7 @@ const paths = computed(() =>
     const a = nodeById.value.get(edge.from),
       b = nodeById.value.get(edge.to)
     if (!a || !b) return []
-    const dx = b.x - a.x,
-      dy = b.y - a.y
-    const ratio = Math.max(Math.abs(dx) / nodeWidth, Math.abs(dy) / nodeHeight, 1)
-    const x = a.x + nodeWidth / 2,
-      y = a.y + nodeHeight / 2
-    const t = 0.5 / ratio
-    return [
-      {
-        edge,
-        path: `M${x + dx * t} ${y + dy * t} L${x + dx * (1 - t)} ${y + dy * (1 - t)}`,
-        x: x + dx / 2,
-        y: y + dy / 2,
-      },
-    ]
+    return [{ edge, ...connector(a, b, flow.value.nodes) }]
   }),
 )
 function update(patch: Partial<Flow>) {
@@ -360,7 +345,7 @@ defineExpose({ validate: () => (props.modelValue.flow == null ? '' : validate())
             </defs>
             <g v-for="p in paths" :key="p.edge.id">
               <path
-                :d="p.path"
+                :d="p.path" fill="none"
                 :marker-end="`url(#${marker})`"
                 :stroke="hot?.includes(p.edge.id) ? '#e00000' : '#a33535'"
                 :stroke-width="hot?.includes(p.edge.id) ? 4 : 1.8"

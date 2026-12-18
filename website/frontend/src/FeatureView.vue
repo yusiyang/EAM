@@ -40,14 +40,12 @@ const versions = useResource<VersionRow[]>([])
 const processDiagrams = useResource<any[]>([])
 const manualProcessExpanded = ref(false)
 const showSourceFlow = ref(false)
-const processBpmnFlow = computed(() => {
-  const rows = processDiagrams.data.value || []
-  const match = rows.find((row: any) => row.bpmn && Array.isArray(row.bpmn.nodes) && row.bpmn.nodes.length)
-  return match?.bpmn || null
-})
+import { hasFlow } from './businessModel'
+import { importedFlow } from './bpmnLayout'
+const processBpmnFlow = computed(() => importedFlow(processDiagrams.data.value))
 const processFlowModel = computed(() => {
   const attrs = model.value?.attributes || {}
-  const flow = attrs.flow || processBpmnFlow.value
+  const flow = hasFlow(attrs.flow) ? attrs.flow : processBpmnFlow.value
   return flow ? { ...attrs, flow } : attrs
 })
 const search = ref(''), type = ref(''), selected = ref('')
@@ -173,10 +171,10 @@ async function runDiff() {
             <template v-if="model.type === 'PROCESS'">
               <h4>流程画布</h4>
               <ResourceState :busy="processDiagrams.busy.value" :error="processDiagrams.error.value" @retry="select(model)">
-                <template v-if="processBpmnFlow || model.attributes.flow">
+                <template v-if="processBpmnFlow || hasFlow(model.attributes.flow)">
                   <div class="process-manual">
                     <div class="process-manual-tools">
-                      <span class="muted">{{ processBpmnFlow && !model.attributes.flow ? '系统 BPMN 流程（由源资料自动解析转换）' : 'BPMN 流程画布' }}</span>
+                      <span class="muted">{{ processBpmnFlow && !hasFlow(model.attributes.flow) ? '系统 BPMN 流程（由源资料自动解析转换）' : 'BPMN 流程画布' }}</span>
                       <div class="button-row">
                         <button class="button" @click="manualProcessExpanded = true">放大查看</button>
                         <button v-if="processDiagrams.data.value.length" class="button" @click="showSourceFlow = !showSourceFlow">{{ showSourceFlow ? '隐藏源图对照' : '查看源图对照' }}</button>

@@ -44,10 +44,8 @@ const type = ref(typeof route.query.type === 'string' ? route.query.type : domai
 const code = ref(''), name = ref(''), attributes = ref<Data>({}), relations = ref<Relation[]>([])
 const reason = ref(''), project = ref(projectIdInRoute.value), projectChange = ref(!!projectIdInRoute.value)
 const processAssetId = computed(() => draft.value?.assetId || assetId.value || '')
-const processBpmnFlow = computed(() => {
-  const rows = processDiagrams.data.value || []
-  return rows.find((row: any) => row.bpmn && Array.isArray(row.bpmn.nodes) && row.bpmn.nodes.length)?.bpmn || null
-})
+import { importedFlow } from './bpmnLayout'
+const processBpmnFlow = computed(() => importedFlow(processDiagrams.data.value))
 const editorAttributes = computed<Data>({
   get: () => attributes.value.flow ? attributes.value : (processBpmnFlow.value ? { ...attributes.value, flow: processBpmnFlow.value } : attributes.value),
   set: value => { attributes.value = value },

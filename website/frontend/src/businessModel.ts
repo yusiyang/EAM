@@ -1,5 +1,7 @@
 import { api, download, isData, segment, type Asset, type Data, type Draft, type GraphData } from './api'
 
+import { connector, importedFlow } from './bpmnLayout'
+
 export const tiers = ['产品线', '产品组', '基础产品']
 export const markets = ['客户', '渠道', '合作方']
 export const marketKeys = ['customers', 'channels', 'partners']
@@ -21,11 +23,29 @@ export function indexGraph(graph: GraphData) {
     names.set(key, names.has(key) ? null : a)
   }
   const importedParent = new Map<Asset, Asset>()
+  const streams = new Map<string, Asset | null>()
+  function streamKey(asset: Asset, value: unknown) {
+    return `${asset.attributes.topic || asset.attributes.domainName || ''}:${String(value).trim().toUpperCase()}`
+  }
+  for (const a of graph.nodes) {
+    if (a.type !== 'PROCESS' || a.attributes.level !== 'L2') continue
+    for (const value of [a.attributes.streamCode, a.attributes.sourceCode, a.code]) {
+      if (!value) continue
+      const key = streamKey(a, value)
+      streams.set(key, streams.has(key) && streams.get(key) !== a ? null : a)
+    }
+  }
+  const contained = new Map<Asset, Asset | null>()
   for (const e of graph.edges) {
     const a = ids.get(String(e.sourceId)),
       b = ids.get(String(e.targetId))
     if (!a || !b) continue
     link(a, b)
+    if (e.type === 'PART_OF' && a.type === 'PROCESS' && b.type === 'PROCESS' &&
+      a.attributes.level === 'L2' && b.attributes.level === 'L3' &&
+      (!a.attributes.topic || !b.attributes.topic || a.attributes.topic === b.attributes.topic)) {
+      contained.set(b, contained.has(b) && contained.get(b) !== a ? null : a)
+    }
     if (
       e.type === 'BELONGS_TO_OBJECT' ||
       (e.type === 'PART_OF' &&
@@ -44,6 +64,9 @@ export function indexGraph(graph: GraphData) {
     }
     const domain = lookup('DOMAIN', v.domainCode || v.domainName || v.businessDomain)
     if (domain) link(a, domain)
+    const imported = importedParent.get(a)
+    const activity = a.type === 'PROCESS' && v.level === 'L3'
+    const stream = activity && (streams.get(streamKey(a, String(v.sourceCode || a.code).trim().replace(/-\d+$/, ''))) || contained.get(a))
     const p =
       codes.get(
         String(v.parentCode || '')
@@ -52,7 +75,7 @@ export function indexGraph(graph: GraphData) {
       ) ||
       (v.parentCode === ''
         ? undefined
-        : importedParent.get(a) ||
+        : (imported?.type === 'PROCESS' ? imported : stream || imported) ||
           (a.type === 'ENTITY'
             ? lookup('BUSINESS_OBJECT', v.businessObject)
             : lookup(a.type, v.parentName) || (a.type === 'PROCESS' ? domain : undefined)))
@@ -88,10 +111,13 @@ export async function draft(type: string, code: string, name: string, attributes
     body: { domain: 'BUSINESS', assetId: base?.id, type, code, name, attributes },
   })
 }
+export function hasFlow(value: unknown) {
+  return isData(value) && Array.isArray(value.nodes) && value.nodes.length > 0 && Array.isArray(value.edges)
+}
 export async function processModel(a: Asset, historical: boolean) {
-  if (historical || a.attributes.flow) return a.attributes
+  if (historical || hasFlow(a.attributes.flow)) return a.attributes
   const rows = await api<Data[]>(`/modeling/assets/${segment(a.id)}/process-diagrams`)
-  const flow = rows.map((r) => r.bpmn).find((v) => isData(v) && Array.isArray(v.nodes) && v.nodes.length)
+  const flow = importedFlow(rows)
   return flow ? { ...a.attributes, flow } : a.attributes
 }
 export function saveJson(name: string, value: unknown) {
@@ -118,7 +144,7 @@ export function saveReport(name: string, body: string) {
 export function flowSvg(data: Data, hot: string[] = []) {
   const flow = data.flow
   if (!isData(flow) || !Array.isArray(flow.nodes) || !Array.isArray(flow.edges) || !flow.nodes.length) return ''
-  const nodes = flow.nodes.filter(isData),
+  const nodes = flow.nodes.filter(isData).map(n => ({ ...n, x: Number(n.x), y: Number(n.y) } as Data & { x: number; y: number })),
     byId = new Map(nodes.map((n) => [n.id, n]))
   const w = Math.max(...nodes.map((n) => Number(n.x) + 160)),
     h = Math.max(...nodes.map((n) => Number(n.y) + 80))
@@ -128,12 +154,8 @@ export function flowSvg(data: Data, hot: string[] = []) {
       const a = byId.get(e.from),
         b = byId.get(e.to)
       if (!a || !b) return ''
-      const x = Number(a.x) + 62,
-        y = Number(a.y) + 22,
-        u = Number(b.x) + 62,
-        v = Number(b.y) + 22
-      const t = 0.5 / Math.max(Math.abs(u - x) / 124, Math.abs(v - y) / 44, 1)
-      return `<path d="M${x} ${y}L${u - (u - x) * t} ${v - (v - y) * t}" stroke="${hot.includes(String(e.id)) ? 'red' : '#965454'}" stroke-width="2" marker-end="url(#arrow)"/><text x="${(x + u) / 2}" y="${(y + v) / 2 - 5}">${escapeHtml(e.label)}</text>`
+      const { path, x, y } = connector(a, b, nodes)
+      return `<path d="${path}" fill="none" stroke="${hot.includes(String(e.id)) ? 'red' : '#965454'}" stroke-width="2" marker-end="url(#arrow)"/><text x="${x}" y="${y - 5}">${escapeHtml(e.label)}</text>`
     })
     .join('')
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" font-size="12" text-anchor="middle"><defs><marker id="arrow" refX="8" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8" fill="#a00000"/></marker></defs>${lines}${nodes.map((n) => `<g transform="translate(${Number(n.x)},${Number(n.y)})"><g stroke="${hot.includes(String(n.id)) ? 'red' : '#944'}" stroke-width="2" fill="#fff6f6">${n.type === 'gateway' ? '<polygon points="62,0 124,22 62,44 0,22"/>' : `<rect width="124" height="44" rx="${n.type === 'task' ? 5 : 22}"/>`}</g><text x="62" y="26">${escapeHtml(n.gatewayType === 'parallel' ? '+ ' : n.type === 'gateway' ? '× ' : '')}${escapeHtml(n.name)}</text></g>`).join('')}</svg>`
