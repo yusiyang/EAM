@@ -362,7 +362,9 @@ const network = computed(() => {
 })
 const drawing = ref(false)
 let serial = 0
+const detailsPane = ref<HTMLElement>()
 async function open(a?: Asset, mode: 'row' | 'tree' | 'detail' = 'tree') {
+  if (mode === 'tree') detailsPane.value?.scrollTo(0, 0)
   const ticket = ++serial
   failure.value = ''
   retire.value = false
@@ -627,8 +629,8 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
   <RouterLink v-if="partial && !busy" class="link" :to="{ path: '/modeling', query: { draft: partial } }"
     >草稿已创建，更新未确认，请核对草稿</RouterLink
   >
-  <div class="layout">
-    <section ref="viewport" class="panel tree" @scroll.passive="updateWindow">
+  <div class="layout business-layout">
+    <section class="panel tree">
       <input v-model="query" type="search" placeholder="查找名称或编码" aria-label="查找目录" />
       <div class="button-row" @dragover.prevent @drop.prevent="move()">
         <button class="link" @click="open()">全部 · {{ scope.length }}</button
@@ -636,6 +638,7 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
         ><button class="link" @click="toggle()">折叠</button>
       </div>
       <small v-if="editor" class="muted">拖到上方移至顶层，右键查看操作</small>
+      <div ref="viewport" class="tree-scroll" @scroll.passive="updateWindow">
       <div ref="directory" :class="{ virtual }" :style="windowRows.style">
       <TransitionGroup name="slide" :css="animateRows">
       <div
@@ -671,6 +674,7 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
       </div>
       </TransitionGroup>
       </div>
+      </div>
       <div ref="popup" popover="auto" class="node-menu" role="menu" aria-label="节点操作" @keydown="menuKey" @click="popup?.hidePopover()">
         <template v-if="target">
           <strong>{{ target.name }}</strong>
@@ -688,7 +692,7 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
         </template>
       </div>
     </section>
-    <div class="main">
+    <div ref="detailsPane" class="main panel details-pane">
       <div v-if="active && !inline" class="button-row">
         <b>{{ active.name }} · v{{ active.version }}</b
         ><button class="link" @click="dialog = true">完整属性与关联</button
@@ -918,13 +922,51 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
 .virtual .branch { box-sizing: border-box; height: var(--row-height); }
 .virtual .node span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 18px; overflow: hidden; }
 .virtual .node small { line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tree {
+.tree { padding: 12px; min-height: 0; }
+.tree-scroll {
   position: relative;
   overflow-anchor: none;
   scrollbar-gutter: stable;
-  padding: 12px;
-  max-height: 72vh;
   overflow: auto;
+  margin-top: 6px;
+}
+.details-pane {
+  gap: 0;
+  align-content: start;
+  overflow-wrap: anywhere;
+}
+.details-pane > .button-row {
+  padding: 12px 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.details-pane > .panel { border: 0; border-radius: 0; }
+.details-pane > .panel + .panel { border-top: 1px solid var(--line); }
+@media (min-width: 861px) {
+  .business-layout {
+    flex: 1 0 300px;
+    min-height: 300px;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+  }
+  .tree-scroll { flex: 1; }
+  .details-pane {
+    overflow: auto;
+    overflow-anchor: none;
+    scrollbar-gutter: stable;
+  }
+  .details-pane > .button-row {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+  }
+  .details-pane .table-scroll { max-height: none; }
+  .details-pane:has(> .panel:only-child) {
+    grid-template-rows: minmax(0, 1fr);
+    align-content: stretch;
+  }
+  .details-pane > .panel:only-child { min-height: 240px; }
+  .details-pane > .panel:only-child .table-scroll { flex: 1; }
 }
 .tree > .button-row {
   margin: 10px 0;
