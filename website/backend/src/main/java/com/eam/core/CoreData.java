@@ -127,6 +127,7 @@ class CoreData {
             case "issues", "summary" -> SUMMARY;
             case "index" -> "PROCESS".equals(type) ? PROCESS_INDEX : null;
             case "process" -> "PROCESS".equals(type) ? DIRECTORY : "DOMAIN".equals(type) ? null : LINKS;
+            case "object" -> "BUSINESS_OBJECT".equals(type) ? null : OBJECT_REFS;
             case "domain", "entity", "capability", "market", "product" -> PRIMARY.get(view).contains(type) ? null : LINKS;
             default -> null;
         };
@@ -192,8 +193,9 @@ class CoreData {
         return business ? businessGraph(graph, businessView, compact) : graph;
     }
 
+    private static final Set<String> OBJECT_REFS = Set.of("businessObject", "parentCode");
     private static final java.util.Map<String, Set<String>> PRIMARY = java.util.Map.of(
-            "domain", Set.of("DOMAIN"), "entity", Set.of("BUSINESS_OBJECT", "ENTITY"),
+            "object", Set.of("BUSINESS_OBJECT"), "domain", Set.of("DOMAIN"), "entity", Set.of("BUSINESS_OBJECT", "ENTITY"),
             "product", Set.of("PRODUCT"), "market", Set.of("MARKET"), "capability", Set.of("CAPABILITY", "DOMAIN"));
 
     Graph businessGraph(Graph graph, String view, boolean compact) {
@@ -224,6 +226,11 @@ class CoreData {
         }
         for (var asset : graph.nodes()) {
             if (!ids.contains(asset.id())) continue;
+            if (compact && "object".equals(view)) {
+                if (focus.contains(asset.id()) || linked.contains(asset.id()) || asset.attributes().hasNonNull("businessObject")
+                        || ("ENTITY".equals(asset.type()) && asset.attributes().hasNonNull("parentCode"))) nodes.add(asset);
+                continue;
+            }
             boolean marketReference = compact && "market".equals(view) && !focus.contains(asset.id());
             if (primary.isEmpty() || (!marketReference && !"PROCESS".equals(asset.type()))) {
                 nodes.add(asset);

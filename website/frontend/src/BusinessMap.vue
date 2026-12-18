@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue
 import { ChevronRight, Ellipsis, FileText, Folder, FolderOpen } from 'lucide-vue-next'
 import { useRoute, useRouter } from 'vue-router'
 import { api, errorText, isData, segment, type Asset, type GraphData, type Data, type Draft } from './api'
-import { draft, hasFlow, indexGraph, marketKeys, markets, processModel, saveJson, tiers } from './businessModel'
+import { businessTabs, businessTarget, draft, hasFlow, indexGraph, marketKeys, markets, processModel, saveJson, tiers } from './businessModel'
 import { label, text, matches } from './ui'
 import { assetFields, type Field } from './fields'
 import BpmnEditor from './BpmnEditor.vue'
@@ -27,7 +27,7 @@ const route = useRoute(),
   kind = props.types[0],
   process = kind === 'PROCESS',
   market = kind === 'MARKET',
-  entity = kind === 'BUSINESS_OBJECT'
+  entity = kind === 'ENTITY'
 const index = computed(() => indexGraph(props.graph))
 const category = ref(markets[0]),
   query = ref(''),
@@ -85,7 +85,7 @@ const scope = computed(() =>
   ),
 )
 const tree = computed(() =>
-  process ? [...props.graph.nodes.filter((a) => a.type === 'DOMAIN'), ...scope.value]
+  process || entity ? [...props.graph.nodes.filter((a) => a.type === (process ? 'DOMAIN' : 'BUSINESS_OBJECT')), ...scope.value]
     : kind === 'PRODUCT' ? [...props.graph.nodes.filter(a => a.type === 'PRODUCT_CATEGORY'), ...scope.value] : scope.value,
 )
 const hierarchyRows = computed(() => {
@@ -266,11 +266,12 @@ const columns = computed(() => {
     MARKET: ['parentName', 'parentCode'],
     PRODUCT: ['productTier', 'remarks'],
     CAPABILITY: ['level', 'sourceBasis', 'domainName'],
-    BUSINESS_OBJECT: ['businessObject', 'isCore', 'implementationMode'],
+    BUSINESS_OBJECT: ['subject', 'objectOwner', 'architect'],
+    ENTITY: ['businessObject', 'isCore', 'implementationMode'],
     PROCESS: ['level', 'businessRole'],
   }
   const keys = ['purpose', 'definition', 'scope', ...(extra[kind] || [])]
-  const fields = assetFields('BUSINESS', entity ? 'ENTITY' : kind)
+  const fields = assetFields('BUSINESS', kind)
   return keys.map((k) => fields.find((f) => f.key === k)!).filter(Boolean)
 })
 const collator = new Intl.Collator('zh', { numeric: true })
@@ -299,11 +300,18 @@ async function exportList() {
   if (compactProcess && !fullProcesses.value) return
   saveJson(label(kind) + '清单', exportRows.value.map(a => fullProcesses.value?.get(String(a.id)) ?? a))
 }
+function displayAttributes(a: Asset) {
+  if (a.type === 'ENTITY' && !a.attributes.businessObject) {
+    const parent = index.value.parent.get(a)
+    if (parent?.type === 'BUSINESS_OBJECT') return { ...a.attributes, businessObject: parent.name }
+  }
+  return a.attributes
+}
 const list = computed(() => {
   const set = selected.value ? subtree(selected.value) : null
-  const val = (a: Asset) => String(a[sort.value] ?? a.attributes[sort.value] ?? '')
+  const val = (a: Asset) => String(a[sort.value] ?? displayAttributes(a)[sort.value] ?? '')
   return scope.value
-    .filter((a) => (!set || set.has(a)) && matches([a.name, a.code, fullProcesses.value?.get(String(a.id))?.attributes ?? a.attributes], filter.value))
+    .filter((a) => (!set || set.has(a)) && matches([a.name, a.code, fullProcesses.value?.get(String(a.id))?.attributes ?? displayAttributes(a)], filter.value))
     .sort((a, b) => collator.compare(val(a), val(b)) * (reverse.value ? -1 : 1))
 })
 watch([filter, sort, category, selected], () => {
@@ -349,16 +357,8 @@ const affected = computed(() =>
       )
     : [],
 )
-const paths: Record<string, string> = {
-  DOMAIN: 'domain',
-  PROCESS: 'process',
-  ENTITY: 'entity',
-  BUSINESS_OBJECT: 'entity',
-  CAPABILITY: 'capability',
-  HIGH_REQUIREMENT: 'requirements',
-  PRODUCT: 'product',
-  MARKET: 'market',
-}
+const objectGroup = computed(() => entity && active.value?.type === 'BUSINESS_OBJECT')
+const editable = computed(() => props.editor && !objectGroup.value)
 const network = computed(() => {
   const nodes = props.graph.nodes.filter((a) => a.type === 'DOMAIN' || a.type === kind),
     set = new Set(nodes)
@@ -437,7 +437,7 @@ async function open(a?: Asset, mode: 'row' | 'tree' | 'detail' = 'tree', changes
     }
   } else {
     original.value = a.attributes
-    form.value = JSON.parse(JSON.stringify(a.attributes))
+    form.value = JSON.parse(JSON.stringify(displayAttributes(a)))
   }
   if (changes) Object.assign(form.value, changes)
   if (a.type === 'PROCESS' && !hasFlow(form.value.flow) && !props.historical) {
@@ -454,7 +454,12 @@ async function open(a?: Asset, mode: 'row' | 'tree' | 'detail' = 'tree', changes
 watch(
   () => route.query.asset,
   (id) => {
-    const a = all.value.find((a) => String(a.id) === id)
+    const target = id && index.value.ids.get(String(id))
+    if (target && entity && target.type === 'BUSINESS_OBJECT' && !props.historical) {
+      void router.replace(businessTarget(target))
+      return
+    }
+    const a = target && (props.types.includes(target.type) || (process && target.type === 'DOMAIN')) ? target : undefined
     if (a && market) category.value = String(a.attributes.marketClass || '未分类')
     void open(
       a ||
@@ -493,7 +498,7 @@ function hierarchy(t: string, p?: Asset): Data {
   if (t === 'ENTITY') attrs.businessObject = p?.name || ''
   return attrs
 }
-function create(p?: Asset, t = entity && p ? 'ENTITY' : kind) {
+function create(p?: Asset, t = kind) {
   try {
     const attrs = hierarchy(t, p)
     void open()
@@ -535,7 +540,7 @@ function outgoing(row: Draft, base: Asset | undefined, values: Data, before: Dat
     if (!links.some((l) => l.relationKey === key && String(l.targetId) === String(a.id)))
       links.push({ targetId: a.id, type: relation, relationKey: key })
   }
-  if (values.parentCode !== before.parentCode) {
+  if (values.parentCode !== before.parentCode || (entity && values.businessObject !== before.businessObject)) {
     const old = base && index.value.parent.get(base),
       next = index.value.codes.get(String(values.parentCode))
     links = links.filter(
@@ -543,8 +548,8 @@ function outgoing(row: Draft, base: Asset | undefined, values: Data, before: Dat
         !(
           old &&
           String(r.targetId) === String(old.id) &&
-          ['PART_OF', 'BELONGS_TO_OBJECT'].includes(String(r.type)) &&
-          ['parent', 'part_of', 'belongs_to_object', 'in_domain'].includes(String(r.relationKey))
+          (r.type === 'BELONGS_TO_OBJECT' || (r.type === 'PART_OF' &&
+            ['parent', 'part_of', 'in_domain'].includes(String(r.relationKey))))
         ),
     )
     if (next)
@@ -596,7 +601,7 @@ function outgoing(row: Draft, base: Asset | undefined, values: Data, before: Dat
   return links
 }
 async function save() {
-  if (!props.editor || busy.value || detailPending.value || !name.value.trim() || !code.value.trim()) return
+  if (!editable.value || busy.value || detailPending.value || !name.value.trim() || !code.value.trim()) return
   const before = original.value || {}
   busy.value = true
   failure.value = ''
@@ -605,6 +610,16 @@ async function save() {
     values: Data = JSON.parse(JSON.stringify(form.value)),
     title = name.value.trim()
   try {
+    if (entity && base && values.businessObject === displayAttributes(base).businessObject) {
+      if (Object.hasOwn(before, 'businessObject')) values.businessObject = before.businessObject
+      else delete values.businessObject
+    } else if (entity && values.businessObject !== before.businessObject) {
+      const owner = String(values.businessObject || '').trim()
+      const matches = props.graph.nodes.filter(a => a.type === 'BUSINESS_OBJECT' && (a.code === owner || a.name === owner))
+      const parent = matches.length === 1 ? matches[0] : matches.find(a => a.code === values.parentCode && values.parentCode !== before.parentCode)
+      if (owner && !parent) throw new Error('请使用已有业务对象的名称或唯一编码。')
+      Object.assign(values, hierarchy('ENTITY', parent))
+    }
     const row = base
       ? await api<Draft>('/modeling/drafts', { method: 'POST', body: { assetId: base.id } })
       : await draft(type.value, code.value.trim(), title, values)
@@ -731,7 +746,7 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
         <FileText v-else class="leaf-icon" :size="15" />
         <button class="link node" :title="`${a.name} · ${a.type === 'PRODUCT_CATEGORY' ? a.attributes.productTier : a.code}`" @click="open(a)">
           <span><template v-for="(part, i) in highlight(a.name)" :key="i"><mark v-if="i % 2">{{ part }}</mark><template v-else>{{ part }}</template></template></span>
-          <small>{{ a.type === 'DOMAIN' && process ? 'L1' : a.attributes.level || a.attributes.productTier }}
+          <small>{{ a.type === 'DOMAIN' && process ? 'L1' : entity && a.type === 'BUSINESS_OBJECT' ? '业务对象' : a.attributes.level || a.attributes.productTier }}
             <template v-if="a.type === 'PRODUCT_CATEGORY'"> · 导入分类</template>
             <template v-for="(part, i) in highlight(a.type === 'PRODUCT_CATEGORY' ? '' : a.code)" :key="i"><mark v-if="i % 2">{{ part }}</mark><template v-else>{{ part }}</template></template>
           </small>
@@ -752,7 +767,7 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
             <RouterLink role="menuitem" :to="{path:'/governance',query:{tab:'baselines',asset:target.id}}">追溯基线</RouterLink>
           </template>
           <template v-if="editor && !historical && target.type !== 'PRODUCT_CATEGORY'">
-            <button v-if="canAdd(target)" role="menuitem" @click="create(target)">新增下级{{ label(entity ? 'ENTITY' : kind) }}</button>
+            <button v-if="canAdd(target)" role="menuitem" @click="create(target)">新增下级{{ label(kind) }}</button>
             <template v-if="types.includes(target.type)">
               <button role="menuitem" @click="locate(target,true)">行内编辑</button>
               <button role="menuitem" class="retire" @click="open(target,'detail'); retire=true">申请退役</button>
@@ -767,13 +782,14 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
         <b>{{ selected.name }}</b><span class="muted">{{ selected.attributes.productTier }} · 导入分类（只读）</span>
       </div>
       <div v-if="active && !inline" class="button-row">
-        <b>{{ active.name }} · v{{ active.version }}</b
-        ><button class="link" @click="dialog = true">完整属性与关联</button
+        <b>{{ active.name }} · v{{ active.version }}</b>
+        <RouterLink v-if="objectGroup && !historical" class="link" :to="businessTarget(active)">进入业务对象模型</RouterLink>
+        <button class="link" @click="dialog = true">完整属性与关联</button
         ><RouterLink class="link" :to="{ path: '/governance', query: { tab: 'baselines', asset: active.id } }"
           >追溯基线</RouterLink
         >
         <button
-          v-if="editor && ((process && active.type === 'PROCESS' && hasDiagram) || showForm || relations)"
+          v-if="editable && ((process && active.type === 'PROCESS' && hasDiagram) || showForm || relations)"
           class="button primary"
           :disabled="busy || detailPending"
           @click="save"
@@ -800,7 +816,7 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
         v-model="form"
         :graph="graph"
         :current="active"
-        :editor="editor"
+        :editor="editable"
         @select="open($event)"
       />
       <template v-else>
@@ -901,7 +917,7 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
                         v-model="form[c.key]"
                         :aria-label="c.label"
                         @click.stop /></template
-                    ><template v-else>{{ text(a.attributes[c.key]) }}</template>
+                    ><template v-else>{{ text(displayAttributes(a)[c.key]) }}</template>
                   </td>
                 </tr>
               </tbody>
@@ -921,29 +937,29 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
       </template>
     </div>
   </div>
-  <el-drawer v-model="dialog" :title="(active ? '查看与变更' : '新增') + label(type)" size="min(680px,95vw)">
+  <el-drawer v-model="dialog" :title="(active ? editable ? '查看与变更' : '查看' : '新增') + label(type)" size="min(680px,95vw)">
     <div class="main">
-      <label class="field">编码<input v-model.trim="code" :disabled="!!active || !editor" /></label
-      ><label class="field">名称<input v-model="name" :disabled="!editor" /></label>
+      <label class="field">编码<input v-model.trim="code" :disabled="!!active || !editable" /></label
+      ><label class="field">名称<input v-model="name" :disabled="!editable" /></label>
       <p v-if="sourceLoading" role="status">正在读取流程详情…</p>
-      <FieldEditor v-else-if="!detailPending" v-model="form" :fields="fields" :suggestions="suggestions" :disabled="!editor" />
+      <FieldEditor v-else-if="!detailPending" v-model="form" :fields="fields" :suggestions="suggestions" :disabled="!editable" />
       <p v-if="failure" class="inline-error" role="alert">{{ failure }}</p>
       <RouterLink v-if="partial && !busy" class="link" :to="{ path: '/modeling', query: { draft: partial } }"
         >草稿已创建，更新未确认，请核对草稿</RouterLink
       >
-      <div v-if="editor" class="button-row">
+      <div v-if="editable" class="button-row">
         <button class="button primary" :disabled="!code || !name.trim() || busy || detailPending" @click="save">
           保存草稿并进入评审</button
         ><button v-if="active" class="button" @click="retire = !retire">申请退役</button>
       </div>
-      <Operations v-if="retire && active && editor" collection="retirements" :context="{ assetId: active.id }" />
+      <Operations v-if="retire && active && editable" collection="retirements" :context="{ assetId: active.id }" />
       <template v-if="active"
         ><h3>关联与变更影响 · {{ related.length }}</h3>
         <div v-for="a in related" :key="a.id">
           <RouterLink
-            v-if="paths[a.type] && !historical"
+            v-if="businessTabs[a.type] && !historical"
             class="link"
-            :to="{ path: '/business', query: { tab: paths[a.type], asset: a.id } }"
+            :to="businessTarget(a)"
             >{{ label(a.type) }} · {{ a.name }}</RouterLink
           ><span v-else>{{ label(a.type) }} · {{ a.name }}</span>
         </div>

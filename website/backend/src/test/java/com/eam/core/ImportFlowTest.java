@@ -60,6 +60,29 @@ class ImportFlowTest {
     }
 
     @Test
+    void objectViewKeepsEntityOwnershipAndLinkedActivitiesWithoutLoadingTheirDetails() {
+        var data = new CoreData(null, json);
+        var raw = "{\"subject\":\"信贷\",\"objectOwner\":\"业务部\"}";
+        var object = new CoreData.Asset("o", "BO", "合同", "BUSINESS", "BUSINESS_OBJECT", "ACTIVE", 2, "org",
+                data.attributes(raw, "BUSINESS_OBJECT", "object"), null);
+        var entity = new CoreData.Asset("e", "BE", "贷款合同", "BUSINESS", "ENTITY", "ACTIVE", 1, "org",
+                data.attributes("{\"businessObject\":\"合同\",\"primaryKey\":\"id\"}", "ENTITY", "object"), null);
+        var activity = new CoreData.Asset("p", "BP", "签约", "BUSINESS", "PROCESS", "ACTIVE", 1, "org",
+                data.attributes("{\"flow\":{}}", "PROCESS", "object"), null);
+        var maps = new CoreData.Edge("m", "p", "o", "MAPS_TO");
+        var belongs = new CoreData.Edge("b", "e", "o", "BELONGS_TO_OBJECT");
+        var nodes = java.util.List.of(object, entity, activity);
+        var result = data.businessGraph(new CoreData.Graph(nodes, java.util.List.of(maps)), "object", true);
+        assertThat(result.nodes()).extracting(CoreData.Asset::id).containsExactly("o", "e", "p");
+        assertThat(result.nodes().get(0).attributes()).isEqualTo(data.node(raw));
+        assertThat(result.nodes().get(1).attributes()).isEqualTo(data.node("{\"businessObject\":\"合同\"}"));
+        assertThat(result.nodes().get(2).attributes().isEmpty()).isTrue();
+        var graph = new CoreData.Graph(nodes, java.util.List.of(maps, belongs));
+        for (var view : java.util.List.of("object", "entity"))
+            assertThat(data.businessGraph(graph, view, true).edges()).containsExactly(maps, belongs);
+    }
+
+    @Test
     void businessViewKeepsLinkedAndAttributeReferencedProcessesWithoutTheirDiagrams() {
         var data = new CoreData(null, json);
         var domain = new CoreData.Asset("d", "D", "信贷", "BUSINESS", "DOMAIN", "ACTIVE", 1, "o", json.createObjectNode(), null);

@@ -55,9 +55,9 @@ const active = computed(() => {
 const section = computed(() => Number(active.value) as keyof typeof descriptions)
 const canEdit = computed(() => ['ADMIN', 'DESIGNER'].includes(user.value?.role || ''))
 const scenes = [
-  { title: '领域', types: ['DOMAIN'] },
-  { title: '流程', types: ['PROCESS'] },
-  { title: '实体', types: ['BUSINESS_OBJECT', 'ENTITY'] },
+  { title: '业务对象', types: ['BUSINESS_OBJECT'] },
+  { title: '流程', types: ['PROCESS', 'DOMAIN'] },
+  { title: '实体', types: ['ENTITY'] },
   { title: '产品', types: ['PRODUCT', 'LEGACY_PRODUCT'] },
   { title: '市场', types: ['MARKET'] },
   { title: '能力', types: ['CAPABILITY'] },
@@ -228,7 +228,7 @@ onBeforeUnmount(() => clearInterval(clock))
       <FeatureView
         :key="scene.title"
         domain="BUSINESS"
-        :title="`${scene.title}建模`"
+        :title="`${scene.title}模型`"
         :types="scene.types"
         :new-type="scene.types[0]"
         graph

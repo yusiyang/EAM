@@ -69,7 +69,10 @@ if (props.types.length || props.tab === 'maturity')
   api<RecordRow[]>('/governance/baselines', { signal: historyRequest.signal })
     .then((rows) => (history.value = list(rows)))
     .catch((e) => (historyError.value = errorText(e)))
-watch(baseline, () => load(false), { immediate: true })
+watch([baseline, () => props.tab], () => {
+  ledger.value = false
+  void load(false)
+}, { immediate: true })
 </script>
 <template>
   <section class="studio">
@@ -127,6 +130,7 @@ watch(baseline, () => load(false), { immediate: true })
     />
     <BusinessMap
       v-else
+      :key="tab"
       :graph="graph"
       :types="types"
       :editor="editor"

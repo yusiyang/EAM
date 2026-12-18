@@ -14,7 +14,7 @@ export const titles: Record<number, string> = {
   326: '操作足迹',
   331: '消息中心',
   336: '业务架构',
-  340: '领域模型',
+  340: '业务对象模型',
   347: '流程模型',
   354: '实体模型',
   361: '产品模型',
@@ -170,7 +170,7 @@ export const modules = [
     leaf(331, '/workbench?tab=messages'),
   ]),
   section(336, 'business', Layers3, [
-    leaf(340, '/business?tab=domain'),
+    leaf(340, '/business?tab=object'),
     leaf(347, '/business?tab=process'),
     leaf(354, '/business?tab=entity'),
     leaf(361, '/business?tab=product'),

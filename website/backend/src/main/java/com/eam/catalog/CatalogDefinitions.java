@@ -75,7 +75,7 @@ final class CatalogDefinitions {
         var catalog = new LinkedHashMap<String, Definition>();
         for (var definition : List.of(
                 publication("business-templates", EDITORS, REVIEWERS,
-                        choice("templateType", "PROCESS", "CAPABILITY", "ENTITY", "PRODUCT", "MARKET", "DOMAIN"),
+                        choice("templateType", "BUSINESS_OBJECT", "PROCESS", "DOMAIN", "ENTITY", "PRODUCT", "MARKET", "CAPABILITY"),
                         field("version", REFERENCE), field("modelRef", REFERENCE), optional("tags", TEXT_LIST)),
                 publication("business-scenarios", EDITORS, REVIEWERS,
                         field("businessDomain", TEXT), field("objective", TEXT), field("templateId", ID),

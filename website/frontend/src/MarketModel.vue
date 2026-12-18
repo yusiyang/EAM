@@ -30,7 +30,7 @@ import {
   type Draft,
   type GraphData,
 } from './api'
-import { draft, indexGraph, markets, saveJson } from './businessModel'
+import { businessTabs, businessTarget, draft, indexGraph, markets, saveJson } from './businessModel'
 import { label, matches, text, time } from './ui'
 import { assetFields, type Field } from './fields'
 import {
@@ -372,16 +372,6 @@ const related = computed<RelatedLink[]>(() => {
   const seen = new Set(local.map((x) => String(x.id)))
   return [...local, ...extraRelated.value.filter((x) => !seen.has(String(x.id)))]
 })
-const paths: Record<string, string> = {
-  DOMAIN: 'domain',
-  PROCESS: 'process',
-  ENTITY: 'entity',
-  BUSINESS_OBJECT: 'entity',
-  CAPABILITY: 'capability',
-  HIGH_REQUIREMENT: 'requirements',
-  PRODUCT: 'product',
-  MARKET: 'market',
-}
 
 function hierarchy(p?: Asset): Data {
   return {
@@ -2287,9 +2277,9 @@ if (!selected.value) selected.value = defaultSelection()
           <h3>关联与变更影响 · {{ related.length }}</h3>
           <div v-for="a in related" :key="a.id">
             <RouterLink
-              v-if="paths[a.type] && !historical"
+              v-if="businessTabs[a.type] && !historical"
               class="link"
-              :to="{ path: '/business', query: { tab: paths[a.type], asset: a.id } }"
+              :to="businessTarget(a)"
             >
               {{ label(a.type) }} · {{ a.name }}
             </RouterLink>

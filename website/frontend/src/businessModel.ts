@@ -2,6 +2,17 @@ import { api, download, isData, segment, type Asset, type Data, type Draft, type
 
 import { connector, importedFlow } from './bpmnLayout'
 
+export const businessTabs: Record<string, string> = {
+  BUSINESS_OBJECT: 'object', DOMAIN: 'process', PROCESS: 'process', ENTITY: 'entity',
+  PRODUCT: 'product', MARKET: 'market', CAPABILITY: 'capability', HIGH_REQUIREMENT: 'requirements',
+  STAKEHOLDER: 'stakeholders', BUSINESS_ROLE: 'stakeholders', BUSINESS_EVENT: 'stakeholders',
+  BUSINESS_COMPONENT: 'stakeholders', TOPIC: 'stakeholders',
+}
+export function businessTarget(asset: Pick<Asset, 'type' | 'id'>) {
+  return { path: '/business', query: {
+    tab: businessTabs[asset.type], asset: asset.id, view: asset.type === 'DOMAIN' ? 'domain' : undefined,
+  } }
+}
 export const tiers = ['产品线', '产品组', '基础产品']
 export const markets = ['客户', '渠道', '合作方']
 export const marketKeys = ['customers', 'channels', 'partners']
@@ -73,7 +84,7 @@ export function indexGraph(graph: GraphData) {
           .trim()
           .toUpperCase(),
       ) ||
-      (v.parentCode === ''
+      (v.parentCode === '' && a.type !== 'ENTITY'
         ? undefined
         : (imported?.type === 'PROCESS' ? imported : stream || imported) ||
           (a.type === 'ENTITY'
@@ -90,7 +101,9 @@ export function indexGraph(graph: GraphData) {
       ['capabilities', 'CAPABILITY'],
       ['inputEntities', 'ENTITY'],
       ['outputEntities', 'ENTITY'],
+      ['businessObject', 'BUSINESS_OBJECT'],
     ]) {
+      if (!v[key] || (key === 'businessObject' && a.type !== 'PROCESS')) continue
       for (const val of String(v[key] || '')
         .split(/[,，、;；\n]/)
         .filter(Boolean)) {

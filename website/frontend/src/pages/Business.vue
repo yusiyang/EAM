@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { api, errorText, segment, type Asset } from '../api'
+import { businessTarget, businessTabs } from '../businessModel'
 import { useRoute, useRouter } from 'vue-router'
 import { titles } from '../navigation'
 import FeatureView from '../FeatureView.vue'
@@ -12,9 +14,9 @@ type EntityView = 'ledger' | 'relations' | 'crud'
 
 const route = useRoute(), router = useRouter()
 const tabs: Tab[] = [
-  { key: 'domain', title: titles[340], description: '按业务板块划分领域，维护目的、范围、责任部门与关联系统。', types: ['DOMAIN'], graph: true },
-  { key: 'process', title: titles[347], description: '按 L1–L4 拆解流程，维护节点属性与承载系统。', types: ['PROCESS'], graph: true },
-  { key: 'entity', title: titles[354], description: '维护业务对象、业务实体、主外键与实体关系。', types: ['BUSINESS_OBJECT', 'ENTITY'], graph: true },
+  { key: 'object', title: titles[340], description: '维护业务对象的主题、定义、范围和负责人。', types: ['BUSINESS_OBJECT'], graph: true },
+  { key: 'process', title: titles[347], description: '按 L1–L4 拆解业务领域和流程，维护节点属性与承载系统。', types: ['PROCESS'], graph: true },
+  { key: 'entity', title: titles[354], description: '维护业务实体、所属业务对象、主外键与实体关系。', types: ['ENTITY'], graph: true },
   { key: 'product', title: titles[361], description: '维护产品线、产品组、基础产品与产品条件。', types: ['PRODUCT'], graph: true },
   { key: 'market', title: titles[368], description: '维护客户、渠道、合作方分类及关联产品与流程。', types: ['MARKET'], graph: true },
   { key: 'capability', title: titles[375], description: '维护多级业务能力目录及其承载应用。', types: ['CAPABILITY'], graph: true },
@@ -27,20 +29,35 @@ const tabs: Tab[] = [
   { key: 'issues', title: titles[402], description: '汇总业务架构问题、责任人与整改状态。', collections: ['risks'] },
 ]
 const entityViews: { key: EntityView; title: string }[] = [
-  { key: 'ledger', title: '对象列表' },
+  { key: 'ledger', title: '实体列表' },
   { key: 'relations', title: '关系画布' },
   { key: 'crud', title: 'CRUD矩阵' },
 ]
 const active = computed(() => {
-  const requested = route.query.tab === 'crud' ? 'entity' : route.query.tab
+  const requested = route.query.tab === 'crud' ? 'entity' : route.query.tab === 'domain' ? 'process' : route.query.tab
   return tabs.find(tab => tab.key === requested) || tabs[0]
 })
 const entityView = computed<EntityView>(() => route.query.tab === 'crud' || (route.query.tab === 'entity' && route.query.view === 'crud') ? 'crud' : route.query.view === 'relations' ? 'relations' : 'ledger')
 function changeEntityView(view: EntityView) {
   void router.replace({ query: { ...route.query, tab: 'entity', view } })
 }
-watch(() => route.fullPath, () => {
-  if (route.query.tab === 'crud') void router.replace({ query: { ...route.query, tab: 'entity', view: 'crud' } })
+const domainView = computed(() => active.value.key === 'process' && (route.query.tab === 'domain' || route.query.view === 'domain'))
+const locating = computed(() => !route.query.tab && typeof route.query.asset === 'string' && !!route.query.asset)
+const locateError = ref('')
+watch(() => route.fullPath, async (_, __, cleanup) => {
+  locateError.value = ''
+  if (locating.value) {
+    const request = new AbortController()
+    cleanup(() => request.abort())
+    try {
+      const asset = await api<Asset>(`/modeling/assets/${segment(String(route.query.asset))}`, { signal: request.signal })
+      if (!request.signal.aborted) await router.replace(businessTabs[asset.type]
+        ? businessTarget(asset) : { path: '/modeling', query: { asset: asset.id } })
+    } catch (e) {
+      if (!request.signal.aborted) locateError.value = errorText(e)
+    }
+  } else if (route.query.tab === 'domain') void router.replace({ query: { ...route.query, tab: 'process', view: 'domain' } })
+  else if (route.query.tab === 'crud') void router.replace({ query: { ...route.query, tab: 'entity', view: 'crud' } })
   else if (route.query.tab === 'entity' && !entityViews.some(v => v.key === route.query.view)) void router.replace({ query: { ...route.query, view: 'ledger' } })
 }, { immediate: true })
 </script>
@@ -58,10 +75,20 @@ watch(() => route.fullPath, () => {
       <RouterLink class="button" to="/er?tab=diagrams">ER 图纸台账</RouterLink>
     </div>
   </header>
-  <CrudMatrix v-if="active.key === 'entity' && entityView === 'crud'" />
-  <BusinessStudio v-else-if="!['requirements','stakeholders'].includes(active.key)" :key="active.key" :tab="active.key" :title="active.title" :types="active.types || []" :relations="entityView === 'relations'">
+  <p v-if="locateError" role="alert" class="inline-error">{{ locateError }}</p>
+  <p v-else-if="locating" role="status">正在定位业务资产…</p>
+  <CrudMatrix v-else-if="active.key === 'entity' && entityView === 'crud'" />
+  <BusinessStudio v-else-if="!['requirements','stakeholders'].includes(active.key)" :key="active.key"
+    :tab="domainView ? 'domain' : active.key" :title="active.title" :types="domainView ? ['DOMAIN'] : active.types || []"
+    :relations="active.key === 'entity' && entityView === 'relations'">
     <template #actions>
-      <RouterLink v-if="active.key === 'process'" class="button" to="/business?tab=stakeholders">干系人 / 角色 / 事件</RouterLink>
+      <template v-if="active.key === 'process'">
+        <div class="segmented" aria-label="流程模型视图">
+          <button :aria-pressed="!domainView" @click="router.replace({ query: { tab: 'process' } })">流程目录</button>
+          <button :aria-pressed="domainView" @click="router.replace({ query: { tab: 'process', view: 'domain' } })">业务领域</button>
+        </div>
+        <RouterLink class="button" to="/business?tab=stakeholders">干系人 / 角色 / 事件</RouterLink>
+      </template>
       <RouterLink v-if="active.key === 'capability'" class="button" to="/business?tab=requirements">高阶需求</RouterLink>
     </template>
   </BusinessStudio>

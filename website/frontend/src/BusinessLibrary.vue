@@ -21,7 +21,7 @@ const props = defineProps<{ graph: GraphData; scenario: boolean; editor: boolean
 const router = useRouter(),
   collection = props.scenario ? 'business-scenarios' : 'business-templates'
 const endpoint = '/operations/' + collection,
-  types = ['DOMAIN', 'PROCESS', 'ENTITY', 'PRODUCT', 'MARKET', 'CAPABILITY']
+  types = ['BUSINESS_OBJECT', 'PROCESS', 'DOMAIN', 'ENTITY', 'PRODUCT', 'MARKET', 'CAPABILITY']
 const rows = ref<RecordRow[]>([]),
   templates = ref<RecordRow[]>([]),
   current = ref<RecordRow>(),
@@ -42,7 +42,7 @@ const byId = computed(() => new Map(props.graph.nodes.map((a) => [String(a.id), 
 const visible = computed(() =>
   rows.value.filter(
     (r) =>
-      (!filter.value || filter.value === r.data?.templateType) &&
+      (!filter.value || filter.value === r.data?.templateType || (filter.value === 'PROCESS' && r.data?.templateType === 'DOMAIN')) &&
       (!props.picker || (props.picker.includes(String(r.data?.templateType)) && r.status === 'PUBLISHED')) &&
       matches([r.name, r.code, r.data], query.value),
   ),
@@ -193,8 +193,8 @@ function picture() {
     ><button class="button" :disabled="busy" @click="load">刷新</button>
   </div>
   <div v-if="!scenario && !picker" class="tabs">
-    <button v-for="t in ['', ...types]" :key="t" :aria-pressed="filter === t" @click="filter = t">
-      {{ t ? label(t) : '全部' }}
+    <button v-for="t in ['', ...types.filter(type => type !== 'DOMAIN')]" :key="t" :aria-pressed="filter === t" @click="filter = t">
+      {{ t === 'PROCESS' ? '流程（含领域）' : t ? label(t) : '全部' }}
     </button>
   </div>
   <p v-if="busy" role="status">正在读取…</p>
