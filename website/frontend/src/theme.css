@@ -320,11 +320,18 @@ tr.selected { background: var(--selected-surface); box-shadow: inset 3px 0 0 var
 .nav-submenu-deep .nav-subitem::before { left: -14px; }
 .nav-subtoggle { font-weight: 600; color: var(--ink); }
 .nav-subitem[aria-current] { box-shadow: inset 3px 0 var(--action); }
+@keyframes reveal-nav { from { opacity: .35; transform: translateX(-8px); } }
 .rail-size { display: none; }
 @media (min-width:1081px) {
   .rail-size { display: flex; position: sticky; top: 0; z-index: 2; align-items: center; justify-content: space-between; padding: 7px 4px; background: white; border-bottom: 1px solid var(--line); font-size: 14px; }
   .rail-size button { color: var(--ink); }
-  .app-shell .quick-rail.side-nav.compact { width: 58px; flex-basis: 58px; padding-inline: 7px; }
+  .app-shell .quick-rail.side-nav { flex-basis: auto; min-width: 0; overflow-x: hidden; }
+  .side-nav:not(.compact) .nav-section { min-width: 248px; }
+  @media (prefers-reduced-motion: no-preference) {
+    .app-shell .quick-rail.side-nav { transition: width 240ms cubic-bezier(.22,.8,.28,1), padding-inline 240ms ease; }
+    .side-nav:not(.compact) .nav-section { animation: reveal-nav 200ms ease-out; }
+  }
+  .app-shell .quick-rail.side-nav.compact { width: 58px; padding-inline: 7px; }
   .compact .rail-size, .compact .nav-module-toggle { justify-content: center; padding-inline: 0; }
   .compact .rail-size strong, .compact .quick-module, .compact .recent-section, .compact .nav-section-head,
   .compact .nav-module-toggle span, .compact .nav-chevron, .compact .nav-submenu, .compact .nav-remove, .compact .nav-add-module { display: none; }

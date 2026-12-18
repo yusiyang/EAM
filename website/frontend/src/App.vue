@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import InboxAlert from './InboxAlert.vue'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Bell, Building2, ChevronDown, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Plus, X } from 'lucide-vue-next'
-import { modules, type NavChild } from './navigation'
+import { modules, type NavChild, type NavModule } from './navigation'
 import { api, apiBusy, logout, user } from './api'
 import logo from './cnpc.png?inline'
 import { recents } from './recents'
@@ -19,11 +19,21 @@ function setCompact(value: boolean) {
   compact.value = value
   try { localStorage.setItem('eam.nav.compact', JSON.stringify(value)) } catch { /* Session only */ }
 }
-function openModule(key: string) {
-  if (compact.value && window.matchMedia('(min-width: 1081px)').matches) {
-    setCompact(false)
-    if (!isExpanded(key)) toggleExpand(key)
-  } else toggleExpand(key)
+const rail = ref<HTMLElement>()
+async function openModule({ key, path }: NavModule) {
+  if (!compact.value || !window.matchMedia('(min-width: 1081px)').matches) return toggleExpand(key)
+  setCompact(false)
+  await router.push(path)
+  if (route.fullPath !== path || compact.value) return
+  syncExpanded()
+  await nextTick()
+  const nav = rail.value
+  const link = nav?.querySelector<HTMLElement>('.nav-subitem[aria-current="page"]')
+  if (!nav || !link) return
+  const top = link.getBoundingClientRect().top - nav.getBoundingClientRect().top
+  if (top < 140 || top + link.offsetHeight > nav.clientHeight - 24) {
+    nav.scrollTop += top - Math.min(150, nav.clientHeight / 2)
+  }
 }
 const signingOut = ref(false)
 const account = ref<HTMLDetailsElement>()
@@ -234,7 +244,7 @@ async function signOut() {
 
     <div class="app-body">
       <button v-if="railOpen" class="mobile-scrim" aria-label="关闭导航" @click="railOpen = false"></button>
-      <aside id="side-navigation" class="quick-rail side-nav" :class="{ open: railOpen, compact }">
+      <aside ref="rail" id="side-navigation" class="quick-rail side-nav" :class="{ open: railOpen, compact }">
         <div class="rail-size">
           <strong>导航</strong>
           <button class="icon-button" :aria-label="compact ? '展开侧栏' : '收起侧栏'" :title="compact ? '展开侧栏' : '收起侧栏'" :aria-expanded="!compact" @click="setCompact(!compact)">
@@ -265,7 +275,7 @@ async function signOut() {
           <nav class="nav-modules" aria-label="功能导航">
             <div v-for="module in visibleModules" :key="module.key" class="nav-module" :class="{ active: active?.module === module }">
               <div class="nav-module-row">
-                <button class="nav-module-link nav-module-toggle" :aria-label="module.label" :title="compact ? module.label : undefined" :aria-expanded="(!compact || railOpen) && isExpanded(module.key)" @click="openModule(module.key)">
+                <button class="nav-module-link nav-module-toggle" :aria-label="module.label" :title="compact ? module.label : undefined" :aria-expanded="(!compact || railOpen) && isExpanded(module.key)" @click="openModule(module)">
                   <component :is="module.icon" :size="17" /><span>{{ module.label }}</span>
                   <ChevronDown class="nav-chevron" :class="{ open: isExpanded(module.key) }" :size="14" />
                 </button>
