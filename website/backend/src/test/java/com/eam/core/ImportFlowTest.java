@@ -43,6 +43,24 @@ class ImportFlowTest {
     @Autowired ObjectMapper json;
 
     @Test
+    void businessViewKeepsLinkedAndAttributeReferencedProcessesWithoutTheirDiagrams() {
+        var data = new CoreData(null, json);
+        var domain = new CoreData.Asset("d", "D", "信贷", "BUSINESS", "DOMAIN", "ACTIVE", 1, "o", json.createObjectNode(), null);
+        var linked = new CoreData.Asset("p", "P", "审核", "BUSINESS", "PROCESS", "ACTIVE", 1, "o",
+                json.valueToTree(Map.of("flow", "diagram")), null);
+        var referenced = new CoreData.Asset("q", "Q", "复核", "BUSINESS", "PROCESS", "ACTIVE", 1, "o",
+                json.valueToTree(Map.of("domainName", "信贷", "flow", "diagram")), null);
+        var edge = new CoreData.Edge("r", "p", "d", "PART_OF");
+        var graph = new CoreData.Graph(java.util.List.of(domain, linked, referenced), java.util.List.of(edge));
+        var result = data.businessGraph(graph, "domain");
+        assertThat(result.nodes()).extracting(CoreData.Asset::id).containsExactly("d", "p", "q");
+        assertThat(result.edges()).containsExactly(edge);
+        assertThat(result.nodes().get(2).attributes().path("domainName").asText()).isEqualTo("信贷");
+        assertThat(result.nodes()).noneMatch(a -> a.attributes().has("flow"));
+        assertThat(data.businessGraph(graph, "process")).isEqualTo(graph);
+    }
+
+    @Test
     void processTreeResolvesTaskWithinItsPublishedSheetAndTopic() throws Exception {
         var jdbc = new org.springframework.jdbc.core.JdbcTemplate(new org.springframework.jdbc.datasource.DriverManagerDataSource(
                 "jdbc:h2:mem:task_tree;MODE=PostgreSQL;DB_CLOSE_DELAY=-1"));
@@ -184,8 +202,13 @@ class ImportFlowTest {
         JsonNode graph = node(mvc.perform(get(API + "/modeling/graph").header(HttpHeaders.AUTHORIZATION, "Bearer " + admin)));
         assertThat(graph.path("nodes").findValuesAsText("name")).contains("客户", "合同", "活期存款");
         assertThat(graph.path("nodes").findValuesAsText("type")).doesNotContain("PRODUCT_CATEGORY");
-        JsonNode tree = node(mvc.perform(get(API + "/modeling/graph").param("productTree", "true")
+        JsonNode tree = node(mvc.perform(get(API + "/modeling/graph").param("productTree", "true").param("businessView", "product")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin)));
+        assertThat(tree.path("nodes").findValuesAsText("name")).doesNotContain("制定外汇交易管理制度");
+        JsonNode processes = node(mvc.perform(get(API + "/modeling/graph").param("businessView", "process")
+                .param("baselineId", published.path("publishedBaselineId").asText())
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin)));
+        assertThat(processes.path("nodes").findValuesAsText("name")).contains("制定外汇交易管理制度");
         var products = new java.util.HashMap<String, String>();
         for (var asset : tree.path("nodes")) {
             String tier = asset.path("attributes").path("productTier").asText();

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
-import { api, errorText, getList, segment, user, type Asset, type GraphData, type RecordRow } from './api'
+import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { api, errorText, getList, user, type GraphData, type RecordRow } from './api'
 import BusinessMap from './BusinessMap.vue'
 import MarketModel from './MarketModel.vue'
 import BusinessLibrary from './BusinessLibrary.vue'
@@ -20,24 +20,27 @@ const busy = ref(false),
 const editor = computed(() => !baseline.value && ['ADMIN', 'DESIGNER'].includes(user.value?.role || ''))
 const ledger = ref(false)
 let ticket = 0
+let pending: AbortController | undefined
+onUnmounted(() => {
+  ticket++
+  pending?.abort()
+})
 async function load() {
   const id = ++ticket
+  pending?.abort()
+  pending = new AbortController()
   busy.value = true
   error.value = ''
   try {
-    const data = props.tab === 'product'
-      ? await api<GraphData>(`/modeling/graph?productTree=true${baseline.value ? `&baselineId=${segment(baseline.value)}` : ''}`)
-      : baseline.value
-        ? await api<{ assets: Asset[]; edges?: GraphData['edges'] }>(`/governance/baselines/${segment(baseline.value)}`)
-        : await api<GraphData>(props.tab === 'process' ? '/modeling/graph?processTree=true' : '/modeling/graph')
+    const params = new URLSearchParams({ businessView: props.tab })
+    if (baseline.value) params.set('baselineId', baseline.value)
+    if (props.tab === 'product') params.set('productTree', 'true')
+    if (props.tab === 'process' && !baseline.value) params.set('processTree', 'true')
+    const data = await api<GraphData>(`/modeling/graph?${params}`, { signal: pending.signal, timeout: 90000 })
     if (ticket !== id) return
-    const nodes = ('assets' in data ? data.assets : data.nodes).filter((a) => a.domain === 'BUSINESS')
-    const ids = new Set(nodes.map((a) => String(a.id)))
-    graph.value = {
-      nodes,
-      edges: (data.edges || []).filter((e) => ids.has(String(e.sourceId)) && ids.has(String(e.targetId))),
-    }
+    graph.value = data
     if (props.tab === 'issues') {
+      const ids = new Set(data.nodes.map(a => String(a.id)))
       const all: RecordRow[] = []
       while (id === ticket) {
         const page = await getList<RecordRow>(`/operations/risks?limit=500&offset=${all.length}`)

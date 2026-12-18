@@ -38,7 +38,8 @@ const errorMessages: Record<number, string> = {
 }
 export const BASE = '/api/v1'
 export const apiBusy = ref(0)
-export async function api<T>(path: string, options: { method?: string; body?: unknown; revision?: number; idempotencyKey?: string; file?: boolean; timeout?: number } = {}): Promise<T> {
+export async function api<T>(path: string, options: { method?: string; body?: unknown; revision?: number; idempotencyKey?: string; file?: boolean; timeout?: number; signal?: AbortSignal } = {}): Promise<T> {
+  const timeout = AbortSignal.timeout(options.timeout ?? 20000)
   apiBusy.value++
   try {
     const headers = new Headers({ Accept: options.file ? '*/*' : 'application/json' })
@@ -49,12 +50,8 @@ export async function api<T>(path: string, options: { method?: string; body?: un
     if (options.revision !== undefined) headers.set('If-Match', `"${options.revision}"`)
     if (options.idempotencyKey) headers.set('Idempotency-Key', options.idempotencyKey)
     const requestToken = token
-    let response: Response
-    try {
-      response = await fetch(`${BASE}${path}`, { method: options.method, headers, body: options.body === undefined ? undefined : JSON.stringify(options.body), signal: AbortSignal.timeout(options.timeout ?? 20000) })
-    } catch (error) {
-      throw new Error(error instanceof DOMException && error.name === 'TimeoutError' ? '请求超时，请重试或刷新确认服务端状态。' : '无法连接服务，请检查网络后重试。')
-    }
+    const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
+    const response = await fetch(`${BASE}${path}`, { method: options.method, headers, body: options.body === undefined ? undefined : JSON.stringify(options.body), signal })
     if (!response.ok) {
       const payload = await response.json().catch(() => ({})) as Data
       if (response.status === 401 && path !== '/session/login' && requestToken === token) { clearSession(); expired?.() }
@@ -65,6 +62,12 @@ export async function api<T>(path: string, options: { method?: string; body?: un
     if (options.file) return { blob: await response.blob(), disposition: response.headers.get('content-disposition') } as T
     if (!response.headers.get('content-type')?.includes('json')) throw new Error('服务返回了无法读取的响应，请检查 API 连接。')
     return await response.json() as T
+  } catch (error) {
+    if (timeout.aborted) {
+      throw new Error('请求超时，请重试或刷新确认服务端状态。')
+    }
+    if (error instanceof TypeError) throw new Error('无法连接服务，请检查网络后重试。')
+    throw error
   } finally {
     apiBusy.value = Math.max(0, apiBusy.value - 1)
   }

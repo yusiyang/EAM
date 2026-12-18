@@ -121,6 +121,58 @@ class CoreData {
         return new Graph(nodes, edges);
     }
 
+    Graph businessGraph(Graph graph, String view) {
+        Set<String> primary = switch (view) {
+            case "domain" -> Set.of("DOMAIN");
+            case "entity" -> Set.of("BUSINESS_OBJECT", "ENTITY");
+            case "product" -> Set.of("PRODUCT");
+            case "market" -> Set.of("MARKET");
+            case "capability" -> Set.of("CAPABILITY", "DOMAIN");
+            default -> Set.of();
+        };
+        List<String> referenceKeys = switch (view) {
+            case "domain" -> List.of("domainCode", "domainName", "businessDomain");
+            case "entity" -> List.of("inputEntities", "outputEntities");
+            case "capability" -> List.of("capability", "capabilities");
+            case "market" -> List.of("customers", "channels", "partners");
+            default -> List.of();
+        };
+        var ids = new HashSet<String>();
+        var focus = new HashSet<String>();
+        for (var asset : graph.nodes()) {
+            if (!"BUSINESS".equals(asset.domain())) continue;
+            ids.add(asset.id());
+            if (primary.contains(asset.type())) focus.add(asset.id());
+        }
+        var nodes = new ArrayList<Asset>();
+        var edges = new ArrayList<Edge>();
+        var linked = new HashSet<String>();
+        for (var edge : graph.edges()) {
+            if (!ids.contains(edge.sourceId()) || !ids.contains(edge.targetId())) continue;
+            if (!primary.isEmpty() && !focus.contains(edge.sourceId()) && !focus.contains(edge.targetId())) continue;
+            edges.add(edge);
+            linked.add(edge.sourceId());
+            linked.add(edge.targetId());
+        }
+        for (var asset : graph.nodes()) {
+            if (!ids.contains(asset.id())) continue;
+            if (primary.isEmpty() || !"PROCESS".equals(asset.type())) {
+                nodes.add(asset);
+                continue;
+            }
+            // 保留反向属性引用，关联列表只需要流程标识与名称。
+            var refs = json.createObjectNode();
+            for (var key : referenceKeys) {
+                if (asset.attributes().hasNonNull(key)) refs.set(key, asset.attributes().get(key));
+            }
+            if (linked.contains(asset.id()) || !refs.isEmpty()) {
+                nodes.add(new Asset(asset.id(), asset.code(), asset.name(), asset.domain(), asset.type(), asset.status(),
+                        asset.version(), asset.orgId(), refs, asset.updatedAt()));
+            }
+        }
+        return new Graph(nodes, edges);
+    }
+
     Graph withProductCategories(String org, String baseline, Graph graph) {
         record Path(String line, String group) {}
         var products = new HashMap<String, Asset>();
