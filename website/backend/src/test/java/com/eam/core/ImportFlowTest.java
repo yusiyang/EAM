@@ -183,6 +183,21 @@ class ImportFlowTest {
 
         JsonNode graph = node(mvc.perform(get(API + "/modeling/graph").header(HttpHeaders.AUTHORIZATION, "Bearer " + admin)));
         assertThat(graph.path("nodes").findValuesAsText("name")).contains("客户", "合同", "活期存款");
+        assertThat(graph.path("nodes").findValuesAsText("type")).doesNotContain("PRODUCT_CATEGORY");
+        JsonNode tree = node(mvc.perform(get(API + "/modeling/graph").param("productTree", "true")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin)));
+        var products = new java.util.HashMap<String, String>();
+        for (var asset : tree.path("nodes")) {
+            String tier = asset.path("attributes").path("productTier").asText();
+            if (!tier.isBlank()) products.put(tier + asset.path("name").asText(), asset.path("id").asText());
+        }
+        var parents = new java.util.HashMap<String, String>();
+        for (var edge : tree.path("edges")) {
+            if ("TREE_PARENT".equals(edge.path("type").asText())) parents.put(edge.path("sourceId").asText(), edge.path("targetId").asText());
+        }
+        assertThat(products).containsKeys("产品线存款", "产品组对公存款", "基础产品活期存款");
+        assertThat(parents).containsEntry(products.get("基础产品活期存款"), products.get("产品组对公存款"))
+                .containsEntry(products.get("产品组对公存款"), products.get("产品线存款"));
         JsonNode relations = node(mvc.perform(get(API + "/modeling/relations").header(HttpHeaders.AUTHORIZATION, "Bearer " + admin)));
         assertThat(relations.findValuesAsText("sourceRelationId")).contains("R001");
         assertThat(relations.findValuesAsText("name")).contains("客户账户关联");

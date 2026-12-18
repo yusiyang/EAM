@@ -121,6 +121,60 @@ class CoreData {
         return new Graph(nodes, edges);
     }
 
+    Graph withProductCategories(String org, String baseline, Graph graph) {
+        record Path(String line, String group) {}
+        var products = new HashMap<String, Asset>();
+        for (var asset : graph.nodes()) {
+            if ("PRODUCT".equals(asset.type()) && "基础产品".equals(asset.attributes().path("productTier").asText())
+                    && !asset.attributes().hasNonNull("parentCode")) products.put(asset.id(), asset);
+        }
+        for (var edge : graph.edges()) {
+            if ("PART_OF".equals(edge.type())) products.remove(edge.sourceId());
+        }
+        if (products.isEmpty()) return graph;
+        var nodes = new ArrayList<>(graph.nodes());
+        var edges = new ArrayList<>(graph.edges());
+        var categories = new HashMap<Path, String>();
+        var seen = new HashSet<String>();
+        // 发布资产不保存原始列，只采用所选基线当时已发布的最近一次分类。
+        jdbc.query("""
+                SELECT i.asset_id, r.cells_json FROM eam_batch_item i
+                JOIN eam_source_row r ON r.org_id=i.org_id AND r.batch_id=i.batch_id AND r.id=i.source_row_id
+                JOIN eam_import_batch b ON b.org_id=i.org_id AND b.id=i.batch_id
+                JOIN eam_baseline src ON src.org_id=b.org_id AND src.id=b.published_baseline_id
+                JOIN eam_baseline selected ON selected.org_id=i.org_id AND selected.id=?
+                WHERE i.org_id=? AND i.asset_type='PRODUCT' AND b.state='PUBLISHED'
+                  AND i.state='READY' AND i.action IN ('NEW','UPDATE')
+                  AND src.sequence_number<=selected.sequence_number
+                ORDER BY src.sequence_number DESC, r.row_no, i.id
+                """, rs -> {
+            var product = products.get(rs.getString(1));
+            if (product == null || !seen.add(product.id())) return;
+            var cells = node(rs.getString(2));
+            String line = cells.path("产品线").asText("").strip();
+            String group = cells.path("产品组").asText("").strip();
+            if (line.isBlank() || group.isBlank()) return;
+            String parent = product.attributes().path("parentName").asText("").strip();
+            if (!parent.isBlank() && !parent.equals(group)) return;
+            String lineId = categories.computeIfAbsent(new Path(line, ""), key ->
+                    addProductCategory(nodes, org, "产品线", line));
+            String groupId = categories.computeIfAbsent(new Path(line, group), key -> {
+                String id = addProductCategory(nodes, org, "产品组", group);
+                edges.add(new Edge("tree:" + id, id, lineId, "TREE_PARENT"));
+                return id;
+            });
+            edges.add(new Edge("tree:" + product.id(), product.id(), groupId, "TREE_PARENT"));
+        }, baseline, org);
+        return new Graph(nodes, edges);
+    }
+
+    private String addProductCategory(List<Asset> nodes, String org, String tier, String name) {
+        String id = "category:" + nodes.size();
+        nodes.add(new Asset(id, id, name, "BUSINESS", "PRODUCT_CATEGORY", "READ_ONLY", 0, org,
+                json.createObjectNode().put("productTier", tier), null));
+        return id;
+    }
+
     Graph withTaskParents(String org, Graph graph) {
         record Activity(String topic, String name) {}
         record Reference(String sheet, String number) {}

@@ -85,7 +85,8 @@ const scope = computed(() =>
   ),
 )
 const tree = computed(() =>
-  process ? [...props.graph.nodes.filter((a) => a.type === 'DOMAIN'), ...scope.value] : scope.value,
+  process ? [...props.graph.nodes.filter((a) => a.type === 'DOMAIN'), ...scope.value]
+    : kind === 'PRODUCT' ? [...props.graph.nodes.filter(a => a.type === 'PRODUCT_CATEGORY'), ...scope.value] : scope.value,
 )
 const hierarchyRows = computed(() => {
   const visible = new Set(tree.value), seen = new Set<Asset>()
@@ -123,7 +124,7 @@ const filteredRows = computed(() => {
   let match = source.length
   for (let i = source.length - 1; i >= 0; i--) {
     const row = source[i]
-    if (row.a.name.toLowerCase().includes(keyword) || row.a.code.toLowerCase().includes(keyword)) match = i
+    if (row.a.name.toLowerCase().includes(keyword) || (row.a.type !== 'PRODUCT_CATEGORY' && row.a.code.toLowerCase().includes(keyword))) match = i
     if (match < row.end) result.push({ ...row, end: 0, count: 0 })
   }
   result.reverse()
@@ -198,7 +199,7 @@ const target = shallowRef<Asset>()
 const hasChildren = ref(false)
 function canAdd(a: Asset) {
   if (!props.editor || props.historical || (entity && a.type !== 'BUSINESS_OBJECT') || (market && category.value === '未分类')) return false
-  if (kind === 'PRODUCT') return a.attributes.productTier !== tiers.at(-1)
+  if (kind === 'PRODUCT') return a.type === 'PRODUCT' && a.attributes.productTier !== tiers.at(-1)
   const level = Number(String(a.attributes.level || '').replace('L', ''))
   return !(process && level >= 4 || kind === 'CAPABILITY' && level >= 3)
 }
@@ -373,6 +374,7 @@ async function open(a?: Asset, mode: 'row' | 'tree' | 'detail' = 'tree') {
   sourceLoading.value = false
   drawing.value = false
   selected.value = mode === 'tree' ? a : selected.value
+  if (a?.type === 'PRODUCT_CATEGORY') a = undefined
   active.value = a
   inline.value = mode === 'row'
   dialog.value = mode === 'detail'
@@ -451,6 +453,10 @@ function move(p?: Asset) {
   const item = moving.value
   moving.value = undefined
   if (!props.editor || !item || !props.types.includes(item.type)) return
+  if (p?.type === 'PRODUCT_CATEGORY') {
+    failure.value = '导入分类仅供浏览，请选择已建模的产品作为上级。'
+    return
+  }
   if ((p && subtree(item).has(p)) || (p && entity && (p.type !== 'BUSINESS_OBJECT' || item.type !== 'ENTITY'))) {
     failure.value = '不能移入自身、下级或不兼容的类型。'
     return
@@ -666,10 +672,11 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
           <ChevronRight :size="15" /><component :is="folds.has(a.code) ? Folder : FolderOpen" :size="16" />
         </button>
         <FileText v-else class="leaf-icon" :size="15" />
-        <button class="link node" :title="`${a.name} · ${a.code}`" @click="open(a)">
+        <button class="link node" :title="`${a.name} · ${a.type === 'PRODUCT_CATEGORY' ? a.attributes.productTier : a.code}`" @click="open(a)">
           <span><template v-for="(part, i) in highlight(a.name)" :key="i"><mark v-if="i % 2">{{ part }}</mark><template v-else>{{ part }}</template></template></span>
           <small>{{ a.type === 'DOMAIN' && process ? 'L1' : a.attributes.level || a.attributes.productTier }}
-            <template v-for="(part, i) in highlight(a.code)" :key="i"><mark v-if="i % 2">{{ part }}</mark><template v-else>{{ part }}</template></template>
+            <template v-if="a.type === 'PRODUCT_CATEGORY'"> · 导入分类</template>
+            <template v-for="(part, i) in highlight(a.type === 'PRODUCT_CATEGORY' ? '' : a.code)" :key="i"><mark v-if="i % 2">{{ part }}</mark><template v-else>{{ part }}</template></template>
           </small>
         </button>
         <button v-if="canAdd(a)" class="link node-action" :aria-label="'新增下级 ' + a.name" @click="create(a)">＋</button>
@@ -683,9 +690,11 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
           <strong>{{ target.name }}</strong>
           <button role="menuitem" @click="locate(target)">定位到列表</button>
           <button v-if="hasChildren" role="menuitem" @click="toggle(target)">{{ folds.has(target.code) ? '展开下级' : '折叠下级' }}</button>
-          <button role="menuitem" @click="open(target,'detail')">查看属性与关联</button>
-          <RouterLink role="menuitem" :to="{path:'/governance',query:{tab:'baselines',asset:target.id}}">追溯基线</RouterLink>
-          <template v-if="editor && !historical">
+          <template v-if="target.type !== 'PRODUCT_CATEGORY'">
+            <button role="menuitem" @click="open(target,'detail')">查看属性与关联</button>
+            <RouterLink role="menuitem" :to="{path:'/governance',query:{tab:'baselines',asset:target.id}}">追溯基线</RouterLink>
+          </template>
+          <template v-if="editor && !historical && target.type !== 'PRODUCT_CATEGORY'">
             <button v-if="canAdd(target)" role="menuitem" @click="create(target)">新增下级{{ label(entity ? 'ENTITY' : kind) }}</button>
             <template v-if="types.includes(target.type)">
               <button role="menuitem" @click="locate(target,true)">行内编辑</button>
@@ -697,6 +706,9 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
       </div>
     </section>
     <div class="main panel details-pane">
+      <div v-if="selected?.type === 'PRODUCT_CATEGORY' && !active" class="button-row">
+        <b>{{ selected.name }}</b><span class="muted">{{ selected.attributes.productTier }} · 导入分类（只读）</span>
+      </div>
       <div v-if="active && !inline" class="button-row">
         <b>{{ active.name }} · v{{ active.version }}</b
         ><button class="link" @click="dialog = true">完整属性与关联</button

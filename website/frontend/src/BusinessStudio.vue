@@ -24,9 +24,11 @@ async function load() {
   busy.value = true
   error.value = ''
   try {
-    const data = baseline.value
-      ? await api<{ assets: Asset[]; edges?: GraphData['edges'] }>(`/governance/baselines/${segment(baseline.value)}`)
-      : await api<GraphData>(props.tab === 'process' ? '/modeling/graph?processTree=true' : '/modeling/graph')
+    const data = props.tab === 'product'
+      ? await api<GraphData>(`/modeling/graph?productTree=true${baseline.value ? `&baselineId=${segment(baseline.value)}` : ''}`)
+      : baseline.value
+        ? await api<{ assets: Asset[]; edges?: GraphData['edges'] }>(`/governance/baselines/${segment(baseline.value)}`)
+        : await api<GraphData>(props.tab === 'process' ? '/modeling/graph?processTree=true' : '/modeling/graph')
     if (ticket !== id) return
     const nodes = ('assets' in data ? data.assets : data.nodes).filter((a) => a.domain === 'BUSINESS')
     const ids = new Set(nodes.map((a) => String(a.id)))

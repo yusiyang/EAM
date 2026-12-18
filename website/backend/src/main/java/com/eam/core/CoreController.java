@@ -184,9 +184,13 @@ class CoreController {
     }
 
     @GetMapping("/modeling/graph")
-    CoreData.Graph graph(@RequestParam(defaultValue = "false") boolean processTree) {
+    CoreData.Graph graph(@RequestParam(defaultValue = "false") boolean processTree,
+                         @RequestParam(defaultValue = "false") boolean productTree,
+                         @RequestParam(required = false) String baselineId) {
         String org = Access.user().orgId();
-        var graph = data.graph(org, data.baseline(org, false));
+        String baseline = baselineId == null ? data.baseline(org, false) : resourceId(baselineId, "baselineId");
+        var graph = data.graph(org, baseline);
+        if (productTree) return data.withProductCategories(org, baseline, graph);
         return processTree ? data.withTaskParents(org, graph) : graph;
     }
 
