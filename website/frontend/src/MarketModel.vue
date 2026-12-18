@@ -1,0 +1,3014 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import {
+  ChevronDown,
+  ChevronUp,
+  Expand,
+  FileCode2,
+  Image as ImageIcon,
+  Info,
+  ListTree,
+  Maximize2,
+  Minus,
+  Network,
+  Plus,
+  RotateCcw,
+  Search,
+  Shrink,
+  SlidersHorizontal,
+  X,
+} from 'lucide-vue-next'
+import {
+  api,
+  download,
+  errorText,
+  sameId,
+  segment,
+  type Asset,
+  type Data,
+  type Draft,
+  type GraphData,
+} from './api'
+import { draft, escapeHtml, indexGraph, markets, saveJson } from './businessModel'
+import { label, matches, text, time } from './ui'
+import { assetFields, type Field } from './fields'
+import {
+  boxPaint,
+  boxTextItems,
+  buildCpc,
+  cpcSvg,
+  CPC_ROOTS_KEY,
+  layoutCpc,
+  marketLevelName,
+  orderChildren,
+  parseMarketLevel,
+  svgToPng,
+  type CpcBox,
+  type CpcBoxRing,
+  type CpcBoxView,
+  type CpcEditMode,
+  type CpcLayoutOverrides,
+  type CpcLayoutSpacing,
+  type CpcNode,
+  type CpcNodeLayoutOverride,
+} from './marketCpc'
+import BusinessLibrary from './BusinessLibrary.vue'
+import FieldEditor from './FieldEditor.vue'
+import MarketCpcSvg from './MarketCpcSvg.vue'
+import MarketDetail from './MarketDetail.vue'
+import MarketTreeNode, { type MarketTreeCtx, type MarketTreeItem } from './MarketTreeNode.vue'
+import Operations from './Operations.vue'
+import Pagination from './Pagination.vue'
+import RecordData from './RecordData.vue'
+
+const props = defineProps<{
+  graph: GraphData
+  types: string[]
+  editor: boolean
+  historical: boolean
+}>()
+const route = useRoute()
+const router = useRouter()
+const kind = computed(() => props.types[0] || 'MARKET')
+const index = computed(() => indexGraph(props.graph))
+
+type ViewKey = 'tree' | 'cpc'
+
+/* ---------- 基础状态 ---------- */
+const view = ref<ViewKey>('tree')
+const category = ref(markets[0])
+const query = ref('')
+const filter = ref('')
+const sort = ref('code')
+const reverse = ref(false)
+const page = ref(1)
+const size = ref(50)
+const selected = shallowRef<Asset>()
+const moving = shallowRef<Asset>()
+const collapsed = ref(new Set<string>())
+const checked = ref<string[]>([])
+
+/* ---------- 数据模型 ---------- */
+const all = computed(() => props.graph.nodes.filter((a) => props.types.includes(a.type)))
+const classOf = (a: Asset) => (markets.includes(String(a.attributes.marketClass)) ? String(a.attributes.marketClass) : '未分类')
+const tabs = computed(() => (all.value.some((a) => !markets.includes(String(a.attributes.marketClass))) ? [...markets, '未分类'] : markets))
+const scope = computed(() => all.value.filter((a) => classOf(a) === category.value))
+const scopeSet = computed(() => new Set(scope.value))
+const categoryLabel = computed(() => (category.value === '未分类' ? '未分类' : `${category.value}分类`))
+
+function parentOf(a: Asset): Asset | undefined {
+  const p = index.value.parent.get(a)
+  return p && p !== a && p.type === a.type && scopeSet.value.has(p) ? p : undefined
+}
+
+const childrenMap = computed(() => {
+  const map = new Map<Asset, Asset[]>()
+  for (const a of scope.value) map.set(a, [])
+  for (const a of scope.value) {
+    const p = parentOf(a)
+    if (p) map.get(p)!.push(a)
+  }
+  return map
+})
+const childrenOf = (a?: Asset): Asset[] => (a ? childrenMap.value.get(a) || [] : [])
+const roots = computed(() => scope.value.filter((a) => !parentOf(a)))
+const hasHierarchy = computed(() => scope.value.some((a) => !!parentOf(a)))
+const legacy = computed(() => scope.value.length > 0 && !hasHierarchy.value)
+
+const depthMap = computed(() => {
+  const map = new Map<Asset, number>()
+  const visiting = new Set<Asset>()
+  const resolve = (a: Asset): number => {
+    const cached = map.get(a)
+    if (cached !== undefined) return cached
+    if (visiting.has(a)) return 0
+    visiting.add(a)
+    const p = parentOf(a)
+    const depth = p ? resolve(p) + 1 : 0
+    visiting.delete(a)
+    map.set(a, depth)
+    return depth
+  }
+  for (const a of scope.value) resolve(a)
+  return map
+})
+const effectiveLevel = (a: Asset) => parseMarketLevel(a.attributes.marketLevel) ?? depthMap.value.get(a) ?? 0
+
+function chainOf(a?: Asset): Asset[] {
+  const chain: Asset[] = []
+  const seen = new Set<Asset>()
+  let cur = a
+  while (cur && !seen.has(cur)) {
+    seen.add(cur)
+    chain.unshift(cur)
+    cur = parentOf(cur)
+  }
+  return chain
+}
+const selectedKey = computed(() => (selected.value ? String(selected.value.id) : ''))
+const selectedChain = computed(() => chainOf(selected.value))
+
+const tableColumns = computed(() => {
+  const fields = assetFields('BUSINESS', 'MARKET')
+  return ['purpose', 'definition', 'scope', 'parentName', 'parentCode']
+    .map((key) => fields.find((f) => f.key === key))
+    .filter((f): f is Field => !!f)
+})
+const sortColumns = computed(() => [{ key: 'code', label: '编码' }, { key: 'name', label: '名称' }, ...tableColumns.value])
+const fields = computed<Field[]>(() =>
+  assetFields('BUSINESS', 'MARKET').map((f) => ({
+    ...f,
+    readonly: ['parentCode', 'parentName', 'productTier', 'level', 'marketClass', 'processKind'].includes(f.key),
+  })),
+)
+
+/* ---------- 树形目录 ---------- */
+const treeMatch = computed(() => {
+  const q = query.value.trim().toLowerCase()
+  if (!q) return null
+  const matched = new Set<Asset>()
+  const keep = new Set<Asset>()
+  for (const a of scope.value) {
+    if (!a.name.toLowerCase().includes(q) && !a.code.toLowerCase().includes(q)) continue
+    matched.add(a)
+    let cur: Asset | undefined = a
+    while (cur && !keep.has(cur)) {
+      keep.add(cur)
+      cur = parentOf(cur)
+    }
+  }
+  return { q, matched, keep }
+})
+
+const treeRoots = computed<MarketTreeItem[]>(() => {
+  const seen = new Set<Asset>()
+  const build = (a: Asset): MarketTreeItem => {
+    seen.add(a)
+    const kids = childrenOf(a)
+      .filter((k) => !seen.has(k))
+      .map((k) => build(k))
+    return { a, kids, count: childrenOf(a).length }
+  }
+  const out: MarketTreeItem[] = []
+  for (const r of roots.value) if (!seen.has(r)) out.push(build(r))
+  for (const a of scope.value) if (!seen.has(a)) out.push(build(a))
+  return out
+})
+
+const displayRoots = computed<MarketTreeItem[]>(() => {
+  const f = treeMatch.value
+  if (!f) return treeRoots.value
+  const prune = (item: MarketTreeItem): MarketTreeItem | null => {
+    if (!f.keep.has(item.a)) return null
+    const kids = item.kids.map(prune).filter((k): k is MarketTreeItem => !!k)
+    return { a: item.a, kids, count: item.count }
+  }
+  return treeRoots.value.map(prune).filter((k): k is MarketTreeItem => !!k)
+})
+
+const legacyGroups = computed(() => {
+  const f = treeMatch.value
+  const map = new Map<number, MarketTreeItem[]>()
+  for (const a of scope.value) {
+    if (f && !f.matched.has(a)) continue
+    const lv = effectiveLevel(a)
+    if (!map.has(lv)) map.set(lv, [])
+    map.get(lv)!.push({ a, kids: [], count: 0 })
+  }
+  return [...map.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([lv, items]) => ({
+      key: `lv${lv}`,
+      label: `L${lv} · ${marketLevelName(lv)}`,
+      items: items.sort((x, y) => x.a.code.localeCompare(y.a.code, 'zh', { numeric: true })),
+    }))
+})
+
+const isOpen = (a: Asset) => (treeMatch.value ? true : !collapsed.value.has(a.code))
+
+function toggle(a: Asset) {
+  if (query.value) query.value = ''
+  if (collapsed.value.has(a.code)) collapsed.value.delete(a.code)
+  else collapsed.value.add(a.code)
+}
+function expandAll() {
+  collapsed.value = new Set()
+  query.value = ''
+}
+function collapseAll() {
+  query.value = ''
+  const rootSet = new Set(roots.value)
+  collapsed.value = new Set(scope.value.filter((a) => !rootSet.has(a) && childrenOf(a).length > 0).map((a) => a.code))
+}
+
+function highlight(value: string, q: string): string {
+  const source = String(value ?? '')
+  if (!q) return escapeHtml(source)
+  const lower = source.toLowerCase()
+  if (!lower.includes(q)) return escapeHtml(source)
+  let out = ''
+  let from = 0
+  let at = lower.indexOf(q, from)
+  while (at >= 0) {
+    out += `${escapeHtml(source.slice(from, at))}<mark>${escapeHtml(source.slice(at, at + q.length))}</mark>`
+    from = at + q.length
+    at = lower.indexOf(q, from)
+  }
+  return out + escapeHtml(source.slice(from))
+}
+
+const treeCtx = computed<MarketTreeCtx>(() => {
+  const f = treeMatch.value
+  return {
+    editor: props.editor,
+    canAdd: props.editor && category.value !== '未分类',
+    selectedId: selectedKey.value,
+    matched: f ? f.matched : null,
+    isOpen,
+    levelOf: effectiveLevel,
+    labelOf: (name: string) => (f ? highlight(name, f.q) : escapeHtml(name)),
+    onSelect: (a: Asset) => selectNode(a),
+    onToggle: (a: Asset) => toggle(a),
+    onCreate: (a: Asset) => create(a),
+    onDrop: (a: Asset) => move(a),
+    onContext: (a: Asset) => openDrawer(a),
+    onDragStart: (a: Asset, e: DragEvent) => onDragStart(a, e),
+    onDragEnd: () => {
+      moving.value = undefined
+    },
+  }
+})
+
+function focusRow(a: Asset) {
+  void nextTick(() => {
+    const rows = Array.from(document.querySelectorAll<HTMLElement>('.tree-body .trow'))
+    const row = rows.find((r) => r.dataset.row === String(a.id))
+    if (row) {
+      row.focus()
+      row.scrollIntoView({ block: 'nearest' })
+    }
+  })
+}
+
+function onTreeKeydown(e: KeyboardEvent) {
+  const el = (e.target as HTMLElement | null)?.closest?.('.trow') as HTMLElement | null
+  if (!el?.dataset.row) return
+  const node = scope.value.find((a) => String(a.id) === el.dataset.row)
+  if (!node) return
+  const key = e.key
+  if (key === 'Enter' || key === ' ') {
+    e.preventDefault()
+    selectNode(node)
+    focusRow(node)
+    return
+  }
+  const f = treeMatch.value
+  const kids = childrenOf(node).filter((k) => !f || f.keep.has(k))
+  if (key === 'ArrowRight') {
+    if (!kids.length) return
+    e.preventDefault()
+    if (query.value) {
+      query.value = ''
+      focusRow(node)
+    } else if (collapsed.value.has(node.code)) {
+      collapsed.value.delete(node.code)
+      focusRow(node)
+    } else {
+      selectNode(kids[0])
+      focusRow(kids[0])
+    }
+  } else if (key === 'ArrowLeft') {
+    const p = parentOf(node)
+    if (!query.value && kids.length && !collapsed.value.has(node.code)) {
+      e.preventDefault()
+      collapsed.value.add(node.code)
+      focusRow(node)
+    } else if (p) {
+      e.preventDefault()
+      selectNode(p)
+      focusRow(p)
+    }
+  } else if (key === 'ArrowDown' || key === 'ArrowUp') {
+    e.preventDefault()
+    const rows = Array.from(document.querySelectorAll<HTMLElement>('.tree-body .trow'))
+    const i = rows.indexOf(el)
+    const next = rows[i + (key === 'ArrowDown' ? 1 : -1)]
+    if (!next?.dataset.row) return
+    const target = scope.value.find((a) => String(a.id) === next.dataset.row)
+    if (target) {
+      selectNode(target)
+      focusRow(target)
+    }
+  }
+}
+
+/* ---------- 选中 / 分类切换 ---------- */
+function isSelected(a: Asset) {
+  return !!selected.value && sameId(selected.value.id, a.id)
+}
+
+function selectNode(a: Asset, opts: { reveal?: boolean; openAside?: boolean; center?: boolean } = {}) {
+  selected.value = a
+  if (view.value === 'tree') {
+    const f = treeMatch.value
+    if (opts.reveal || (f && !f.keep.has(a))) query.value = ''
+    for (const p of chainOf(a)) collapsed.value.delete(p.code)
+    page.value = 1
+    return
+  }
+  if (opts.openAside && !cpcAsideOpen.value) {
+    cpcAsideOpen.value = true
+    settleAside()
+  }
+  void nextTick(() => {
+    if (!selected.value || !sameId(selected.value.id, a.id)) return
+    if (cpcAuto.value) applyFit()
+    ensureCpcVisible(!!opts.center)
+    if (cpcAsideOpen.value) scrollAsideTop()
+  })
+}
+function defaultSelection(): Asset | undefined {
+  return roots.value.find((r) => effectiveLevel(r) === 0) || roots.value[0] || scope.value[0]
+}
+function selectRoot() {
+  const target = defaultSelection()
+  if (target) selectNode(target)
+}
+function clearSelection() {
+  selected.value = undefined
+  page.value = 1
+}
+
+function switchCategory(next: string) {
+  if (category.value === next) return
+  category.value = next
+  checked.value = []
+  query.value = ''
+  filter.value = ''
+  page.value = 1
+  collapsed.value = new Set()
+  inlineAsset.value = undefined
+  failure.value = ''
+  cpcQuery.value = ''
+  selected.value = defaultSelection()
+}
+
+function reloadSelected() {
+  const current = selected.value
+  const fresh = current ? all.value.find((a) => sameId(a.id, current.id)) : undefined
+  selected.value = fresh && classOf(fresh) === category.value ? fresh : defaultSelection()
+  if (editing.value) {
+    const target = editing.value
+    editing.value = all.value.find((a) => sameId(a.id, target.id)) || target
+  }
+  inlineAsset.value = undefined
+}
+watch(all, reloadSelected)
+watch(tabs, (list) => {
+  if (!list.includes(category.value)) category.value = list[0]
+})
+
+/* ---------- 表格 ---------- */
+function subtree(a: Asset) {
+  const set = new Set<Asset>([a])
+  for (const item of set) for (const child of childrenOf(item)) if (!set.has(child)) set.add(child)
+  return set
+}
+const listScoped = computed(() => !!selected.value && childrenOf(selected.value).length > 0)
+const list = computed(() => {
+  const set = listScoped.value && selected.value ? subtree(selected.value) : null
+  const val = (a: Asset) => String(a[sort.value] ?? a.attributes[sort.value] ?? '')
+  return scope.value
+    .filter((a) => (!set || set.has(a)) && matches([a.name, a.code, a.attributes], filter.value))
+    .sort((a, b) => val(a).localeCompare(val(b), 'zh', { numeric: true }) * (reverse.value ? -1 : 1))
+})
+const pageRows = computed(() => list.value.slice((page.value - 1) * size.value, page.value * size.value))
+const exportRows = computed(() =>
+  checked.value.length ? scope.value.filter((a) => checked.value.includes(a.code)) : list.value,
+)
+watch([filter, sort, category, selected], () => {
+  page.value = 1
+})
+
+function toggleSort(key: string) {
+  reverse.value = sort.value === key && !reverse.value
+  sort.value = key
+}
+
+/* ---------- 抽屉 / 行内编辑 ---------- */
+const editing = shallowRef<Asset>()
+const inlineAsset = shallowRef<Asset>()
+const form = ref<Data>({})
+const name = ref('')
+const code = ref('')
+const busy = ref(false)
+const failure = ref('')
+const dialog = ref(false)
+const retire = ref(false)
+const templates = ref(false)
+const partial = ref('')
+const batchScope = ref('')
+const batchOpen = ref(false)
+const batchResults = ref<{ code: string; id?: string; error?: string }[]>([])
+
+const related = computed(() => (editing.value ? [...(index.value.links.get(editing.value) || [])] : []))
+const paths: Record<string, string> = {
+  DOMAIN: 'domain',
+  PROCESS: 'process',
+  ENTITY: 'entity',
+  BUSINESS_OBJECT: 'entity',
+  CAPABILITY: 'capability',
+  HIGH_REQUIREMENT: 'requirements',
+  PRODUCT: 'product',
+  MARKET: 'market',
+}
+
+function hierarchy(p?: Asset): Data {
+  return {
+    parentCode: p?.code || '',
+    parentName: p?.name || '',
+    marketClass: category.value,
+    marketLevel: String(p ? Math.min(9, effectiveLevel(p) + 1) : 0),
+  }
+}
+function openDrawer(a?: Asset) {
+  failure.value = ''
+  partial.value = ''
+  retire.value = false
+  inlineAsset.value = undefined
+  dialog.value = true
+  editing.value = a
+  if (a) {
+    name.value = a.name
+    code.value = a.code
+    form.value = JSON.parse(JSON.stringify(a.attributes))
+  } else {
+    name.value = ''
+    code.value = ''
+    form.value = hierarchy()
+  }
+}
+function create(p?: Asset) {
+  openDrawer()
+  form.value = hierarchy(p)
+}
+function openInline(a: Asset) {
+  inlineAsset.value = a
+  name.value = a.name
+  code.value = a.code
+  form.value = JSON.parse(JSON.stringify(a.attributes))
+  failure.value = ''
+  partial.value = ''
+}
+function cancelInline() {
+  inlineAsset.value = undefined
+  failure.value = ''
+  partial.value = ''
+}
+function editingInline(a: Asset) {
+  return !!inlineAsset.value && sameId(inlineAsset.value.id, a.id)
+}
+function editableColumn(key: string) {
+  return !['parentName', 'parentCode', 'productTier', 'level'].includes(key)
+}
+function onRowClick(a: Asset) {
+  if (inlineAsset.value) return
+  openDrawer(a)
+}
+
+function onDragStart(a: Asset, event: DragEvent) {
+  moving.value = a
+  event.dataTransfer?.setData('text/plain', a.code)
+  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
+}
+
+function move(p?: Asset) {
+  const item = moving.value
+  moving.value = undefined
+  if (!props.editor || !item || !props.types.includes(item.type)) return
+  if (p && subtree(item).has(p)) {
+    failure.value = '不能移入自身或下级分类。'
+    return
+  }
+  if (childrenOf(item).length && parseMarketLevel(item.attributes.marketLevel) !== null && effectiveLevel(item) !== (p ? effectiveLevel(p) + 1 : 0)) {
+    failure.value = '该分类带有下级节点，移动会改变下级层次，请先调整下级节点后再移动。'
+    return
+  }
+  openDrawer(item)
+  form.value = { ...form.value, ...hierarchy(p) }
+}
+
+function outgoing(row: Draft, base: Asset | undefined, values: Data) {
+  let links: Data[] = (row.relations || []).map((r) => ({ ...r }))
+  const before = base?.attributes || {}
+  const attach = (a: Asset, key: string, relation = 'RELATES_TO') => {
+    if (!links.some((l) => l.relationKey === key && String(l.targetId) === String(a.id)))
+      links.push({ targetId: a.id, type: relation, relationKey: key })
+  }
+  if (values.parentCode !== before.parentCode) {
+    const old = base && index.value.parent.get(base)
+    const next = index.value.codes.get(String(values.parentCode))
+    links = links.filter(
+      (r) =>
+        !(
+          old &&
+          String(r.targetId) === String(old.id) &&
+          ['PART_OF', 'BELONGS_TO_OBJECT'].includes(String(r.type)) &&
+          ['parent', 'part_of', 'belongs_to_object', 'in_domain'].includes(String(r.relationKey))
+        ),
+    )
+    if (next) attach(next, 'parent', 'PART_OF')
+  }
+  return links
+}
+
+async function save() {
+  if (!props.editor || busy.value || !name.value.trim() || !code.value.trim()) return
+  busy.value = true
+  failure.value = ''
+  partial.value = ''
+  const base = editing.value || inlineAsset.value
+  const values: Data = JSON.parse(JSON.stringify(form.value))
+  const title = name.value.trim()
+  try {
+    const row = base
+      ? await api<Draft>('/modeling/drafts', { method: 'POST', body: { assetId: base.id } })
+      : await draft(kind.value, code.value.trim(), title, values)
+    partial.value = String(row.id)
+    if (base && String(row.baseVersion) !== String(base.version)) throw new Error('生效版本已变化，请刷新后核对。')
+    const relations = outgoing(row, base, values)
+    if (base || relations.length)
+      await api(`/modeling/drafts/${segment(row.id)}`, {
+        method: 'PATCH',
+        revision: row.revision,
+        body: { revision: row.revision, name: title, attributes: values, relations },
+      })
+    partial.value = ''
+    await router.push({ path: '/modeling', query: { draft: String(row.id) } })
+  } catch (e) {
+    failure.value = errorText(e)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function batchEdit() {
+  if (!props.editor || busy.value || !batchScope.value.trim()) return
+  busy.value = true
+  const selection = exportRows.value.slice()
+  const value = batchScope.value.trim()
+  try {
+    for (const a of selection) {
+      try {
+        const created = await draft(a.type, a.code, a.name, { ...a.attributes, scope: value }, a)
+        batchResults.value.push({ code: a.code, id: String(created.id) })
+      } catch (e) {
+        batchResults.value.push({ code: a.code, error: errorText(e) })
+        break
+      }
+    }
+  } finally {
+    busy.value = false
+  }
+}
+
+/* ---------- CPC 树形图 ---------- */
+const LAYOUT_STORE_KEY = 'eam.market.cpc.layout'
+function sanitizeSpacing(src?: CpcLayoutSpacing): CpcLayoutSpacing | undefined {
+  if (!src) return undefined
+  const out: CpcLayoutSpacing = {}
+  for (const f of ['row', 'col'] as const) {
+    const v = src[f]
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      const n = Math.min(200, Math.max(50, Math.round(v)))
+      if (n !== 100) out[f] = n
+    }
+  }
+  return out.row != null || out.col != null ? out : undefined
+}
+function readLayoutStore(): Record<string, CpcLayoutOverrides> {
+  try {
+    const raw = localStorage.getItem(LAYOUT_STORE_KEY)
+    if (!raw) return {}
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const out: Record<string, CpcLayoutOverrides> = {}
+    for (const [cat, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) continue
+      const src = value as { order?: unknown; nodes?: unknown; spacing?: unknown; mode?: unknown }
+      const next: CpcLayoutOverrides = {}
+      if (src.mode === 'free' || src.mode === 'structured') next.mode = src.mode
+      if (src.order && typeof src.order === 'object' && !Array.isArray(src.order)) {
+        const order: Record<string, string[]> = {}
+        for (const [k, v] of Object.entries(src.order as Record<string, unknown>)) {
+          if (Array.isArray(v) && v.every((x) => typeof x === 'string')) order[k] = v as string[]
+        }
+        if (Object.keys(order).length) next.order = order
+      }
+      if (src.nodes && typeof src.nodes === 'object' && !Array.isArray(src.nodes)) {
+        const nodes: Record<string, CpcNodeLayoutOverride> = {}
+        for (const [k, v] of Object.entries(src.nodes as Record<string, unknown>)) {
+          if (!v || typeof v !== 'object' || Array.isArray(v)) continue
+          const o = v as Record<string, unknown>
+          const item: CpcNodeLayoutOverride = {}
+          for (const f of ['dx', 'dy', 'w', 'h'] as const) {
+            const n = o[f]
+            if (typeof n === 'number' && Number.isFinite(n) && Math.round(n) !== 0) item[f] = Math.round(n)
+          }
+          if (typeof o.fill === 'string' && /^#[0-9a-f]{3,8}$/i.test(o.fill)) item.fill = o.fill
+          if (Object.keys(item).length) nodes[k] = item
+        }
+        if (Object.keys(nodes).length) next.nodes = nodes
+      }
+      if (src.spacing && typeof src.spacing === 'object' && !Array.isArray(src.spacing)) {
+        const sp = sanitizeSpacing(src.spacing as CpcLayoutSpacing)
+        if (sp) next.spacing = sp
+      }
+      if (next.order || next.nodes || next.spacing || next.mode) out[cat] = next
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+const layoutStore = ref<Record<string, CpcLayoutOverrides>>(readLayoutStore())
+const cpcOverrides = computed<CpcLayoutOverrides>(() => layoutStore.value[category.value] || {})
+function hasOverrideContent(o: CpcLayoutOverrides) {
+  return (
+    !!(o.order && Object.keys(o.order).length) ||
+    !!(o.nodes && Object.keys(o.nodes).length) ||
+    !!(o.spacing && (o.spacing.row != null || o.spacing.col != null))
+  )
+}
+function hasFreeTransform(o: CpcLayoutOverrides) {
+  return Object.values(o.nodes || {}).some((n) => n.dx != null || n.dy != null || n.w != null || n.h != null)
+}
+const hasCpcOverrides = computed(() => hasOverrideContent(cpcOverrides.value))
+const hasFreeTransformOverrides = computed(() => hasFreeTransform(cpcOverrides.value))
+const editMode = computed<CpcEditMode>(() => cpcOverrides.value.mode || (hasFreeTransformOverrides.value ? 'free' : 'structured'))
+watch(
+  layoutStore,
+  (value) => {
+    try {
+      localStorage.setItem(LAYOUT_STORE_KEY, JSON.stringify(value))
+    } catch {
+      /* 本地存储不可用时忽略持久化 */
+    }
+  },
+  { deep: true },
+)
+
+const cpcInput = computed(() => ({
+  category: category.value,
+  nodes: scope.value.map((a) => ({
+    key: String(a.id),
+    name: a.name || a.code || String(a.id),
+    code: a.code,
+    level: effectiveLevel(a),
+    definition: typeof a.attributes.definition === 'string' ? a.attributes.definition : '',
+  })),
+  parents: Object.fromEntries(scope.value.map((a) => [String(a.id), parentOf(a) ? String(parentOf(a)!.id) : undefined])),
+}))
+const cpcModel = computed(() => buildCpc(cpcInput.value))
+/** 结构化编辑下锁定对齐、统一尺寸与自由偏移，仅保留顺序、颜色与行/列间距 */
+const cpcLayoutOverrides = computed<CpcLayoutOverrides>(() => {
+  const cur = cpcOverrides.value
+  if (editMode.value === 'free') return cur
+  const nodes: Record<string, CpcNodeLayoutOverride> = {}
+  for (const [k, v] of Object.entries(cur.nodes || {})) if (v.fill) nodes[k] = { fill: v.fill }
+  return { order: cur.order, nodes, spacing: cur.spacing }
+})
+/** 结构化拖拽排序过程中的临时顺序预览（松手后写入 store） */
+const reorderPreview = ref<{ parentKey: string; keys: string[] } | null>(null)
+const cpcLayout = computed(() => {
+  const base = cpcLayoutOverrides.value
+  const pv = reorderPreview.value
+  const overrides = pv ? { ...base, order: { ...(base.order || {}), [pv.parentKey]: pv.keys } } : base
+  return layoutCpc(cpcModel.value, { overrides })
+})
+const cpcDrawable = computed(() => cpcModel.value.mode !== 'none')
+const cpcNoneText = computed(() =>
+  scope.value.length
+    ? '当前分类暂无上下级归属关系，无法绘制 CPC 分层视图；请先在树形目录中维护上级分类，或使用含「上级」列的清单模板重新导入。'
+    : '当前分类暂无节点数据。',
+)
+
+const cpcQuery = ref('')
+const cpcMatch = computed(() => {
+  const q = cpcQuery.value.trim().toLowerCase()
+  if (!q) return null
+  const matched = new Set<string>()
+  for (const a of scope.value) {
+    if (a.name.toLowerCase().includes(q) || a.code.toLowerCase().includes(q)) matched.add(String(a.id))
+  }
+  return { q, matched }
+})
+
+const cpcBoxes = computed<CpcBoxView[]>(() => {
+  const key = selectedKey.value
+  const match = cpcMatch.value
+  return cpcLayout.value.boxes.map((b) => {
+    const sel = !!key && b.nodeKey === key
+    const matched = !!match && match.matched.has(b.nodeKey)
+    const state = { selected: sel, matched }
+    const paint = boxPaint(b, state)
+    const big = b.kind === 'root' || b.kind === 'group'
+    let ring: CpcBoxRing | null = null
+    let white = false
+    if (sel) {
+      if (big) {
+        white = true
+        ring = { x: -4, y: -4, w: b.w + 8, h: b.h + 8, rx: paint.radius + 4, stroke: '#c00000', sw: 2 }
+      } else {
+        ring = { x: -3, y: -3, w: b.w + 6, h: b.h + 6, rx: paint.radius + 3, stroke: 'rgba(192,0,0,.22)', sw: 3 }
+      }
+    } else if (matched) {
+      if (big) ring = { x: -4, y: -4, w: b.w + 8, h: b.h + 8, rx: paint.radius + 4, stroke: '#f5a623', sw: 3 }
+      else ring = { x: -3, y: -3, w: b.w + 6, h: b.h + 6, rx: paint.radius + 3, stroke: 'rgba(245,166,35,.55)', sw: 3 }
+    }
+    const texts = boxTextItems(b, state).map((t) => ({
+      x: Math.round((t.x - b.x) * 10) / 10,
+      y: Math.round((t.y - b.y) * 10) / 10,
+      text: t.text,
+      size: t.size,
+      weight: t.weight,
+      fill: t.fill,
+    }))
+    return { box: b, paint, sel, matched, dim: !!match && !matched && !sel, white, ring, texts }
+  })
+})
+
+function pickBox(box: CpcBox) {
+  const target = scope.value.find((a) => String(a.id) === box.nodeKey)
+  if (!target) return
+  if (cpcEdit.value || cpcFull.value) selectNode(target)
+  else selectNode(target, { openAside: true })
+}
+
+const ZOOM_MIN = 0.5
+const ZOOM_MAX = 1.8
+const cpcScroll = ref<HTMLElement | null>(null)
+const cpcAsideBody = ref<HTMLElement | null>(null)
+const cpcZoom = ref(1)
+const cpcAuto = ref(true)
+const cpcAsideOpen = ref(false)
+const cpcEdit = ref(false)
+const cpcFull = ref(false)
+const cpcPanelOpen = computed(() => cpcEdit.value || cpcAsideOpen.value)
+const cpcExporting = ref('')
+const cpcError = ref('')
+const panning = ref(false)
+const zoomPercent = computed(() => Math.round(cpcZoom.value * 100))
+const cpcSvgW = computed(() => Math.max(1, Math.round(cpcLayout.value.width * cpcZoom.value)))
+const cpcSvgH = computed(() => Math.max(1, Math.round(cpcLayout.value.height * cpcZoom.value)))
+
+function clampZoom(value: number) {
+  return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(value * 100) / 100))
+}
+function applyFit() {
+  const el = cpcScroll.value
+  const width = cpcLayout.value.width
+  if (!el || !width) return
+  const avail = el.clientWidth - 20
+  if (avail <= 0) return
+  cpcZoom.value = clampZoom(Math.floor((avail / width) * 100) / 100)
+}
+function scrollAsideTop() {
+  if (cpcAsideBody.value) cpcAsideBody.value.scrollTop = 0
+}
+function scrollToBox(key: string, center: boolean) {
+  void nextTick(() => {
+    const sc = cpcScroll.value
+    if (!sc || view.value !== 'cpc') return
+    const idx = cpcLayout.value.boxes.findIndex((b) => b.nodeKey === key)
+    if (idx < 0) return
+    const node = sc.querySelectorAll<SVGGElement>('.cpc-box')[idx]
+    if (!node) return
+    const pad = 28
+    const r = node.getBoundingClientRect()
+    const scRect = sc.getBoundingClientRect()
+    const left = r.left - scRect.left + sc.scrollLeft
+    const right = left + r.width
+    if (center) {
+      sc.scrollLeft = Math.max(0, (left + right) / 2 - sc.clientWidth / 2)
+    } else if (left < sc.scrollLeft + pad) {
+      sc.scrollLeft = Math.max(0, left - pad)
+    } else if (right > sc.scrollLeft + sc.clientWidth - pad) {
+      sc.scrollLeft = right - sc.clientWidth + pad
+    }
+    const topSafe = 84
+    const bottomSafe = 24
+    const viewH = window.innerHeight
+    if (center) {
+      window.scrollTo(0, Math.max(0, window.scrollY + (r.top + r.bottom) / 2 - viewH / 2))
+    } else if (r.top < topSafe) {
+      window.scrollBy(0, r.top - topSafe - pad)
+    } else if (r.bottom > viewH - bottomSafe) {
+      window.scrollBy(0, r.bottom - (viewH - bottomSafe) + pad)
+    }
+  })
+}
+function ensureCpcVisible(center: boolean) {
+  const key = selectedKey.value
+  if (key) scrollToBox(key, center)
+}
+function jumpToMatch() {
+  const f = cpcMatch.value
+  if (!f || !f.matched.size) return
+  const first = [...f.matched][0]
+  scrollToBox(first, true)
+}
+function fitCpc() {
+  cpcAuto.value = true
+  applyFit()
+  void nextTick(() => ensureCpcVisible(false))
+}
+function zoomBy(delta: number) {
+  cpcAuto.value = false
+  cpcZoom.value = clampZoom(cpcZoom.value + delta)
+}
+function resetZoom() {
+  cpcAuto.value = false
+  cpcZoom.value = 1
+}
+const ASIDE_ANIM_MS = 340
+let asideSettle: ReturnType<typeof setTimeout> | undefined
+function settleAside() {
+  if (asideSettle) clearTimeout(asideSettle)
+  asideSettle = setTimeout(() => {
+    asideSettle = undefined
+    if (!cpcPanelOpen.value || view.value !== 'cpc') return
+    if (cpcAuto.value) applyFit()
+    ensureCpcVisible(false)
+  }, ASIDE_ANIM_MS + 40)
+}
+function toggleAside(force?: boolean) {
+  if (cpcEdit.value) {
+    cpcEdit.value = false
+    endBoxDrag()
+    cpcAsideOpen.value = true
+    scrollAsideTop()
+    settleAside()
+    return
+  }
+  const next = typeof force === 'boolean' ? force : !cpcAsideOpen.value
+  if (next === cpcAsideOpen.value) return
+  cpcAsideOpen.value = next
+  if (next) {
+    scrollAsideTop()
+    settleAside()
+  } else if (asideSettle) {
+    clearTimeout(asideSettle)
+    asideSettle = undefined
+  }
+}
+function toggleEdit() {
+  if (cpcEdit.value) {
+    cpcEdit.value = false
+    endBoxDrag()
+    return
+  }
+  cpcEdit.value = true
+  cpcAsideOpen.value = false
+  if (asideSettle) {
+    clearTimeout(asideSettle)
+    asideSettle = undefined
+  }
+  settleAside()
+}
+function closePanel() {
+  if (cpcEdit.value) {
+    cpcEdit.value = false
+    endBoxDrag()
+  } else {
+    toggleAside(false)
+  }
+}
+
+/* ---------- CPC 布局编辑（仅展示层，不改动模型数据） ---------- */
+const CPC_PALETTE = ['#a8071a', '#d4380d', '#d48806', '#237804', '#007a7a', '#096dd9', '#531dab', '#c41d7f', '#5b6573', '#f2f4f7']
+
+const cpcIndex = computed(() => {
+  const byKey = new Map<string, CpcNode>()
+  const parent = new Map<string, string | undefined>()
+  const rootsList: CpcNode[] = []
+  const visit = (n: CpcNode, p?: string) => {
+    if (byKey.has(n.key)) return
+    byKey.set(n.key, n)
+    parent.set(n.key, p)
+    for (const c of n.children) visit(c, n.key)
+  }
+  for (const g of cpcModel.value.groups) {
+    if (!g.root) continue
+    rootsList.push(g.root)
+    visit(g.root)
+  }
+  return { byKey, parent, roots: rootsList }
+})
+
+function updateCpcOverrides(mutate: (cur: CpcLayoutOverrides) => CpcLayoutOverrides) {
+  const cat = category.value
+  const store = { ...layoutStore.value }
+  const next = mutate(store[cat] || {})
+  const clean: CpcLayoutOverrides = {}
+  if (next.mode) clean.mode = next.mode
+  if (next.order && Object.keys(next.order).length) clean.order = next.order
+  if (next.nodes && Object.keys(next.nodes).length) clean.nodes = next.nodes
+  const spacing = sanitizeSpacing(next.spacing)
+  if (spacing) clean.spacing = spacing
+  if (hasOverrideContent(clean) || clean.mode) store[cat] = clean
+  else delete store[cat]
+  layoutStore.value = store
+}
+function setEditMode(mode: CpcEditMode) {
+  if (editMode.value === mode) return
+  endBoxDrag()
+  updateCpcOverrides((cur) => ({ ...cur, mode }))
+}
+function saveCpcOrder(parentKey: string, keys: string[], baseKeys: string[]) {
+  updateCpcOverrides((cur) => {
+    const order = { ...(cur.order || {}) }
+    if (keys.length === baseKeys.length && keys.every((k, i) => k === baseKeys[i])) delete order[parentKey]
+    else order[parentKey] = keys
+    return { ...cur, order }
+  })
+}
+function nodeOverride(key: string): CpcNodeLayoutOverride {
+  return cpcOverrides.value.nodes?.[key] || {}
+}
+function sanitizeNodeOverride(src: CpcNodeLayoutOverride): CpcNodeLayoutOverride {
+  const out: CpcNodeLayoutOverride = {}
+  for (const f of ['dx', 'dy', 'w', 'h'] as const) {
+    const v = src[f]
+    if (typeof v === 'number' && Number.isFinite(v) && Math.round(v) !== 0) out[f] = Math.round(v)
+  }
+  if (typeof src.fill === 'string' && src.fill) out.fill = src.fill
+  return out
+}
+function patchNodeOverride(key: string, patch: Partial<CpcNodeLayoutOverride>, remove: (keyof CpcNodeLayoutOverride)[] = []) {
+  updateCpcOverrides((cur) => {
+    const nodes = { ...(cur.nodes || {}) }
+    const merged: CpcNodeLayoutOverride = { ...(nodes[key] || {}), ...patch }
+    for (const r of remove) delete merged[r]
+    const clean = sanitizeNodeOverride(merged)
+    if (Object.keys(clean).length) nodes[key] = clean
+    else delete nodes[key]
+    return { ...cur, nodes }
+  })
+}
+function cpcSiblingInfo(key: string) {
+  const idx = cpcIndex.value
+  const node = idx.byKey.get(key)
+  if (!node) return null
+  const parent = idx.parent.get(key)
+  const base = parent ? idx.byKey.get(parent)?.children || [] : idx.roots
+  const parentKey = parent ?? CPC_ROOTS_KEY
+  const list = orderChildren(base, (n) => n.key, parentKey, cpcOverrides.value.order)
+  return { parentKey, base, list, index: list.findIndex((n) => n.key === key) }
+}
+function moveCpcNode(key: string, dir: -1 | 1) {
+  const info = cpcSiblingInfo(key)
+  if (!info || info.index < 0) return
+  const j = info.index + dir
+  if (j < 0 || j >= info.list.length) return
+  const keys = info.list.map((n) => n.key)
+  const moved = keys[info.index]
+  keys[info.index] = keys[j]
+  keys[j] = moved
+  saveCpcOrder(info.parentKey, keys, info.base.map((n) => n.key))
+}
+function resetCpcLayout() {
+  updateCpcOverrides((cur) => ({ mode: cur.mode }))
+}
+const spacingRow = computed(() => cpcOverrides.value.spacing?.row ?? 100)
+const spacingCol = computed(() => cpcOverrides.value.spacing?.col ?? 100)
+const hasSpacing = computed(() => !!(cpcOverrides.value.spacing && (cpcOverrides.value.spacing.row != null || cpcOverrides.value.spacing.col != null)))
+function patchSpacing(key: 'row' | 'col', value: number) {
+  updateCpcOverrides((cur) => {
+    const next: CpcLayoutSpacing = { ...(cur.spacing || {}) }
+    if (value === 100) delete next[key]
+    else next[key] = value
+    return { ...cur, spacing: next }
+  })
+  if (cpcAuto.value) void nextTick(() => applyFit())
+}
+function onEditSpacing(key: 'row' | 'col', event: Event) {
+  const v = Number((event.target as HTMLInputElement).value)
+  if (!Number.isFinite(v)) return
+  patchSpacing(key, Math.min(200, Math.max(50, Math.round(v))))
+}
+function resetSpacing() {
+  updateCpcOverrides((cur) => ({ ...cur, spacing: undefined }))
+  if (cpcAuto.value) void nextTick(() => applyFit())
+}
+
+const editKey = computed(() => (selected.value ? String(selected.value.id) : ''))
+const editBox = computed(() => (editKey.value && cpcEdit.value ? cpcLayout.value.boxes.find((b) => b.nodeKey === editKey.value) : undefined))
+const editOverride = computed<CpcNodeLayoutOverride>(() => (editKey.value ? nodeOverride(editKey.value) : {}))
+const editSiblings = computed(() => (editKey.value && cpcEdit.value ? cpcSiblingInfo(editKey.value) : null))
+
+function onEditSize(dim: 'w' | 'h', event: Event) {
+  const key = editKey.value
+  if (!key) return
+  const v = Number((event.target as HTMLInputElement).value)
+  if (!Number.isFinite(v) || v <= 0) return
+  if (dim === 'w') patchNodeOverride(key, { w: Math.max(60, Math.min(720, Math.round(v))) })
+  else patchNodeOverride(key, { h: Math.max(20, Math.min(480, Math.round(v))) })
+}
+function onEditColor(event: Event) {
+  const key = editKey.value
+  if (!key) return
+  const value = (event.target as HTMLInputElement).value
+  if (/^#[0-9a-f]{6}$/i.test(value)) patchNodeOverride(key, { fill: value })
+}
+
+/* ---------- 节点拖拽：自由编辑移动节点；结构化编辑拖拽调整同级顺序并自动落位 ---------- */
+const cpcDragging = ref('')
+const cpcSorting = ref(false)
+let boxDrag: { key: string; pointerId: number; startX: number; startY: number; baseDx: number; baseDy: number; moved: boolean } | null = null
+let sortDrag: {
+  key: string
+  parentKey: string
+  baseKeys: string[]
+  siblings: string[]
+  others: string[]
+  centers: [string, number][]
+  axis: 'x' | 'y'
+  pointerId: number
+  startX: number
+  startY: number
+} | null = null
+const cpcSortAxis = computed<Record<string, 'x' | 'y'>>(() => {
+  if (!cpcEdit.value || editMode.value !== 'structured') return {}
+  const out: Record<string, 'x' | 'y'> = {}
+  for (const b of cpcLayout.value.boxes) {
+    const info = cpcSiblingInfo(b.nodeKey)
+    if (info && info.list.length > 1) out[b.nodeKey] = b.kind === 'group' || b.kind === 'root' ? 'x' : 'y'
+  }
+  return out
+})
+function onBoxPress(box: CpcBox, event: PointerEvent) {
+  if (!cpcEdit.value || event.button !== 0) return
+  const el = cpcScroll.value
+  if (!el) return
+  const target = scope.value.find((a) => String(a.id) === box.nodeKey)
+  if (target) selectNode(target)
+  event.preventDefault()
+  event.stopPropagation()
+  boxDrag = null
+  sortDrag = null
+  if (editMode.value === 'structured') {
+    const info = cpcSiblingInfo(box.nodeKey)
+    if (info && info.index >= 0 && info.list.length > 1) {
+      const axis: 'x' | 'y' = box.kind === 'group' || box.kind === 'root' ? 'x' : 'y'
+      const boxOf = new Map(cpcLayout.value.boxes.map((b) => [b.nodeKey, b]))
+      const centers: [string, number][] = []
+      for (const n of info.list) {
+        if (n.key === box.nodeKey) continue
+        const b = boxOf.get(n.key)
+        if (b) centers.push([n.key, axis === 'x' ? b.x + b.w / 2 : b.y + b.h / 2])
+      }
+      const siblings = info.list.map((n) => n.key)
+      sortDrag = {
+        key: box.nodeKey,
+        parentKey: info.parentKey,
+        baseKeys: info.base.map((n) => n.key),
+        siblings,
+        others: siblings.filter((k) => k !== box.nodeKey),
+        centers,
+        axis,
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+      }
+      cpcSorting.value = true
+    }
+  } else {
+    const ov = nodeOverride(box.nodeKey)
+    boxDrag = {
+      key: box.nodeKey,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      baseDx: ov.dx ?? 0,
+      baseDy: ov.dy ?? 0,
+      moved: false,
+    }
+  }
+  cpcDragging.value = boxDrag || sortDrag ? box.nodeKey : ''
+  try {
+    el.setPointerCapture(event.pointerId)
+  } catch {
+    /* 部分环境不支持指针捕获 */
+  }
+  el.addEventListener('pointermove', onBoxDragMove)
+  el.addEventListener('pointerup', onBoxDragEnd)
+  el.addEventListener('pointercancel', onBoxDragCancel)
+}
+function onBoxDragMove(event: PointerEvent) {
+  if (boxDrag) {
+    if (event.pointerId !== boxDrag.pointerId) return
+    const px = event.clientX - boxDrag.startX
+    const py = event.clientY - boxDrag.startY
+    if (!boxDrag.moved && Math.hypot(px, py) < 3) return
+    boxDrag.moved = true
+    const z = cpcZoom.value || 1
+    patchNodeOverride(boxDrag.key, { dx: boxDrag.baseDx + px / z, dy: boxDrag.baseDy + py / z })
+    return
+  }
+  const drag = sortDrag
+  if (!drag || event.pointerId !== drag.pointerId) return
+  const svg = cpcScroll.value?.querySelector('.cpc-svg')
+  if (!svg) return
+  const r = svg.getBoundingClientRect()
+  const z = cpcZoom.value || 1
+  const pointer = drag.axis === 'x' ? (event.clientX - r.left) / z : (event.clientY - r.top) / z
+  let slot = 0
+  for (const [, c] of drag.centers) if (c < pointer) slot += 1
+  const next = drag.others.slice()
+  next.splice(slot, 0, drag.key)
+  if (next.every((k, i) => k === drag.siblings[i])) {
+    reorderPreview.value = null
+    return
+  }
+  const cur = reorderPreview.value
+  if (cur && cur.parentKey === drag.parentKey && cur.keys.length === next.length && cur.keys.every((k, i) => k === next[i])) return
+  reorderPreview.value = { parentKey: drag.parentKey, keys: next }
+}
+function onBoxDragEnd(event: PointerEvent) {
+  endBoxDrag(event.pointerId, true)
+}
+function onBoxDragCancel(event: PointerEvent) {
+  endBoxDrag(event.pointerId, false)
+}
+function finishSortDrag(commit: boolean) {
+  const d = sortDrag
+  const preview = reorderPreview.value
+  if (d && commit && preview && preview.parentKey === d.parentKey) saveCpcOrder(d.parentKey, preview.keys, d.baseKeys)
+  reorderPreview.value = null
+  sortDrag = null
+  cpcSorting.value = false
+}
+function endBoxDrag(pointerId?: number, commit = false) {
+  if (pointerId != null && boxDrag && boxDrag.pointerId !== pointerId && (!sortDrag || sortDrag.pointerId !== pointerId)) return
+  const activeId = pointerId ?? boxDrag?.pointerId ?? sortDrag?.pointerId
+  if (sortDrag) finishSortDrag(commit)
+  const el = cpcScroll.value
+  if (el) {
+    el.removeEventListener('pointermove', onBoxDragMove)
+    el.removeEventListener('pointerup', onBoxDragEnd)
+    el.removeEventListener('pointercancel', onBoxDragCancel)
+    if (activeId != null) {
+      try {
+        el.releasePointerCapture(activeId)
+      } catch {
+        /* 忽略已释放的指针 */
+      }
+    }
+  }
+  boxDrag = null
+  cpcDragging.value = ''
+}
+
+/* ---------- CPC 全屏展示 ---------- */
+const fsScroll = ref<HTMLElement | null>(null)
+const fsZoom = ref(1)
+const fsAuto = ref(true)
+const fsPanning = ref(false)
+const fsZoomPercent = computed(() => Math.round(fsZoom.value * 100))
+const fsSvgW = computed(() => Math.max(1, Math.round(cpcLayout.value.width * fsZoom.value)))
+const fsSvgH = computed(() => Math.max(1, Math.round(cpcLayout.value.height * fsZoom.value)))
+let fullPrevOverflow = ''
+function fsClamp(value: number) {
+  return Math.min(2.6, Math.max(0.4, Math.floor(value * 100) / 100))
+}
+function applyFsFit() {
+  const el = fsScroll.value
+  const width = cpcLayout.value.width
+  const height = cpcLayout.value.height
+  if (!el || !width || !height) return
+  const availW = el.clientWidth - 36
+  const availH = el.clientHeight - 36
+  if (availW <= 0 || availH <= 0) return
+  fsZoom.value = fsClamp(Math.min(availW / width, availH / height))
+}
+function fsZoomBy(delta: number) {
+  fsAuto.value = false
+  fsZoom.value = fsClamp(fsZoom.value + delta)
+}
+function fsResetZoom() {
+  fsAuto.value = false
+  fsZoom.value = 1
+}
+function fsFit() {
+  fsAuto.value = true
+  applyFsFit()
+}
+function onFullKey(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    closeFull()
+  }
+}
+function openFull() {
+  if (!cpcDrawable.value || cpcFull.value) return
+  cpcFull.value = true
+  fsAuto.value = true
+  fullPrevOverflow = document.body.style.overflow
+  document.body.style.overflow = 'hidden'
+  window.addEventListener('keydown', onFullKey)
+  void nextTick(() => {
+    applyFsFit()
+    const el = fsScroll.value
+    if (el) {
+      el.scrollLeft = 0
+      el.scrollTop = 0
+    }
+  })
+}
+function closeFull() {
+  if (!cpcFull.value) return
+  endFsPan()
+  cpcFull.value = false
+  document.body.style.overflow = fullPrevOverflow
+  window.removeEventListener('keydown', onFullKey)
+}
+let fsPan: { x: number; y: number; left: number; top: number; pointerId: number } | null = null
+function onFsPanStart(event: PointerEvent) {
+  if (event.button !== 0) return
+  const el = fsScroll.value
+  if (!el) return
+  const target = event.target as Element | null
+  if (target && typeof target.closest === 'function' && target.closest('.cpc-box')) return
+  fsPan = { x: event.clientX, y: event.clientY, left: el.scrollLeft, top: el.scrollTop, pointerId: event.pointerId }
+  try {
+    el.setPointerCapture(event.pointerId)
+  } catch {
+    /* 部分环境不支持指针捕获 */
+  }
+  el.addEventListener('pointermove', onFsPanMove)
+  el.addEventListener('pointerup', onFsPanEnd)
+  el.addEventListener('pointercancel', onFsPanEnd)
+}
+function onFsPanMove(event: PointerEvent) {
+  const el = fsScroll.value
+  if (!el || !fsPan || event.pointerId !== fsPan.pointerId) return
+  const dx = event.clientX - fsPan.x
+  const dy = event.clientY - fsPan.y
+  if (!fsPanning.value && Math.hypot(dx, dy) < 4) return
+  fsPanning.value = true
+  el.scrollLeft = fsPan.left - dx
+  el.scrollTop = fsPan.top - dy
+}
+function onFsPanEnd(event: PointerEvent) {
+  const clicked = event.type === 'pointerup' && !fsPanning.value
+  endFsPan(event.pointerId)
+  if (clicked) deselectOnCanvas()
+}
+function endFsPan(pointerId?: number) {
+  const el = fsScroll.value
+  if (el) {
+    el.removeEventListener('pointermove', onFsPanMove)
+    el.removeEventListener('pointerup', onFsPanEnd)
+    el.removeEventListener('pointercancel', onFsPanEnd)
+    if (pointerId != null) {
+      try {
+        el.releasePointerCapture(pointerId)
+      } catch {
+        /* 忽略已释放的指针 */
+      }
+    }
+  }
+  fsPan = null
+  fsPanning.value = false
+}
+
+let scrollObserver: ResizeObserver | undefined
+function disconnectObserver() {
+  scrollObserver?.disconnect()
+  scrollObserver = undefined
+}
+function bindScrollObserver() {
+  disconnectObserver()
+  const el = cpcScroll.value
+  if (!el || typeof ResizeObserver === 'undefined') return
+  scrollObserver = new ResizeObserver(() => {
+    if (view.value === 'cpc' && cpcAuto.value) applyFit()
+  })
+  scrollObserver.observe(el)
+}
+
+async function activateCpc() {
+  await nextTick()
+  bindScrollObserver()
+  cpcAuto.value = true
+  applyFit()
+  ensureCpcVisible(false)
+  if (cpcAsideOpen.value) scrollAsideTop()
+}
+function setView(next: ViewKey) {
+  if (view.value === next) return
+  view.value = next
+  cpcError.value = ''
+  if (next === 'cpc') {
+    void activateCpc()
+  } else {
+    disconnectObserver()
+    panning.value = false
+    cpcEdit.value = false
+    endBoxDrag()
+    if (selected.value) {
+      const f = treeMatch.value
+      if (f && !f.keep.has(selected.value)) query.value = ''
+      for (const p of chainOf(selected.value)) collapsed.value.delete(p.code)
+    }
+  }
+}
+async function showInCpc() {
+  if (view.value !== 'cpc') {
+    view.value = 'cpc'
+    cpcError.value = ''
+    await activateCpc()
+  }
+  void nextTick(() => {
+    if (selected.value) scrollToBox(String(selected.value.id), true)
+  })
+}
+watch(category, async () => {
+  if (view.value !== 'cpc') return
+  cpcError.value = ''
+  cpcQuery.value = ''
+  cpcAuto.value = true
+  await nextTick()
+  applyFit()
+  if (cpcScroll.value) cpcScroll.value.scrollLeft = 0
+  if (cpcAsideOpen.value) scrollAsideTop()
+})
+
+function exportBaseName() {
+  return `${category.value === '未分类' ? '未分类' : category.value + '分类'}-CPC树形图`
+}
+function exportDoc() {
+  return cpcSvg(cpcModel.value, {
+    note: props.historical ? '历史基线（只读）' : undefined,
+    exportTime: time(new Date().toISOString()),
+    overrides: cpcLayoutOverrides.value,
+  })
+}
+function exportSvg() {
+  cpcError.value = ''
+  try {
+    const doc = exportDoc()
+    download(new Blob([doc.svg], { type: 'image/svg+xml;charset=utf-8' }), `${exportBaseName()}.svg`)
+  } catch (e) {
+    cpcError.value = errorText(e)
+  }
+}
+async function exportPng() {
+  if (cpcExporting.value) return
+  cpcError.value = ''
+  cpcExporting.value = 'png'
+  try {
+    const doc = exportDoc()
+    const blob = await svgToPng(doc.svg, doc.width, doc.height, 2)
+    download(blob, `${exportBaseName()}.png`)
+  } catch (e) {
+    cpcError.value = errorText(e)
+  } finally {
+    cpcExporting.value = ''
+  }
+}
+
+/* ---------- 画布平移 ---------- */
+let panStart: { x: number; y: number; left: number; winTop: number } | null = null
+function onPanStart(event: PointerEvent) {
+  if (event.button !== 0) return
+  const el = cpcScroll.value
+  if (!el || !cpcDrawable.value) return
+  const target = event.target as Element | null
+  if (target && typeof target.closest === 'function' && target.closest('.cpc-box')) return
+  panStart = { x: event.clientX, y: event.clientY, left: el.scrollLeft, winTop: window.scrollY }
+  try {
+    el.setPointerCapture(event.pointerId)
+  } catch {
+    /* 部分环境不支持指针捕获 */
+  }
+  el.addEventListener('pointermove', onPanMove)
+  el.addEventListener('pointerup', onPanEnd)
+  el.addEventListener('pointercancel', onPanEnd)
+}
+function onPanMove(event: PointerEvent) {
+  const el = cpcScroll.value
+  if (!el || !panStart) return
+  const dx = event.clientX - panStart.x
+  const dy = event.clientY - panStart.y
+  if (!panning.value && Math.hypot(dx, dy) < 4) return
+  panning.value = true
+  el.scrollLeft = panStart.left - dx
+  window.scrollTo(0, Math.max(0, panStart.winTop - dy))
+}
+function onPanEnd(event: PointerEvent) {
+  const clicked = event.type === 'pointerup' && !panning.value
+  const el = cpcScroll.value
+  if (el) {
+    el.removeEventListener('pointermove', onPanMove)
+    el.removeEventListener('pointerup', onPanEnd)
+    el.removeEventListener('pointercancel', onPanEnd)
+    try {
+      el.releasePointerCapture(event.pointerId)
+    } catch {
+      /* 忽略已释放的指针 */
+    }
+  }
+  panStart = null
+  panning.value = false
+  if (clicked) deselectOnCanvas()
+}
+/** 点击画布空白处取消选中：编辑模式保留右侧面板，查看模式收起节点详情，全屏仅清除高亮 */
+function deselectOnCanvas() {
+  if (!selected.value) return
+  if (!cpcEdit.value && !cpcFull.value && cpcAsideOpen.value) {
+    cpcAsideOpen.value = false
+    if (asideSettle) {
+      clearTimeout(asideSettle)
+      asideSettle = undefined
+    }
+  }
+  selected.value = undefined
+}
+
+function onWindowResize() {
+  if (view.value !== 'cpc') return
+  void nextTick(() => {
+    if (cpcAuto.value) applyFit()
+    if (cpcFull.value && fsAuto.value) applyFsFit()
+  })
+}
+onMounted(() => window.addEventListener('resize', onWindowResize))
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', onWindowResize)
+  disconnectObserver()
+  if (asideSettle) clearTimeout(asideSettle)
+  window.removeEventListener('keydown', onFullKey)
+  if (cpcFull.value) document.body.style.overflow = fullPrevOverflow
+})
+
+/* ---------- 路由定位 ---------- */
+watch(
+  () => route.query.asset,
+  (raw) => {
+    if (!raw) return
+    const target = all.value.find((a) => String(a.id) === String(raw))
+    if (!target) return
+    const targetClass = classOf(target)
+    if (tabs.value.includes(targetClass) && category.value !== targetClass) {
+      category.value = targetClass
+      checked.value = []
+      query.value = ''
+      filter.value = ''
+      page.value = 1
+      collapsed.value = new Set()
+      inlineAsset.value = undefined
+    }
+    selected.value = target
+    const f = treeMatch.value
+    if (f && !f.keep.has(target)) query.value = ''
+    for (const p of chainOf(target)) collapsed.value.delete(p.code)
+    page.value = 1
+    if (view.value === 'cpc') {
+      cpcQuery.value = ''
+      void nextTick(() => {
+        if (selected.value && sameId(selected.value.id, target.id)) scrollToBox(String(target.id), true)
+      })
+    }
+  },
+  { immediate: true },
+)
+
+/* ---------- 初始化 ---------- */
+if (!selected.value) selected.value = defaultSelection()
+</script>
+
+<template>
+  <div class="market-model">
+    <div class="tabs">
+      <button
+        v-for="m in tabs"
+        :key="m"
+        type="button"
+        :aria-pressed="category === m"
+        @click="switchCategory(m)"
+      >
+        {{ m === '未分类' ? m : m + '分类' }}
+      </button>
+    </div>
+
+    <div class="button-row market-toolbar">
+      <div class="segmented" role="group" aria-label="展示方式">
+        <button type="button" :aria-pressed="view === 'tree'" @click="setView('tree')">
+          <ListTree :size="15" aria-hidden="true" />树形目录
+        </button>
+        <button type="button" :aria-pressed="view === 'cpc'" @click="setView('cpc')">
+          <Network :size="15" aria-hidden="true" />CPC 树形图
+        </button>
+      </div>
+
+      <template v-if="view === 'tree'">
+        <template v-if="editor && category !== '未分类'">
+          <button type="button" class="button primary" @click="create()">新增{{ label(kind) }}</button>
+          <button type="button" class="button" @click="templates = true">从模板新建</button>
+          <RouterLink class="button" to="/imports">导入清单</RouterLink>
+        </template>
+        <button
+          v-if="editor && checked.length"
+          type="button"
+          class="button"
+          @click="
+            batchOpen = true;
+            batchScope = '';
+            batchResults = []
+          "
+        >
+          批量调整范围 · {{ checked.length }}
+        </button>
+        <button type="button" class="button" :disabled="!exportRows.length" @click="saveJson(label(kind) + '清单', exportRows)">
+          导出{{ checked.length ? '选中' : '筛选' }}清单 · {{ exportRows.length }}
+        </button>
+      </template>
+      <template v-else>
+        <button type="button" class="button" :disabled="!cpcDrawable" @click="exportSvg">
+          <FileCode2 :size="15" aria-hidden="true" /><span>导出 SVG</span>
+        </button>
+        <button type="button" class="button" :disabled="!cpcDrawable || cpcExporting === 'png'" @click="exportPng">
+          <ImageIcon :size="15" aria-hidden="true" /><span>{{ cpcExporting === 'png' ? '正在生成…' : '导出 PNG' }}</span>
+        </button>
+        <button
+          v-if="cpcDrawable"
+          type="button"
+          class="button cpc-toggle"
+          :class="{ 'is-on': cpcEdit }"
+          :aria-pressed="cpcEdit"
+          title="拖拽节点、调整顺序/尺寸/颜色，仅影响本机展示，不修改模型内容"
+          @click="toggleEdit"
+        >
+          <SlidersHorizontal :size="15" aria-hidden="true" /><span>布局编辑</span>
+        </button>
+        <button
+          v-if="cpcDrawable"
+          type="button"
+          class="button cpc-toggle"
+          title="全屏沉浸式展示 CPC 树形图"
+          @click="openFull"
+        >
+          <Expand :size="15" aria-hidden="true" /><span>全屏展示</span>
+        </button>
+      </template>
+    </div>
+
+    <p v-if="failure && !dialog" class="inline-error" role="alert">{{ failure }}</p>
+    <p v-if="view === 'cpc' && cpcError" class="inline-error" role="alert">{{ cpcError }}</p>
+    <RouterLink v-if="partial && !busy" class="link" :to="{ path: '/modeling', query: { draft: partial } }">
+      草稿已创建，更新未确认，请核对草稿
+    </RouterLink>
+
+    <!-- 树形目录 -->
+    <div v-if="view === 'tree'" class="market-layout">
+      <section class="panel tree-panel" aria-label="分类目录">
+        <div
+          class="tp-head"
+          :class="{ 'is-drop': !!moving }"
+          title="将节点拖到此处可移至顶层"
+          @dragover.prevent
+          @drop.prevent="move()"
+        >
+          <div class="tp-head-main">
+            <span class="tp-title">分类目录</span>
+            <span class="tp-count">{{ scope.length }} 个节点</span>
+          </div>
+          <div class="tp-tools">
+            <button type="button" class="link" @click="selectRoot">全部</button>
+            <button type="button" class="link" @click="expandAll">展开</button>
+            <button type="button" class="link" @click="collapseAll">折叠</button>
+          </div>
+        </div>
+        <label class="search tp-search">
+          <Search :size="15" aria-hidden="true" />
+          <input v-model="query" type="search" placeholder="查找名称或编码" aria-label="查找分类目录" />
+        </label>
+        <p v-if="treeMatch" class="tp-result">
+          {{
+            treeMatch.matched.size
+              ? `筛选结果 ${treeMatch.matched.size} 个节点 / 全部 ${scope.length} 个`
+              : `未找到匹配「${query.trim()}」的分类`
+          }}
+        </p>
+        <p v-else class="tp-hint">
+          {{ editor ? '拖拽调整上级 · 拖到顶部移至顶层 · 右键打开详情' : '点击节点查看详情 · 方向键浏览目录' }}
+        </p>
+
+        <div v-if="!scope.length" class="tp-empty">当前分类暂无节点数据。</div>
+        <template v-else-if="legacy">
+          <div class="data-note">
+            <Info :size="14" aria-hidden="true" />
+            <span>当前分类节点缺少「上级」归属关系，已按层级平铺显示；使用含「上级」列的清单模板重新导入即可呈现上下级树。</span>
+            <RouterLink class="link" to="/imports">前往导入</RouterLink>
+          </div>
+          <div class="tree-body" role="tree" aria-label="分类目录" @keydown="onTreeKeydown">
+            <template v-for="g in legacyGroups" :key="g.key">
+              <div class="tgroup" role="presentation">{{ g.label }}<i></i></div>
+              <MarketTreeNode v-for="item in g.items" :key="item.a.id" :item="item" :depth="0" :ctx="treeCtx" />
+            </template>
+            <div v-if="!legacyGroups.length" class="tp-empty">未找到匹配的分类，请调整关键词。</div>
+          </div>
+        </template>
+        <div v-else class="tree-body" role="tree" aria-label="分类目录" @keydown="onTreeKeydown">
+          <MarketTreeNode v-for="item in displayRoots" :key="item.a.id" :item="item" :depth="0" :ctx="treeCtx" />
+          <div v-if="!displayRoots.length" class="tp-empty">未找到匹配的分类，请调整关键词。</div>
+        </div>
+      </section>
+
+      <div class="market-main">
+        <section v-if="selected" class="panel detail-panel">
+          <MarketDetail
+            :node="selected"
+            :chain="selectedChain"
+            :parent="parentOf(selected)"
+            :children="childrenOf(selected)"
+            :category="category"
+            @select="selectNode"
+          >
+            <template #actions>
+              <button type="button" class="button" @click="openDrawer(selected)">完整属性与关联</button>
+              <button v-if="editor && category !== '未分类'" type="button" class="button" @click="create(selected)">
+                新增下级
+              </button>
+              <button type="button" class="button" @click="showInCpc">在 CPC 树形图中查看</button>
+              <RouterLink class="button" :to="{ path: '/governance', query: { tab: 'baselines', asset: selected.id } }">
+                追溯基线
+              </RouterLink>
+            </template>
+          </MarketDetail>
+        </section>
+        <section v-else class="panel detail-panel">
+          <div class="detail-empty">
+            <b>{{ scope.length ? '未选择分类节点' : '当前分类暂无节点数据' }}</b>
+            <span>{{
+              scope.length ? '在左侧分类目录中点击节点，查看业务目的、定义、范围与上下级关系。' : '可通过「导入清单」或「从模板新建」维护该分类维度。'
+            }}</span>
+            <button v-if="scope.length" type="button" class="link" @click="selectRoot">选中根节点</button>
+          </div>
+        </section>
+
+        <section class="panel list-panel" aria-label="分类清单">
+          <div class="filter list-filter">
+            <label class="search list-search">
+              <Search :size="15" aria-hidden="true" />
+              <input v-model="filter" type="search" placeholder="筛选名称、编码、属性" aria-label="筛选分类表格" />
+            </label>
+            <span class="list-count">{{ list.length }} 项</span>
+            <span v-if="listScoped && selected" class="list-scope">
+              已限定「{{ selected.name }}」及其下级
+              <button type="button" class="link" @click="clearSelection">查看全部</button>
+            </span>
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>操作</th>
+                  <th v-for="col in sortColumns" :key="col.key">
+                    <button type="button" class="link" @click="toggleSort(col.key)">
+                      {{ col.label }}{{ sort === col.key ? (reverse ? ' ↓' : ' ↑') : '' }}
+                    </button>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="a in pageRows"
+                  :key="a.id"
+                  class="clickable-row"
+                  :class="{ selected: isSelected(a) }"
+                  @click="onRowClick(a)"
+                >
+                  <td @click.stop>
+                    <div class="ops">
+                      <input v-model="checked" type="checkbox" :value="a.code" :aria-label="'选择' + a.name" />
+                      <template v-if="editingInline(a)">
+                        <button type="button" class="link" :disabled="busy" @click="save">存草稿</button>
+                        <button type="button" class="link" @click="cancelInline">取消</button>
+                      </template>
+                      <button v-else-if="editor" type="button" class="link" @click="openInline(a)">编辑</button>
+                      <button v-else type="button" class="link" @click="openDrawer(a)">详情</button>
+                    </div>
+                  </td>
+                  <td class="cell-code">{{ a.code }}</td>
+                  <td>
+                    <input v-if="editingInline(a)" v-model="name" class="cell-input" aria-label="名称" @click.stop />
+                    <button v-else type="button" class="link row-name" @click.stop="openDrawer(a)">{{ a.name }}</button>
+                  </td>
+                  <td v-for="c in tableColumns" :key="c.key">
+                    <template v-if="editingInline(a) && editableColumn(c.key)">
+                      <select v-if="c.options" v-model="form[c.key]" :aria-label="c.label" @click.stop>
+                        <option v-for="v in c.options" :key="v">{{ v }}</option>
+                      </select>
+                      <input
+                        v-else-if="c.kind === 'boolean'"
+                        type="checkbox"
+                        v-model="form[c.key]"
+                        :aria-label="c.label"
+                        @click.stop
+                      />
+                      <input v-else v-model="form[c.key]" :aria-label="c.label" @click.stop />
+                    </template>
+                    <template v-else>{{ text(a.attributes[c.key]) }}</template>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-if="!list.length" class="list-empty">当前条件下没有分类节点。</div>
+          <Pagination
+            :page="page"
+            :page-size="size"
+            :total="list.length"
+            @update:page="page = $event"
+            @update:page-size="
+              size = $event;
+              page = 1
+            "
+          />
+        </section>
+      </div>
+    </div>
+
+    <!-- CPC 树形图 -->
+    <div v-else class="cpc-wrap">
+      <section class="panel cpc-panel" aria-label="CPC 分层分类树形图">
+        <div class="cpc-bar">
+          <template v-if="cpcDrawable">
+            <label class="search cpc-search">
+              <Search :size="15" aria-hidden="true" />
+              <input
+                v-model="cpcQuery"
+                type="search"
+                placeholder="查找分类名称或编码"
+                aria-label="查找分类节点"
+                @keydown.enter.prevent="jumpToMatch"
+                @keydown.esc="cpcQuery = ''"
+              />
+            </label>
+            <span v-if="cpcMatch" class="cpc-match" :class="{ 'is-empty': !cpcMatch.matched.size }">
+              {{ cpcMatch.matched.size ? `高亮匹配 ${cpcMatch.matched.size} 项` : '未找到匹配节点' }}
+            </span>
+            <span class="cpc-hint">{{ cpcEdit ? (editMode === 'structured' ? '拖拽节点调整同级顺序（自动对齐落位）· 点击节点可在右侧调整颜色与间距' : '拖拽节点移动（全部下级随动）· 点击节点可在右侧调整顺序、尺寸与颜色') : '点击节点查看详情 · 连线表示上下级归属关系' }}</span>
+          </template>
+          <span class="cpc-spacer"></span>
+          <div v-if="cpcDrawable" class="cpc-zoom" role="group" aria-label="缩放控制">
+            <button type="button" class="cz-btn" title="缩小" aria-label="缩小" @click="zoomBy(-0.1)">
+              <Minus :size="14" aria-hidden="true" />
+            </button>
+            <button type="button" class="cz-val" title="重置为 100%" @click="resetZoom">{{ zoomPercent }}%</button>
+            <button type="button" class="cz-btn" title="放大" aria-label="放大" @click="zoomBy(0.1)">
+              <Plus :size="14" aria-hidden="true" />
+            </button>
+          </div>
+          <button
+            v-if="cpcDrawable"
+            type="button"
+            class="button cpc-toggle"
+            :class="{ 'is-on': cpcAuto }"
+            title="按面板宽度自动适配整张图"
+            @click="fitCpc"
+          >
+            <Maximize2 :size="14" aria-hidden="true" /><span>适应宽度</span>
+          </button>
+          <button
+            v-if="cpcDrawable"
+            type="button"
+            class="button cpc-toggle"
+            :class="{ 'is-on': cpcEdit }"
+            :aria-pressed="cpcEdit"
+            title="进入布局编辑（结构化/自由），仅影响本机展示，不修改模型内容"
+            @click="toggleEdit"
+          >
+            <SlidersHorizontal :size="14" aria-hidden="true" /><span>布局编辑</span>
+          </button>
+          <button
+            v-if="cpcDrawable"
+            type="button"
+            class="button cpc-toggle"
+            title="全屏沉浸式展示 CPC 树形图"
+            @click="openFull"
+          >
+            <Expand :size="14" aria-hidden="true" /><span>全屏展示</span>
+          </button>
+          <button
+            type="button"
+            class="button cpc-toggle"
+            :class="{ 'is-on': cpcAsideOpen }"
+            :aria-pressed="cpcAsideOpen"
+            title="显示或收起右侧节点详情"
+            @click="toggleAside()"
+          >
+            <span>节点详情</span>
+          </button>
+        </div>
+        <div class="cpc-body" :class="{ 'has-aside': cpcPanelOpen }">
+          <div class="cpc-main">
+            <header v-if="cpcDrawable" class="cpc-head">
+              <div class="cpc-title-line">
+                <h3 class="cpc-title">{{ cpcModel.title }}</h3>
+                <p class="cpc-counts">{{ cpcModel.subtitle }}</p>
+              </div>
+              <div class="cpc-rule" aria-hidden="true"></div>
+              <p class="cpc-def">{{ cpcModel.description ? `分类定义：${cpcModel.description}` : '分类结构：根节点 → 一级分类 → 二级分类 → 三级分类。' }}</p>
+            </header>
+            <div
+              ref="cpcScroll"
+              class="cpc-scroll"
+              :class="{ 'is-panning': panning, 'is-none': !cpcDrawable }"
+              @pointerdown="onPanStart"
+            >
+              <p v-if="!cpcDrawable" class="cpc-none">{{ cpcNoneText }}</p>
+              <div v-else class="cpc-sizer" :style="{ width: cpcSvgW + 'px', height: cpcSvgH + 'px' }">
+                <MarketCpcSvg
+                  :layout="cpcLayout"
+                  :boxes="cpcBoxes"
+                  :svg-w="cpcSvgW"
+                  :svg-h="cpcSvgH"
+                  :model-title="cpcModel.title"
+                  :editable="cpcEdit"
+                  :structured="cpcEdit && editMode === 'structured'"
+                  :sorting="cpcSorting"
+                  :sort-axis="cpcSortAxis"
+                  :dragging-key="cpcDragging"
+                  @pick="pickBox"
+                  @press="onBoxPress"
+                />
+              </div>
+            </div>
+          </div>
+          <aside
+            class="cpc-aside"
+            :class="{ 'is-open': cpcPanelOpen }"
+            :aria-hidden="!cpcPanelOpen"
+            :aria-label="cpcEdit ? '布局编辑' : '节点详情'"
+          >
+            <div class="aside-inner">
+              <div class="aside-head">
+                <span class="aside-title">{{ cpcEdit ? '布局编辑' : '节点详情' }}</span>
+                <button
+                  type="button"
+                  class="icon-button"
+                  :title="cpcEdit ? '退出布局编辑' : '收起节点详情'"
+                  :aria-label="cpcEdit ? '退出布局编辑' : '收起节点详情'"
+                  @click="closePanel"
+                >
+                  <X :size="15" aria-hidden="true" />
+                </button>
+              </div>
+              <div v-if="cpcEdit" class="cpc-aside-body edit-body">
+                <section class="edit-sec edit-mode-sec">
+                  <h5>编辑方式</h5>
+                  <div class="segmented edit-modes" role="group" aria-label="编辑方式">
+                    <button type="button" :aria-pressed="editMode === 'structured'" @click="setEditMode('structured')">结构化编辑</button>
+                    <button type="button" :aria-pressed="editMode === 'free'" @click="setEditMode('free')">自由编辑</button>
+                  </div>
+                  <p class="edit-hint">
+                    {{
+                      editMode === 'structured'
+                        ? '锁定对齐、统一尺寸与间距：拖拽节点仅调整同级顺序，周围节点自动让位并落位到标准槽位；仍可调整颜色与行/列间距。'
+                        : '可自由拖拽节点位置、修改节点尺寸与顺序，适合精细微调。'
+                    }}
+                  </p>
+                  <p v-if="editMode === 'structured' && hasFreeTransformOverrides" class="edit-hint edit-warn">
+                    自由编辑中保存的偏移与尺寸在结构化编辑下暂不生效，切回自由编辑可恢复。
+                  </p>
+                </section>
+
+                <section class="edit-sec edit-spacing-sec">
+                  <h5>行间距与列间距</h5>
+                  <div class="edit-range">
+                    <span class="edit-range-label">行间距</span>
+                    <input
+                      type="range"
+                      min="50"
+                      max="200"
+                      step="10"
+                      :value="spacingRow"
+                      aria-label="行间距"
+                      @input="onEditSpacing('row', $event)"
+                    />
+                    <em>{{ spacingRow }}%</em>
+                  </div>
+                  <div class="edit-range">
+                    <span class="edit-range-label">列间距</span>
+                    <input
+                      type="range"
+                      min="50"
+                      max="200"
+                      step="10"
+                      :value="spacingCol"
+                      aria-label="列间距"
+                      @input="onEditSpacing('col', $event)"
+                    />
+                    <em>{{ spacingCol }}%</em>
+                  </div>
+                  <div class="edit-btns">
+                    <button type="button" class="button" :disabled="!hasSpacing" @click="resetSpacing">
+                      <RotateCcw :size="13" aria-hidden="true" />恢复默认间距
+                    </button>
+                  </div>
+                  <p class="edit-hint">行间距作用于纵向（同级与上下级间隔），列间距作用于横向（分支与列间隔），统一缩放全部节点。</p>
+                </section>
+
+                <template v-if="editKey && editBox && selected">
+                  <div class="edit-node">
+                    <span class="edit-node-name">{{ selected.name }}</span>
+                    <span class="edit-node-meta">{{ selected.code }} · L{{ editBox.depth }} {{ marketLevelName(editBox.depth) }}</span>
+                  </div>
+
+                  <section class="edit-sec">
+                    <h5>同级顺序</h5>
+                    <div class="edit-btns">
+                      <button
+                        type="button"
+                        class="button"
+                        :disabled="!editSiblings || editSiblings.index <= 0"
+                        @click="moveCpcNode(editKey, -1)"
+                      >
+                        <ChevronUp :size="14" aria-hidden="true" />前移
+                      </button>
+                      <button
+                        type="button"
+                        class="button"
+                        :disabled="!editSiblings || editSiblings.index >= editSiblings.list.length - 1"
+                        @click="moveCpcNode(editKey, 1)"
+                      >
+                        <ChevronDown :size="14" aria-hidden="true" />后移
+                      </button>
+                      <span v-if="editSiblings" class="edit-hint">第 {{ editSiblings.index + 1 }} / {{ editSiblings.list.length }} 个同级节点</span>
+                    </div>
+                    <p v-if="editMode === 'structured' && editSiblings && editSiblings.list.length > 1" class="edit-hint">
+                      也可在图中按住节点{{ editBox.kind === 'group' || editBox.kind === 'root' ? '左右' : '上下' }}拖拽，周围节点会自动让位，松开即落位。
+                    </p>
+                  </section>
+
+                  <section v-if="editMode === 'free'" class="edit-sec">
+                    <h5>节点尺寸</h5>
+                    <div class="edit-size">
+                      <label class="edit-num">
+                        <span>宽</span>
+                        <input
+                          type="number"
+                          min="60"
+                          max="720"
+                          step="4"
+                          :value="editBox.w"
+                          @change="onEditSize('w', $event)"
+                        />
+                        <em>px</em>
+                      </label>
+                      <label class="edit-num">
+                        <span>高</span>
+                        <input
+                          type="number"
+                          min="20"
+                          max="480"
+                          step="2"
+                          :value="editBox.h"
+                          @change="onEditSize('h', $event)"
+                        />
+                        <em>px</em>
+                      </label>
+                    </div>
+                    <div class="edit-btns">
+                      <button
+                        type="button"
+                        class="button"
+                        :disabled="editOverride.w == null && editOverride.h == null"
+                        @click="patchNodeOverride(editKey, {}, ['w', 'h'])"
+                      >
+                        <RotateCcw :size="13" aria-hidden="true" />恢复默认尺寸
+                      </button>
+                    </div>
+                  </section>
+
+                  <section class="edit-sec">
+                    <h5>节点颜色</h5>
+                    <div class="edit-palette">
+                      <button
+                        v-for="c in CPC_PALETTE"
+                        :key="c"
+                        type="button"
+                        class="edit-swatch"
+                        :class="{ 'is-on': editOverride.fill === c }"
+                        :style="{ background: c }"
+                        :title="c"
+                        :aria-label="'填充色 ' + c"
+                        @click="patchNodeOverride(editKey, { fill: c })"
+                      ></button>
+                      <label class="edit-color" title="自定义颜色">
+                        <input
+                          type="color"
+                          :value="editOverride.fill || '#b10000'"
+                          aria-label="自定义节点颜色"
+                          @input="onEditColor"
+                        />
+                        <span>自定义</span>
+                      </label>
+                    </div>
+                    <div class="edit-btns">
+                      <button
+                        type="button"
+                        class="button"
+                        :disabled="!editOverride.fill"
+                        @click="patchNodeOverride(editKey, {}, ['fill'])"
+                      >
+                        <RotateCcw :size="13" aria-hidden="true" />恢复默认颜色
+                      </button>
+                    </div>
+                  </section>
+
+                  <section v-if="editMode === 'free'" class="edit-sec">
+                    <h5>节点位置</h5>
+                    <p class="edit-hint">直接在图中拖拽节点即可移动位置；拖拽上级节点时，其全部下级会同步随动。</p>
+                    <div class="edit-btns">
+                      <button
+                        type="button"
+                        class="button"
+                        :disabled="editOverride.dx == null && editOverride.dy == null"
+                        @click="patchNodeOverride(editKey, {}, ['dx', 'dy'])"
+                      >
+                        <RotateCcw :size="13" aria-hidden="true" />复位位置
+                      </button>
+                      <span v-if="editOverride.dx != null || editOverride.dy != null" class="edit-hint">
+                        当前偏移 {{ editOverride.dx || 0 }}, {{ editOverride.dy || 0 }} px
+                      </span>
+                    </div>
+                  </section>
+                </template>
+                <p v-else class="edit-empty">
+                  {{
+                    editMode === 'structured'
+                      ? '点击图中的节点，可在此调整它的颜色与同级顺序；也可直接拖拽节点调整同级顺序。'
+                      : '点击图中的节点，可在此调整它的顺序、尺寸、颜色与位置。'
+                  }}
+                </p>
+
+                <section class="edit-sec edit-global">
+                  <p class="edit-hint">布局调整仅保存在本机浏览器，只影响当前「{{ category === '未分类' ? '未分类' : category + '分类' }}」的展示效果，不会修改模型内容，也不影响其他同事。</p>
+                  <button type="button" class="button" :disabled="!hasCpcOverrides" @click="resetCpcLayout">
+                    <RotateCcw :size="13" aria-hidden="true" />重置当前分类全部布局
+                  </button>
+                </section>
+              </div>
+              <div v-else ref="cpcAsideBody" class="cpc-aside-body">
+                <MarketDetail
+                  v-if="selected"
+                  :node="selected"
+                  :chain="selectedChain"
+                  :parent="parentOf(selected)"
+                  :children="childrenOf(selected)"
+                  :category="category"
+                  compact
+                  @select="selectNode"
+                />
+                <p v-else class="muted">点击图内节点查看分类详情。</p>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </section>
+    </div>
+
+    <Teleport to="body">
+      <div v-if="cpcFull" class="cpc-full" role="dialog" aria-modal="true" aria-label="CPC 树形图全屏展示">
+        <header class="full-bar">
+          <div class="full-title">
+            <b>{{ cpcModel.title }}</b>
+            <span>{{ cpcModel.subtitle }}</span>
+          </div>
+          <span class="cpc-spacer"></span>
+          <div class="cpc-zoom" role="group" aria-label="缩放控制">
+            <button type="button" class="cz-btn" title="缩小" aria-label="缩小" @click="fsZoomBy(-0.1)">
+              <Minus :size="14" aria-hidden="true" />
+            </button>
+            <button type="button" class="cz-val" title="重置为 100%" @click="fsResetZoom">{{ fsZoomPercent }}%</button>
+            <button type="button" class="cz-btn" title="放大" aria-label="放大" @click="fsZoomBy(0.1)">
+              <Plus :size="14" aria-hidden="true" />
+            </button>
+          </div>
+          <button
+            type="button"
+            class="button cpc-toggle"
+            :class="{ 'is-on': fsAuto }"
+            title="缩放至整张图完整可见"
+            @click="fsFit"
+          >
+            <Maximize2 :size="14" aria-hidden="true" /><span>适应屏幕</span>
+          </button>
+          <button type="button" class="button" @click="exportSvg">
+            <FileCode2 :size="14" aria-hidden="true" /><span>导出 SVG</span>
+          </button>
+          <button type="button" class="button" :disabled="cpcExporting === 'png'" @click="exportPng">
+            <ImageIcon :size="14" aria-hidden="true" /><span>{{ cpcExporting === 'png' ? '正在生成…' : '导出 PNG' }}</span>
+          </button>
+          <button type="button" class="button primary" @click="closeFull">
+            <Shrink :size="14" aria-hidden="true" /><span>退出全屏</span>
+          </button>
+        </header>
+        <div ref="fsScroll" class="full-scroll" :class="{ 'is-panning': fsPanning }" @pointerdown="onFsPanStart">
+          <div class="full-sizer" :style="{ width: fsSvgW + 'px', height: fsSvgH + 'px' }">
+            <MarketCpcSvg
+              :layout="cpcLayout"
+              :boxes="cpcBoxes"
+              :svg-w="fsSvgW"
+              :svg-h="fsSvgH"
+              :model-title="cpcModel.title"
+              @pick="pickBox"
+            />
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <el-drawer v-model="dialog" :title="(editing ? '查看与变更' : '新增') + label(kind)" size="min(680px,95vw)">
+      <div class="drawer-form">
+        <label class="field">编码<input v-model.trim="code" :disabled="!!editing || !editor" /></label>
+        <label class="field">名称<input v-model="name" :disabled="!editor" /></label>
+        <FieldEditor v-model="form" :fields="fields" :disabled="!editor" />
+        <p v-if="failure" class="inline-error" role="alert">{{ failure }}</p>
+        <RouterLink v-if="partial && !busy" class="link" :to="{ path: '/modeling', query: { draft: partial } }">
+          草稿已创建，更新未确认，请核对草稿
+        </RouterLink>
+        <div v-if="editor" class="button-row">
+          <button type="button" class="button primary" :disabled="!code || !name.trim() || busy" @click="save">
+            保存草稿并进入评审
+          </button>
+          <button v-if="editing" type="button" class="button" @click="retire = !retire">申请退役</button>
+        </div>
+        <Operations v-if="retire && editing && editor" collection="retirements" :context="{ assetId: editing.id }" />
+        <template v-if="editing">
+          <h3>关联与变更影响 · {{ related.length }}</h3>
+          <div v-for="a in related" :key="a.id">
+            <RouterLink
+              v-if="paths[a.type] && !historical"
+              class="link"
+              :to="{ path: '/business', query: { tab: paths[a.type], asset: a.id } }"
+            >
+              {{ label(a.type) }} · {{ a.name }}
+            </RouterLink>
+            <span v-else>{{ label(a.type) }} · {{ a.name }}</span>
+          </div>
+          <details>
+            <summary>基线原始属性</summary>
+            <RecordData :value="editing.attributes" />
+          </details>
+        </template>
+      </div>
+    </el-drawer>
+    <el-dialog
+      v-model="batchOpen"
+      title="批量修改市场分类范围"
+      :show-close="!busy"
+      :close-on-click-modal="false"
+      :close-on-press-escape="!busy"
+    >
+      <p>{{ checked.join('、') }}</p>
+      <label class="field">新范围<textarea v-model="batchScope" :disabled="busy || !!batchResults.length" /></label>
+      <button type="button" class="button primary" :disabled="busy || !batchScope.trim() || !!batchResults.length" @click="batchEdit">
+        为 {{ checked.length }} 项分别创建评审草稿
+      </button>
+      <p v-for="r in batchResults" :key="r.code">
+        <RouterLink v-if="r.id && !busy" class="link" :to="{ path: '/modeling', query: { draft: r.id } }">
+          {{ r.code }} · 进入评审
+        </RouterLink>
+        <span v-else>{{ r.code }} · {{ r.error || '草稿已创建' }}</span>
+      </p>
+      <p v-if="batchResults.some((r) => r.error)" role="alert">
+        已停止，剩余 {{ checked.length - batchResults.length }} 项未处理。
+      </p>
+    </el-dialog>
+    <el-dialog v-model="templates" title="选择已发布模板" width="min(960px,95vw)">
+      <BusinessLibrary v-if="templates" :graph="graph" :editor="editor" :scenario="false" :picker="types" />
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped>
+.market-model {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  align-content: start;
+  min-width: 0;
+}
+/* 分类页签仅 3 项无需滚动；关闭全局 .tabs 的 overflow-x:auto，否则按钮 -1px 下边距会产生 1px 纵向滚动条 */
+.market-model > .tabs { overflow: visible; }
+.market-toolbar .segmented button { white-space: nowrap; }
+
+/* ---------- 树形目录 ---------- */
+.market-layout {
+  display: grid;
+  grid-template-columns: clamp(252px, 24%, 336px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+  min-width: 0;
+}
+.tree-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 8px 10px;
+  position: sticky;
+  top: 72px;
+  max-height: calc(100vh - 84px);
+  overflow: auto;
+  min-width: 0;
+}
+.tp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 3px 6px;
+  border-radius: 7px;
+  transition: background 0.12s, box-shadow 0.12s;
+}
+.tp-head.is-drop {
+  background: #fdeeee;
+  box-shadow: inset 0 0 0 1px #f2c4c4;
+}
+.tp-head-main {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+}
+.tp-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #2b313b;
+}
+.tp-count {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.tp-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+.tp-tools .link {
+  font-size: 12px;
+}
+.tp-search {
+  flex: none;
+  display: block;
+}
+.tp-result {
+  margin: 0;
+  padding: 0 6px;
+  font-size: 12px;
+  color: #a86200;
+  line-height: 17px;
+}
+.tp-hint {
+  margin: 0;
+  padding: 0 6px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 17px;
+}
+.tp-empty {
+  padding: 20px 8px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+.tree-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  padding-bottom: 2px;
+}
+.tgroup {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px 3px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #8792a2;
+  letter-spacing: 0.4px;
+}
+.tgroup i {
+  flex: 1;
+  height: 1px;
+  background: #ebedf2;
+}
+.data-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 10px;
+  border: 1px dashed #e6d7ae;
+  background: #fffbf0;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: #6b5a2c;
+}
+.data-note svg {
+  flex: none;
+  margin-top: 3px;
+}
+.data-note .link {
+  flex: none;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.market-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+  min-width: 0;
+}
+.detail-panel {
+  padding: 0;
+  overflow: hidden;
+  min-width: 0;
+}
+.detail-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 36px 18px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+  line-height: 1.7;
+}
+.detail-empty b {
+  color: var(--ink);
+  font-size: 14px;
+}
+.list-panel {
+  overflow: hidden;
+}
+.list-filter {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.list-search {
+  flex: 1 1 240px;
+  max-width: 360px;
+}
+.list-count {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.list-scope {
+  font-size: 12px;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.list-panel .table-scroll {
+  max-height: 60vh;
+  overflow: auto;
+}
+.list-panel td {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.list-panel th:first-child,
+.list-panel td:first-child {
+  position: sticky;
+  left: 0;
+  background: var(--surface);
+  z-index: 1;
+}
+.list-panel tr:hover td:first-child {
+  background: #fff7f7;
+}
+.list-panel tr.selected td {
+  background: var(--selected-surface);
+}
+.cell-code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: #6b7686;
+  white-space: nowrap;
+}
+.ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.ops input[type='checkbox'] {
+  width: auto;
+}
+.row-name {
+  font-size: 14px;
+  font-weight: 500;
+  text-align: left;
+}
+.cell-input {
+  width: 145px;
+}
+.list-empty {
+  padding: 26px 16px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+/* ---------- CPC 树形图 ---------- */
+.cpc-wrap {
+  display: flex;
+  min-width: 0;
+}
+.cpc-panel {
+  flex: 1;
+  min-width: 0;
+  overflow: clip;
+  display: flex;
+  flex-direction: column;
+}
+.cpc-bar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.cpc-search {
+  flex: 0 1 250px;
+}
+.cpc-match {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: #fff7e6;
+  color: #a86200;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.cpc-match.is-empty {
+  background: #f3f4f6;
+  color: #6b7686;
+}
+.cpc-hint {
+  color: var(--muted);
+  font-size: 12px;
+}
+.cpc-spacer {
+  margin-left: auto;
+}
+.cpc-zoom {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  border: 1px solid #e3e6ec;
+  border-radius: 6px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.cz-btn,
+.cz-val {
+  border: 0;
+  background: none;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--ink);
+  cursor: pointer;
+}
+.cz-val {
+  min-width: 48px;
+  font-variant-numeric: tabular-nums;
+  border-left: 1px solid var(--line);
+  border-right: 1px solid var(--line);
+}
+.cz-btn:hover,
+.cz-val:hover {
+  background: var(--selected-surface);
+  color: var(--action);
+}
+.cpc-toggle.is-on {
+  background: var(--selected-surface);
+  border-color: #ecb3b3;
+  color: var(--action);
+}
+.cpc-body {
+  display: flex;
+  position: relative;
+}
+.cpc-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  transition: padding-right 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.cpc-body.has-aside .cpc-main {
+  padding-right: 340px;
+}
+.cpc-head {
+  flex: none;
+  padding: 14px 20px 12px;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(180deg, #fffafa 0%, #fff 100%);
+}
+.cpc-title-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+.cpc-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: #a30000;
+  letter-spacing: 0.3px;
+  line-height: 26px;
+}
+.cpc-counts {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 18px;
+}
+.cpc-rule {
+  height: 3px;
+  border-radius: 2px;
+  margin: 8px 0;
+  background: linear-gradient(90deg, #a80000, #c81c1c 52%, #eab3b3);
+}
+.cpc-def {
+  margin: 0;
+  font-size: 12.5px;
+  color: #5a6473;
+  line-height: 1.75;
+}
+.cpc-scroll {
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 2px 10px 12px;
+  background: var(--surface);
+  cursor: grab;
+  touch-action: pan-y;
+}
+.cpc-scroll.is-panning {
+  cursor: grabbing;
+  user-select: none;
+}
+.cpc-scroll.is-none {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 240px;
+  cursor: default;
+  touch-action: auto;
+}
+.cpc-none {
+  margin: 0;
+  padding: 24px;
+  max-width: 540px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.9;
+  text-align: center;
+}
+.cpc-sizer {
+  margin: 0 auto;
+}
+.cpc-aside {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 340px;
+  border-left: 1px solid var(--line);
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateX(100%);
+  transition:
+    transform 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0.34s;
+}
+.cpc-aside.is-open {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition:
+    transform 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0s;
+}
+.aside-inner {
+  position: sticky;
+  top: 72px;
+  max-height: min(calc(100vh - 88px), 100%);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--surface);
+  pointer-events: auto;
+  transform: translateX(18px);
+  transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.cpc-aside.is-open .aside-inner {
+  transform: none;
+}
+.aside-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 8px 8px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.aside-title {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--ink);
+}
+.cpc-aside-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.cpc-aside-body > .muted {
+  padding: 16px;
+}
+
+/* 布局编辑面板 */
+.edit-body {
+  padding: 14px 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.edit-node {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #fffafa;
+}
+.edit-node-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: #1f2329;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.edit-node-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+.edit-sec h5 {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #2b313b;
+  letter-spacing: 0.2px;
+}
+.edit-btns {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.edit-btns .button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.edit-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: #8d97a7;
+}
+.edit-modes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-bottom: 8px;
+}
+.edit-modes button {
+  justify-content: center;
+}
+.edit-warn {
+  margin-top: 4px;
+  color: #a15c00;
+}
+.edit-range {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.edit-range-label {
+  flex: none;
+  width: 40px;
+}
+.edit-range input[type='range'] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--action);
+  cursor: pointer;
+}
+.edit-range em {
+  flex: none;
+  width: 40px;
+  text-align: right;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.edit-size {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.edit-num {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid #e3e6ec;
+  border-radius: 6px;
+  background: #fff;
+  font-size: 12px;
+  color: var(--muted);
+}
+.edit-num input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  height: 28px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  font-size: 12.5px;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.edit-num em {
+  font-style: normal;
+  font-size: 11px;
+  color: #9aa3b2;
+}
+.edit-num:focus-within {
+  border-color: #e08c8c;
+  box-shadow: 0 0 0 2px rgba(192, 0, 0, 0.08);
+}
+.edit-palette {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 10px;
+}
+.edit-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  padding: 0;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25);
+  transition: transform 0.12s, box-shadow 0.12s;
+}
+.edit-swatch:hover {
+  transform: translateY(-1px);
+}
+.edit-swatch.is-on {
+  box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--action);
+}
+.edit-color {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid #e3e6ec;
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.edit-color input {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.edit-empty {
+  margin: 0;
+  padding: 14px 12px;
+  font-size: 12.5px;
+  color: #8d97a7;
+  line-height: 1.8;
+  border: 1px dashed #e2e6ed;
+  border-radius: 9px;
+  background: #fafbfc;
+}
+.edit-global {
+  padding-top: 12px;
+  border-top: 1px dashed #e8ebf0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.edit-global .button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  align-self: flex-start;
+}
+
+/* 全屏展示 */
+.cpc-full {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  display: flex;
+  flex-direction: column;
+  background: #f4f5f8;
+}
+.full-bar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 18px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+}
+.full-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  min-width: 0;
+}
+.full-title b {
+  font-size: 16px;
+  font-weight: 700;
+  color: #a30000;
+  letter-spacing: 0.3px;
+}
+.full-title span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.full-bar .button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.full-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 18px;
+  cursor: grab;
+  overscroll-behavior: contain;
+  background:
+    radial-gradient(circle at 1px 1px, #e3e6ec 1px, transparent 0) 0 0 / 18px 18px,
+    #f7f8fa;
+}
+.full-scroll.is-panning {
+  cursor: grabbing;
+  user-select: none;
+}
+.full-sizer {
+  margin: 0 auto;
+  background: #fff;
+  border-radius: 8px;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
+  overflow: hidden;
+}
+
+.drawer-form {
+  display: grid;
+  gap: 12px;
+}
+.drawer-form h3 {
+  margin: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cpc-main,
+  .cpc-aside,
+  .cpc-aside.is-open,
+  .aside-inner {
+    transition: none;
+  }
+}
+@media (max-width: 1080px) {
+  .cpc-body.has-aside .cpc-main {
+    padding-right: 0;
+  }
+  .cpc-aside {
+    width: min(340px, 86vw);
+    box-shadow: var(--overlay);
+    z-index: 3;
+  }
+}
+@media (max-width: 900px) {
+  .market-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tree-panel {
+    position: static;
+    max-height: 300px;
+  }
+}
+</style>

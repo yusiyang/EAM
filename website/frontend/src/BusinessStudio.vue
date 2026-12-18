@@ -2,6 +2,7 @@
 import { computed, ref, shallowRef, watch } from 'vue'
 import { api, errorText, getList, segment, user, type Asset, type GraphData, type RecordRow } from './api'
 import BusinessMap from './BusinessMap.vue'
+import MarketModel from './MarketModel.vue'
 import BusinessLibrary from './BusinessLibrary.vue'
 import BusinessCompare from './BusinessCompare.vue'
 import BusinessMaturity from './BusinessMaturity.vue'
@@ -105,6 +106,13 @@ watch(baseline, load, { immediate: true })
         <summary>评估记录与执行</summary>
         <Operations collection="business-assessments" /></details
     ></template>
+    <MarketModel
+      v-else-if="tab === 'market'"
+      :graph="graph"
+      :types="types"
+      :editor="editor"
+      :historical="!!baseline"
+    />
     <BusinessMap
       v-else
       :graph="graph"
