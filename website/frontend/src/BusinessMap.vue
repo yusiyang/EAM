@@ -87,26 +87,73 @@ const scope = computed(() =>
 const tree = computed(() =>
   process ? [...props.graph.nodes.filter((a) => a.type === 'DOMAIN'), ...scope.value] : scope.value,
 )
-const rows = computed(() => {
-  const visible = new Set(tree.value),
-    seen = new Set<Asset>(),
-    result: { a: Asset; depth: number; count: number }[] = []
+const hierarchyRows = computed(() => {
+  const visible = new Set(tree.value), seen = new Set<Asset>()
+  const result: { a: Asset; depth: number; count: number; end: number }[] = []
+  const { children, parent } = index.value
   function visit(root: Asset) {
-    const stack = [{ a: root, depth: 0, hidden: false }]
+    const stack = [{ a: root, depth: 0 }]
     while (stack.length) {
-      const { a, depth, hidden } = stack.pop()!
+      const { a, depth } = stack.pop()!
       if (seen.has(a)) continue
       seen.add(a)
-      const children = index.value.children.get(a)!.filter((c) => visible.has(c))
-      if (query.value ? matches([a.name, a.code], query.value) : !hidden)
-        result.push({ a, depth, count: children.length })
-      for (const c of children.reverse())
-        stack.push({ a: c, depth: depth + 1, hidden: hidden || collapsed.value.has(a.code) })
+      const branch = children.get(a)!.filter(c => visible.has(c))
+      result.push({ a, depth, count: branch.length, end: 0 })
+      for (const c of branch.reverse()) stack.push({ a: c, depth: depth + 1 })
     }
   }
-  for (const a of visible) if (!visible.has(index.value.parent.get(a)!)) visit(a)
+  for (const a of visible) if (!visible.has(parent.get(a)!)) visit(a)
   for (const a of visible) if (!seen.has(a)) visit(a)
+  // 记录子树后的第一个位置，折叠时直接跳过整段后代。
+  for (let i = result.length - 1; i >= 0; i--) {
+    let end = i + 1
+    while (end < result.length && result[end].depth > result[i].depth) end = result[end].end
+    result[i].end = end
+  }
   return result
+})
+const rows = computed(() => {
+  const source = hierarchyRows.value, term = query.value.trim().toLocaleLowerCase()
+  if (term) return source.filter(({ a }) => a.name.toLocaleLowerCase().includes(term) || a.code.toLocaleLowerCase().includes(term))
+  if (!collapsed.value.size) return source
+  const result = []
+  for (let i = 0; i < source.length;) {
+    const row = source[i]
+    result.push(row)
+    i = row.count && collapsed.value.has(row.a.code) ? row.end : i + 1
+  }
+  return result
+})
+const viewport = ref<HTMLElement>()
+const rowHeight = 68, buffer = 6
+const first = ref(0), capacity = ref(12)
+const virtual = computed(() => rows.value.length > 80)
+function updateWindow() {
+  const el = viewport.value
+  if (!el || !virtual.value) return
+  const offset = Math.max(0, el.scrollTop - directory.value!.offsetTop)
+  first.value = Math.floor(offset / rowHeight / buffer) * buffer
+  capacity.value = Math.ceil(el.clientHeight / rowHeight) + 1
+}
+watch(viewport, (el, _, cleanup) => {
+  if (!el) return
+  const observer = new ResizeObserver(updateWindow)
+  observer.observe(el)
+  cleanup(() => observer.disconnect())
+}, { flush: 'post' })
+watch([query, category], () => {
+  first.value = 0
+  if (viewport.value) viewport.value.scrollTop = 0
+})
+const windowRows = computed(() => {
+  const source = rows.value
+  if (!virtual.value) return { items: source, style: undefined }
+  const start = Math.max(0, Math.min(first.value, source.length - capacity.value) - buffer)
+  const items = source.slice(start, start + capacity.value + 3 * buffer)
+  return { items, style: {
+    '--row-height': `${rowHeight}px`, paddingTop: `${start * rowHeight}px`,
+    paddingBottom: `${(source.length - start - items.length) * rowHeight}px`,
+  } }
 })
 const popup = ref<HTMLElement>()
 const target = shallowRef<Asset>()
@@ -121,15 +168,17 @@ const directory = ref<HTMLElement>()
 const animateRows = ref(false)
 async function toggle(a?: Asset, expand = false) {
   const before = rows.value.length
-  if (!a) collapsed.value = expand ? new Set() : new Set(tree.value.map(item => item.code))
+  if (!a) collapsed.value = expand ? new Set() : new Set(hierarchyRows.value.filter(row => row.count).map(row => row.a.code))
   else if (collapsed.value.has(a.code)) collapsed.value.delete(a.code)
   else collapsed.value.add(a.code)
   const changes = rows.value.length - before
-  if (!changes || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
-  // 大批量展开时只移动目录，避免为数千行分别创建动画。
-  animateRows.value = Math.abs(changes) <= 80
+  if (!changes) return
+  const motion = !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  const large = virtual.value || before > 80
+  animateRows.value = motion && !large
   await nextTick()
-  if (!animateRows.value) directory.value?.animate([
+  if (large) updateWindow()
+  if (motion && large) directory.value?.animate([
     { transform: `translateY(${changes > 0 ? -14 : 14}px)`, opacity: .6 },
     { transform: 'translateY(0)', opacity: 1 },
   ], { duration: 210, easing: 'ease-out' })
@@ -179,12 +228,13 @@ const columns = computed(() => {
   const fields = assetFields('BUSINESS', entity ? 'ENTITY' : kind)
   return keys.map((k) => fields.find((f) => f.key === k)!).filter(Boolean)
 })
+const collator = new Intl.Collator('zh', { numeric: true })
 const list = computed(() => {
   const set = selected.value ? subtree(selected.value) : null
   const val = (a: Asset) => String(a[sort.value] ?? a.attributes[sort.value] ?? '')
   return scope.value
     .filter((a) => (!set || set.has(a)) && matches([a.name, a.code, a.attributes], filter.value))
-    .sort((a, b) => val(a).localeCompare(val(b), 'zh', { numeric: true }) * (reverse.value ? -1 : 1))
+    .sort((a, b) => collator.compare(val(a), val(b)) * (reverse.value ? -1 : 1))
 })
 watch([filter, sort, category, selected], () => {
   page.value = 1
@@ -522,7 +572,7 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
     >草稿已创建，更新未确认，请核对草稿</RouterLink
   >
   <div class="layout">
-    <section class="panel tree">
+    <section ref="viewport" class="panel tree" @scroll.passive="updateWindow">
       <input v-model="query" type="search" placeholder="查找名称或编码" aria-label="查找目录" />
       <div class="button-row" @dragover.prevent @drop.prevent="move()">
         <button class="link" @click="open()">全部 · {{ scope.length }}</button
@@ -530,10 +580,10 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
         ><button class="link" @click="toggle()">折叠</button>
       </div>
       <small v-if="editor" class="muted">拖到上方移至顶层，右键查看操作</small>
-      <div ref="directory">
+      <div ref="directory" :class="{ virtual }" :style="windowRows.style">
       <TransitionGroup name="slide" :css="animateRows">
       <div
-        v-for="{ a, depth, count } in rows"
+        v-for="{ a, depth, count } in windowRows.items"
         :key="a.id"
         class="branch"
         :class="{ picked: selected === a, root: depth === 0 }"
@@ -553,9 +603,8 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
           <ChevronRight :size="15" /><component :is="collapsed.has(a.code) ? Folder : FolderOpen" :size="16" />
         </button>
         <FileText v-else class="leaf-icon" :size="15" />
-        <button class="link node" @click="open(a)">
-          {{ a.name
-          }}<small
+        <button class="link node" :title="`${a.name} · ${a.code}`" @click="open(a)">
+          <span>{{ a.name }}</span><small
             >{{ a.type === 'DOMAIN' && process ? 'L1' : a.attributes.level || a.attributes.productTier }}
             {{ a.code }}</small
           >
@@ -798,7 +847,12 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 }
+.virtual .branch { box-sizing: border-box; height: var(--row-height); }
+.virtual .node span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 18px; overflow: hidden; }
+.virtual .node small { line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tree {
+  position: relative;
+  overflow-anchor: none;
   padding: 12px;
   max-height: 72vh;
   overflow: auto;
