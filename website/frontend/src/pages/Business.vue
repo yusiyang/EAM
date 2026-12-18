@@ -46,24 +46,31 @@ watch(() => route.fullPath, () => {
 </script>
 
 <template>
-  <header class="page-heading"><div><h1>业务架构管理模块</h1></div>
-    <RouterLink v-if="active.key === 'process'" class="button" to="/business?tab=stakeholders">干系人 / 角色 / 事件</RouterLink>
-    <RouterLink v-if="active.key === 'stakeholders'" class="button" to="/business?tab=process">返回流程建模</RouterLink>
-    <RouterLink v-if="active.key === 'capability'" class="button" to="/business?tab=requirements">高阶需求</RouterLink>
-    <RouterLink v-if="active.key === 'requirements'" class="button" to="/business?tab=capability">返回能力建模</RouterLink>
-  </header>
-  <div v-if="active.key === 'entity'" class="button-row">
-    <div class="segmented entity-views" aria-label="实体建模视图">
-      <button v-for="view in entityViews" :key="view.key" :aria-pressed="entityView === view.key" @click="changeEntityView(view.key)">{{ view.title }}</button>
+  <header v-if="active.key === 'entity'" class="page-heading">
+    <h1>{{ active.title }}</h1>
+    <div class="button-row">
+      <div class="segmented entity-views" aria-label="实体模型视图">
+        <button v-for="view in entityViews" :key="view.key" :aria-pressed="entityView === view.key" @click="changeEntityView(view.key)">{{ view.title }}</button>
+      </div>
+      <RouterLink class="button" to="/er?tab=attributes">实体属性</RouterLink>
+      <RouterLink class="button" to="/er?tab=keys">主外键</RouterLink>
+      <RouterLink class="button" to="/er?tab=relations">关系约束</RouterLink>
+      <RouterLink class="button" to="/er?tab=diagrams">ER 图纸台账</RouterLink>
     </div>
-    <RouterLink class="button" to="/er?tab=attributes">实体属性</RouterLink>
-    <RouterLink class="button" to="/er?tab=keys">主外键</RouterLink>
-    <RouterLink class="button" to="/er?tab=relations">关系约束</RouterLink>
-    <RouterLink class="button" to="/er?tab=diagrams">ER 图纸台账</RouterLink>
-  </div>
+  </header>
   <CrudMatrix v-if="active.key === 'entity' && entityView === 'crud'" />
-  <BusinessStudio v-else-if="!['requirements','stakeholders'].includes(active.key)" :key="active.key" :tab="active.key" :title="active.title" :types="active.types || []" :relations="entityView === 'relations'" />
-  <FeatureView v-else :key="active.key === 'entity' ? 'entity-ledger' : active.key" :title="active.title" :description="active.description" domain="BUSINESS" :types="active.types ? [...active.types] : []" :collections="active.collections ? [...active.collections] : []" :graph="!!active.graph" :diff="!!active.diff" :new-type="active.types?.[0] || ''" />
+  <BusinessStudio v-else-if="!['requirements','stakeholders'].includes(active.key)" :key="active.key" :tab="active.key" :title="active.title" :types="active.types || []" :relations="entityView === 'relations'">
+    <template #actions>
+      <RouterLink v-if="active.key === 'process'" class="button" to="/business?tab=stakeholders">干系人 / 角色 / 事件</RouterLink>
+      <RouterLink v-if="active.key === 'capability'" class="button" to="/business?tab=requirements">高阶需求</RouterLink>
+    </template>
+  </BusinessStudio>
+  <FeatureView v-else page-title :key="active.key" :title="active.title" :description="active.description" domain="BUSINESS" :types="active.types ? [...active.types] : []" :collections="active.collections ? [...active.collections] : []" :graph="!!active.graph" :diff="!!active.diff" :new-type="active.types?.[0] || ''">
+    <template #actions>
+      <RouterLink v-if="active.key === 'stakeholders'" class="button" to="/business?tab=process">返回流程模型</RouterLink>
+      <RouterLink v-else class="button" to="/business?tab=capability">返回能力模型</RouterLink>
+    </template>
+  </FeatureView>
 </template>
 
 <style scoped>

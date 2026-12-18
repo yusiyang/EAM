@@ -240,7 +240,7 @@ onBeforeUnmount(stopPolling)
   <header class="page-heading">
     <div><h1>ER图纸与实体模型</h1><p>增量导入 Draw.io ER 图，管理实体属性、主外键与关系约束，并与已有正式资产和统一架构基线关联。</p></div>
     <div class="button-row">
-      <RouterLink v-if="tab !== 'batches' && tab !== 'mappings'" class="button" to="/business?tab=entity">返回实体建模</RouterLink>
+      <RouterLink v-if="tab !== 'batches' && tab !== 'mappings'" class="button" to="/business?tab=entity">返回实体模型</RouterLink>
       <RouterLink v-if="tab === 'batches'" class="button" to="/modeling?tab=803">返回批量操作</RouterLink>
       <button v-if="canEdit && tab === 'batches'" class="button primary" @click="uploadOpen = !uploadOpen"><Upload :size="16" />上传ER图</button>
       <button class="button icon-button" aria-label="刷新" :disabled="listBusy || Boolean(busy)" @click="tab === 'batches' ? loadBatches() : loadList()"><RefreshCw :size="16" /></button>

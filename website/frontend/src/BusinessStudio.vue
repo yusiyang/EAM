@@ -63,7 +63,8 @@ watch(baseline, load, { immediate: true })
 <template>
   <section class="studio">
     <div class="button-row">
-      <h2>{{ title }}</h2>
+      <h1 v-if="tab !== 'entity'">{{ title }}</h1>
+      <slot name="actions" />
       <select v-if="history.length && !ledger" v-model="baseline" aria-label="切换基线">
         <option value="">当前生效基线</option>
         <option v-for="b in history" :key="b.id" :value="String(b.id)">
@@ -71,12 +72,12 @@ watch(baseline, load, { immediate: true })
         </option>
       </select>
       <button v-if="types.length && !baseline" class="button" @click="ledger = !ledger">
-        {{ ledger ? '返回建模' : '资产分页与版本历史' }}
+        {{ ledger ? `返回${title}` : '资产分页与版本历史' }}
       </button>
       <button v-if="!ledger" class="button" :disabled="busy" @click="load">刷新</button>
     </div>
     <small v-if="historyError" class="muted">历史基线不可用 · {{ historyError }}</small>
-    <FeatureView v-if="ledger" :title="title" domain="BUSINESS" :types="types" :new-type="types[0]" graph diff />
+    <FeatureView v-if="ledger" title="资产分页与版本历史" domain="BUSINESS" :types="types" :new-type="types[0]" graph diff />
     <p v-else-if="busy" role="status">正在读取业务架构…</p>
     <p v-else-if="error" role="alert" class="inline-error">{{ error }}</p>
     <template v-else-if="tab === 'issues'">
@@ -129,10 +130,8 @@ watch(baseline, load, { immediate: true })
   gap: 14px;
   grid-template-columns: minmax(0, 1fr);
 }
-h2 {
-  font-size: 17px;
-  margin-right: auto;
-}
+h1 { margin-right: auto; }
+.studio > .button-row { justify-content: flex-end; }
 select {
   width: auto;
   max-width: 320px;

@@ -20,6 +20,7 @@ interface VersionRow { version: number; name: string; status: string; createdAt:
 
 const props = withDefaults(defineProps<{
   title: string
+  pageTitle?: boolean
   description?: string
   domain: Domain
   types?: string[]
@@ -142,7 +143,8 @@ async function runDiff() {
 
 <template>
   <section class="feature-view">
-    <header class="feature-head"><div><h2>{{ title }}</h2><p v-if="description">{{ description }}</p></div><div class="button-row">
+    <header class="feature-head"><div><h1 v-if="pageTitle">{{ title }}</h1><h2 v-else>{{ title }}</h2><p v-if="description">{{ description }}</p></div><div class="button-row">
+      <slot name="actions" />
       <button v-if="types.length" class="button" @click="exportAssets"><Download :size="16" />导出资产</button>
       <button class="button icon-button" aria-label="刷新" :disabled="assets.busy.value" @click="load"><RefreshCw :size="16" /></button>
     </div></header>

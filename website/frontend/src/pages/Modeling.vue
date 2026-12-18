@@ -159,7 +159,7 @@ onBeforeUnmount(() => clearInterval(clock))
         v-for="[id, title] in [
           ['738', '全景视图'],
           ['755', '检索'],
-          ['761', '业务建模'],
+          ['761', titles[761]],
           ['813', '我的草稿'],
           ['freshness', '资产保鲜'],
           ['798', '元模型'],
@@ -214,7 +214,7 @@ onBeforeUnmount(() => clearInterval(clock))
       ><ModelSelection /><Operations collection="tech-roadmaps" /><Operations collection="tech-compatibility"
     /></template>
     <template v-else-if="active === '761'">
-      <div class="tabs" aria-label="业务建模场景">
+      <div class="tabs" aria-label="业务模型场景">
         <button v-for="item in scenes" :key="item.title" :aria-pressed="scene.title === item.title" @click="scene = item">
           {{ item.title }}
         </button>

@@ -353,8 +353,8 @@ function exportCsv() {
           <div><dt>操作权限</dt><dd class="crud-detail-ops"><span v-for="op in detail.ops" :key="op" class="op" :class="`op-${op.toLowerCase()}`">{{ op }}</span><span>{{ detail.ops.map(op => opMeta[op]?.meaning || op).join('；') }}</span></dd></div>
         </dl>
         <div class="dialog-actions">
-          <RouterLink class="button primary" :to="{ path: '/business', query: { tab: 'entity', view: 'ledger', asset: detail.entity.id } }" @click="detail = undefined">在实体建模中查看</RouterLink>
-          <RouterLink class="button" :to="{ path: '/business', query: { tab: 'process', asset: detail.task.id } }" @click="detail = undefined">在流程建模中查看</RouterLink>
+          <RouterLink class="button primary" :to="{ path: '/business', query: { tab: 'entity', view: 'ledger', asset: detail.entity.id } }" @click="detail = undefined">在实体模型中查看</RouterLink>
+          <RouterLink class="button" :to="{ path: '/business', query: { tab: 'process', asset: detail.task.id } }" @click="detail = undefined">在流程模型中查看</RouterLink>
           <button class="button" type="button" @click="detail = undefined">关闭</button>
         </div>
       </template>
