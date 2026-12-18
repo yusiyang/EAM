@@ -42,6 +42,31 @@ class ImportFlowTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
 
+    @Test
+    void processTreeResolvesTaskWithinItsPublishedSheetAndTopic() throws Exception {
+        var jdbc = new org.springframework.jdbc.core.JdbcTemplate(new org.springframework.jdbc.datasource.DriverManagerDataSource(
+                "jdbc:h2:mem:task_tree;MODE=PostgreSQL;DB_CLOSE_DELAY=-1"));
+        jdbc.execute("CREATE TABLE eam_import_batch(id varchar,org_id varchar,state varchar)");
+        jdbc.execute("CREATE TABLE eam_source_row(sheet_id varchar,org_id varchar,batch_id varchar,disposition varchar,cells_json varchar)");
+        jdbc.execute("CREATE TABLE eam_batch_item(sheet_id varchar,org_id varchar,batch_id varchar,asset_type varchar,level varchar,asset_id varchar)");
+        jdbc.execute("INSERT INTO eam_import_batch VALUES('b','o','PUBLISHED')");
+        jdbc.execute("INSERT INTO eam_batch_item VALUES('s','o','b','PROCESS','L4','task')");
+        jdbc.update("INSERT INTO eam_source_row VALUES('s','o','b','L3_REFERENCE',?)",
+                json.writeValueAsString(Map.of("序号", "1-2-3", "流程名称", "复核")));
+        var task = new CoreData.Asset("task","t","确认","BUSINESS","PROCESS","ACTIVE",1,"o",
+                json.valueToTree(Map.of("topic","甲","level","L4","orderNo","1-2-3-4")),null);
+        var first = new CoreData.Asset("a","a","复核","BUSINESS","PROCESS","ACTIVE",1,"o",
+                json.valueToTree(Map.of("topic","甲","level","L3")),null);
+        var other = new CoreData.Asset("b","b","复核","BUSINESS","PROCESS","ACTIVE",1,"o",
+                json.valueToTree(Map.of("topic","乙","level","L3")),null);
+        var data = new CoreData(jdbc, json);
+        var graph = new CoreData.Graph(java.util.List.of(task,first,other), java.util.List.of());
+        assertThat(data.withTaskParents("o",graph).edges()).containsExactly(new CoreData.Edge("tree:task","task","a","TREE_PARENT"));
+        assertThat(graph.edges()).isEmpty();
+        var linked = new CoreData.Graph(graph.nodes(),java.util.List.of(new CoreData.Edge("r","task","b","PART_OF")));
+        assertThat(data.withTaskParents("o",linked)).isSameAs(linked);
+    }
+
     private String login(String username) throws Exception {
         var body = mvc.perform(post(API + "/session/login").contentType(MediaType.APPLICATION_JSON)
                 .content(json.writeValueAsString(Map.of("username", username, "password", "local-test-password"))))

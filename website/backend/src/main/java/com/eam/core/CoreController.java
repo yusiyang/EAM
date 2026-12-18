@@ -184,9 +184,10 @@ class CoreController {
     }
 
     @GetMapping("/modeling/graph")
-    CoreData.Graph graph() {
+    CoreData.Graph graph(@RequestParam(defaultValue = "false") boolean processTree) {
         String org = Access.user().orgId();
-        return data.graph(org, data.baseline(org, false));
+        var graph = data.graph(org, data.baseline(org, false));
+        return processTree ? data.withTaskParents(org, graph) : graph;
     }
 
     record RelationView(String id, String sourceId, String sourceCode, String sourceName, String sourceType,

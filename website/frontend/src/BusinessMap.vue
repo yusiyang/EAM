@@ -112,15 +112,52 @@ const hierarchyRows = computed(() => {
   }
   return result
 })
+const term = computed(() => query.value.trim().toLowerCase())
+const searchCollapsed = ref(new Set<string>())
+const folds = computed(() => term.value ? searchCollapsed.value : collapsed.value)
+const filteredRows = computed(() => {
+  const source = hierarchyRows.value, keyword = term.value
+  if (!keyword) return source
+  const result: typeof source = []
+  // 逆序扫描，最近的命中行在当前子树内时保留该祖先。
+  let match = source.length
+  for (let i = source.length - 1; i >= 0; i--) {
+    const row = source[i]
+    if (row.a.name.toLowerCase().includes(keyword) || row.a.code.toLowerCase().includes(keyword)) match = i
+    if (match < row.end) result.push({ ...row, end: 0, count: 0 })
+  }
+  result.reverse()
+  const parents: number[] = []
+  for (let i = 0; i < result.length; i++) {
+    const row = result[i]
+    while (parents.length > row.depth) result[parents.pop()!].end = i
+    if (parents.length) result[parents[parents.length - 1]].count++
+    parents.push(i)
+  }
+  for (const i of parents) result[i].end = result.length
+  return result
+})
+function highlight(value: string) {
+  const keyword = term.value, parts: string[] = []
+  if (!keyword) return [value]
+  const lower = value.toLowerCase()
+  let offset = 0, pos = lower.indexOf(keyword)
+  while (pos >= 0) {
+    parts.push(value.slice(offset, pos), value.slice(pos, pos + keyword.length))
+    offset = pos + keyword.length
+    pos = lower.indexOf(keyword, offset)
+  }
+  parts.push(value.slice(offset))
+  return parts
+}
 const rows = computed(() => {
-  const source = hierarchyRows.value, term = query.value.trim().toLocaleLowerCase()
-  if (term) return source.filter(({ a }) => a.name.toLocaleLowerCase().includes(term) || a.code.toLocaleLowerCase().includes(term))
-  if (!collapsed.value.size) return source
+  const source = filteredRows.value
+  if (!folds.value.size) return source
   const result = []
   for (let i = 0; i < source.length;) {
     const row = source[i]
     result.push(row)
-    i = row.count && collapsed.value.has(row.a.code) ? row.end : i + 1
+    i = row.count && folds.value.has(row.a.code) ? row.end : i + 1
   }
   return result
 })
@@ -141,7 +178,8 @@ watch(viewport, (el, _, cleanup) => {
   observer.observe(el)
   cleanup(() => observer.disconnect())
 }, { flush: 'post' })
-watch([query, category], () => {
+watch([term, category], () => {
+  searchCollapsed.value.clear()
   first.value = 0
   if (viewport.value) viewport.value.scrollTop = 0
 })
@@ -168,9 +206,11 @@ const directory = ref<HTMLElement>()
 const animateRows = ref(false)
 async function toggle(a?: Asset, expand = false) {
   const before = rows.value.length
-  if (!a) collapsed.value = expand ? new Set() : new Set(hierarchyRows.value.filter(row => row.count).map(row => row.a.code))
-  else if (collapsed.value.has(a.code)) collapsed.value.delete(a.code)
-  else collapsed.value.add(a.code)
+  if (!a) {
+    const state = term.value ? searchCollapsed : collapsed
+    state.value = expand ? new Set() : new Set(filteredRows.value.filter(row => row.count).map(row => row.a.code))
+  } else if (folds.value.has(a.code)) folds.value.delete(a.code)
+  else folds.value.add(a.code)
   const changes = rows.value.length - before
   if (!changes) return
   const motion = !window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -616,15 +656,15 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
         @drop.prevent="move(a)"
         @contextmenu.prevent="context($event,a,count)"
       >
-        <button v-if="count" class="link fold" :aria-label="(collapsed.has(a.code) ? '展开' : '折叠') + a.name" :aria-expanded="!collapsed.has(a.code)" @click="toggle(a)">
-          <ChevronRight :size="15" /><component :is="collapsed.has(a.code) ? Folder : FolderOpen" :size="16" />
+        <button v-if="count" class="link fold" :aria-label="(folds.has(a.code) ? '展开' : '折叠') + a.name" :aria-expanded="!folds.has(a.code)" @click="toggle(a)">
+          <ChevronRight :size="15" /><component :is="folds.has(a.code) ? Folder : FolderOpen" :size="16" />
         </button>
         <FileText v-else class="leaf-icon" :size="15" />
         <button class="link node" :title="`${a.name} · ${a.code}`" @click="open(a)">
-          <span>{{ a.name }}</span><small
-            >{{ a.type === 'DOMAIN' && process ? 'L1' : a.attributes.level || a.attributes.productTier }}
-            {{ a.code }}</small
-          >
+          <span><template v-for="(part, i) in highlight(a.name)" :key="i"><mark v-if="i % 2">{{ part }}</mark><template v-else>{{ part }}</template></template></span>
+          <small>{{ a.type === 'DOMAIN' && process ? 'L1' : a.attributes.level || a.attributes.productTier }}
+            <template v-for="(part, i) in highlight(a.code)" :key="i"><mark v-if="i % 2">{{ part }}</mark><template v-else>{{ part }}</template></template>
+          </small>
         </button>
         <button v-if="canAdd(a)" class="link node-action" :aria-label="'新增下级 ' + a.name" @click="create(a)">＋</button>
         <button class="link node-action" :aria-label="'更多操作 ' + a.name" aria-haspopup="menu" @click="context($event,a,count)"><Ellipsis :size="16" /></button>
@@ -635,7 +675,7 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
         <template v-if="target">
           <strong>{{ target.name }}</strong>
           <button role="menuitem" @click="locate(target)">定位到列表</button>
-          <button v-if="hasChildren && !query" role="menuitem" @click="toggle(target)">{{ collapsed.has(target.code) ? '展开下级' : '折叠下级' }}</button>
+          <button v-if="hasChildren" role="menuitem" @click="toggle(target)">{{ folds.has(target.code) ? '展开下级' : '折叠下级' }}</button>
           <button role="menuitem" @click="open(target,'detail')">查看属性与关联</button>
           <RouterLink role="menuitem" :to="{path:'/governance',query:{tab:'baselines',asset:target.id}}">追溯基线</RouterLink>
           <template v-if="editor && !historical">
@@ -929,6 +969,7 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
   flex: 1;
   overflow-wrap: anywhere;
 }
+.node mark { background: #ffe45c; color: #342600; border-radius: 2px; }
 .node small {
   display: block;
   color: var(--muted);

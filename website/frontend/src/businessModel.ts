@@ -47,7 +47,7 @@ export function indexGraph(graph: GraphData) {
       contained.set(b, contained.has(b) && contained.get(b) !== a ? null : a)
     }
     if (
-      e.type === 'BELONGS_TO_OBJECT' ||
+      e.type === 'TREE_PARENT' || e.type === 'BELONGS_TO_OBJECT' ||
       (e.type === 'PART_OF' &&
         a.type === b.type &&
         (a.type !== 'PROCESS' || String(a.attributes.level) > String(b.attributes.level)))

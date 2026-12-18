@@ -8,6 +8,9 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -116,6 +119,66 @@ class CoreData {
                 """, (rs, row) -> new Edge(rs.getString("id"), rs.getString("source_id"), rs.getString("target_id"),
                 rs.getString("relation_type")), org, baseline);
         return new Graph(nodes, edges);
+    }
+
+    Graph withTaskParents(String org, Graph graph) {
+        record Activity(String topic, String name) {}
+        record Reference(String sheet, String number) {}
+        var tasks = new HashMap<String, Asset>();
+        var activities = new HashMap<Activity, String>();
+        var activityIds = new HashSet<String>();
+        for (var asset : graph.nodes()) {
+            if (!"PROCESS".equals(asset.type())) continue;
+            var attrs = asset.attributes();
+            var topic = attrs.path("topic").asText("");
+            if (topic.isBlank()) continue;
+            if ("L3".equals(attrs.path("level").asText())) {
+                activityIds.add(asset.id());
+                activities.merge(new Activity(topic, asset.name().strip()), asset.id(), (a, b) -> "");
+            } else if ("L4".equals(attrs.path("level").asText()) && !attrs.hasNonNull("parentCode")) {
+                tasks.put(asset.id(), asset);
+            }
+        }
+        for (var edge : graph.edges()) {
+            if ("PART_OF".equals(edge.type()) && activityIds.contains(edge.targetId())) tasks.remove(edge.sourceId());
+        }
+        if (tasks.isEmpty()) return graph;
+        var references = new HashMap<Reference, String>();
+        jdbc.query("""
+                SELECT r.sheet_id, r.cells_json FROM eam_source_row r JOIN eam_import_batch b
+                ON b.org_id=r.org_id AND b.id=r.batch_id
+                WHERE r.org_id=? AND b.state='PUBLISHED' AND r.disposition='L3_REFERENCE'
+                """, rs -> {
+            var cells = node(rs.getString(2));
+            String number = cells.path("序号").asText(cells.path("编号").asText("")).strip();
+            String name = cells.path("流程名称").asText("").strip();
+            references.merge(new Reference(rs.getString(1), number), name, (a,b) -> a.equals(b) ? a : "");
+        }, org);
+        var parents = new HashMap<String, String>();
+        jdbc.query("""
+                SELECT i.asset_id, i.sheet_id FROM eam_batch_item i JOIN eam_import_batch b
+                ON b.org_id=i.org_id AND b.id=i.batch_id
+                WHERE i.org_id=? AND b.state='PUBLISHED' AND i.asset_type='PROCESS' AND i.level='L4'
+                """, rs -> {
+            var task = tasks.get(rs.getString(1));
+            if (task == null) return;
+            var attrs = task.attributes();
+            String number = attrs.path("orderNo").asText("").strip();
+            int split = number.lastIndexOf('-');
+            if (split <= 0) return;
+            String name = references.get(new Reference(rs.getString(2), number.substring(0, split)));
+            if (name == null || name.isBlank()) return;
+            String topic = attrs.path("topic").asText();
+            var parent = activities.get(new Activity(topic, name));
+            if (parent == null) parent = activities.get(new Activity(topic, name.replaceFirst("[（(][^（）()]*[）)]$", "").strip()));
+            if (parent != null) parents.merge(task.id(), parent, (a,b) -> a.equals(b) ? a : "");
+        }, org);
+        // 来源推导仅供目录展示，不写入已发布关系和历史版本。
+        var edges = new ArrayList<>(graph.edges());
+        parents.forEach((task, parent) -> {
+            if (!parent.isBlank()) edges.add(new Edge("tree:" + task, task, parent, "TREE_PARENT"));
+        });
+        return new Graph(graph.nodes(), edges);
     }
 
     String baseline(String org, boolean lock) {

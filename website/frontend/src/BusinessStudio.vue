@@ -26,7 +26,7 @@ async function load() {
   try {
     const data = baseline.value
       ? await api<{ assets: Asset[]; edges?: GraphData['edges'] }>(`/governance/baselines/${segment(baseline.value)}`)
-      : await api<GraphData>('/modeling/graph')
+      : await api<GraphData>(props.tab === 'process' ? '/modeling/graph?processTree=true' : '/modeling/graph')
     if (ticket !== id) return
     const nodes = ('assets' in data ? data.assets : data.nodes).filter((a) => a.domain === 'BUSINESS')
     const ids = new Set(nodes.map((a) => String(a.id)))
