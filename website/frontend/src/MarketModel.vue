@@ -30,7 +30,7 @@ import {
   type Draft,
   type GraphData,
 } from './api'
-import { draft, escapeHtml, indexGraph, markets, saveJson } from './businessModel'
+import { draft, indexGraph, markets, saveJson } from './businessModel'
 import { label, matches, text, time } from './ui'
 import { assetFields, type Field } from './fields'
 import {
@@ -54,10 +54,10 @@ import {
   type CpcNodeLayoutOverride,
 } from './marketCpc'
 import BusinessLibrary from './BusinessLibrary.vue'
+import DirectoryTree, { type DirGroup, type DirMeta, type DirRow } from './DirectoryTree.vue'
 import FieldEditor from './FieldEditor.vue'
 import MarketCpcSvg from './MarketCpcSvg.vue'
 import MarketDetail from './MarketDetail.vue'
-import MarketTreeNode, { type MarketTreeCtx, type MarketTreeItem } from './MarketTreeNode.vue'
 import Operations from './Operations.vue'
 import Pagination from './Pagination.vue'
 import RecordData from './RecordData.vue'
@@ -78,16 +78,16 @@ type ViewKey = 'tree' | 'cpc'
 /* ---------- 基础状态 ---------- */
 const view = ref<ViewKey>('tree')
 const category = ref(markets[0])
-const query = ref('')
 const filter = ref('')
 const sort = ref('code')
 const reverse = ref(false)
 const page = ref(1)
 const size = ref(50)
 const selected = shallowRef<Asset>()
-const moving = shallowRef<Asset>()
-const collapsed = ref(new Set<string>())
 const checked = ref<string[]>([])
+const dirTree = ref<InstanceType<typeof DirectoryTree>>()
+const flashKey = ref('')
+let flashTimer: ReturnType<typeof setTimeout> | undefined
 
 /* ---------- 数据模型 ---------- */
 const all = computed(() => props.graph.nodes.filter((a) => props.types.includes(a.type)))
@@ -164,184 +164,54 @@ const fields = computed<Field[]>(() =>
 )
 
 /* ---------- 树形目录 ---------- */
-const treeMatch = computed(() => {
-  const q = query.value.trim().toLowerCase()
-  if (!q) return null
-  const matched = new Set<Asset>()
-  const keep = new Set<Asset>()
-  for (const a of scope.value) {
-    if (!a.name.toLowerCase().includes(q) && !a.code.toLowerCase().includes(q)) continue
-    matched.add(a)
-    let cur: Asset | undefined = a
-    while (cur && !keep.has(cur)) {
-      keep.add(cur)
-      cur = parentOf(cur)
-    }
-  }
-  return { q, matched, keep }
-})
-
-const treeRoots = computed<MarketTreeItem[]>(() => {
+const dirRows = computed<DirRow[]>(() => {
+  if (legacy.value) return []
+  const rows: DirRow[] = []
   const seen = new Set<Asset>()
-  const build = (a: Asset): MarketTreeItem => {
+  const visit = (a: Asset, depth: number) => {
+    if (seen.has(a)) return
     seen.add(a)
-    const kids = childrenOf(a)
-      .filter((k) => !seen.has(k))
-      .map((k) => build(k))
-    return { a, kids, count: childrenOf(a).length }
+    const at = rows.length
+    rows.push({ a, depth, count: 0, end: 0 })
+    let count = 0
+    for (const kid of childrenOf(a)) {
+      if (seen.has(kid)) continue
+      count++
+      visit(kid, depth + 1)
+    }
+    rows[at].count = count
+    rows[at].end = rows.length
   }
-  const out: MarketTreeItem[] = []
-  for (const r of roots.value) if (!seen.has(r)) out.push(build(r))
-  for (const a of scope.value) if (!seen.has(a)) out.push(build(a))
-  return out
+  for (const r of roots.value) visit(r, 0)
+  for (const a of scope.value) visit(a, 0)
+  return rows
 })
 
-const displayRoots = computed<MarketTreeItem[]>(() => {
-  const f = treeMatch.value
-  if (!f) return treeRoots.value
-  const prune = (item: MarketTreeItem): MarketTreeItem | null => {
-    if (!f.keep.has(item.a)) return null
-    const kids = item.kids.map(prune).filter((k): k is MarketTreeItem => !!k)
-    return { a: item.a, kids, count: item.count }
-  }
-  return treeRoots.value.map(prune).filter((k): k is MarketTreeItem => !!k)
-})
-
-const legacyGroups = computed(() => {
-  const f = treeMatch.value
-  const map = new Map<number, MarketTreeItem[]>()
+const dirGroups = computed<DirGroup[]>(() => {
+  if (!legacy.value) return []
+  const map = new Map<number, Asset[]>()
   for (const a of scope.value) {
-    if (f && !f.matched.has(a)) continue
     const lv = effectiveLevel(a)
     if (!map.has(lv)) map.set(lv, [])
-    map.get(lv)!.push({ a, kids: [], count: 0 })
+    map.get(lv)!.push(a)
   }
   return [...map.entries()]
     .sort((a, b) => a[0] - b[0])
     .map(([lv, items]) => ({
       key: `lv${lv}`,
       label: `L${lv} · ${marketLevelName(lv)}`,
-      items: items.sort((x, y) => x.a.code.localeCompare(y.a.code, 'zh', { numeric: true })),
+      items: items.sort((x, y) => x.code.localeCompare(y.code, 'zh', { numeric: true })),
     }))
 })
 
-const isOpen = (a: Asset) => (treeMatch.value ? true : !collapsed.value.has(a.code))
-
-function toggle(a: Asset) {
-  if (query.value) query.value = ''
-  if (collapsed.value.has(a.code)) collapsed.value.delete(a.code)
-  else collapsed.value.add(a.code)
-}
-function expandAll() {
-  collapsed.value = new Set()
-  query.value = ''
-}
-function collapseAll() {
-  query.value = ''
-  const rootSet = new Set(roots.value)
-  collapsed.value = new Set(scope.value.filter((a) => !rootSet.has(a) && childrenOf(a).length > 0).map((a) => a.code))
-}
-
-function highlight(value: string, q: string): string {
-  const source = String(value ?? '')
-  if (!q) return escapeHtml(source)
-  const lower = source.toLowerCase()
-  if (!lower.includes(q)) return escapeHtml(source)
-  let out = ''
-  let from = 0
-  let at = lower.indexOf(q, from)
-  while (at >= 0) {
-    out += `${escapeHtml(source.slice(from, at))}<mark>${escapeHtml(source.slice(at, at + q.length))}</mark>`
-    from = at + q.length
-    at = lower.indexOf(q, from)
-  }
-  return out + escapeHtml(source.slice(from))
-}
-
-const treeCtx = computed<MarketTreeCtx>(() => {
-  const f = treeMatch.value
-  return {
-    editor: props.editor,
-    canAdd: props.editor && category.value !== '未分类',
-    selectedId: selectedKey.value,
-    matched: f ? f.matched : null,
-    isOpen,
-    levelOf: effectiveLevel,
-    labelOf: (name: string) => (f ? highlight(name, f.q) : escapeHtml(name)),
-    onSelect: (a: Asset) => selectNode(a),
-    onToggle: (a: Asset) => toggle(a),
-    onCreate: (a: Asset) => create(a),
-    onDrop: (a: Asset) => move(a),
-    onContext: (a: Asset) => openDrawer(a),
-    onDragStart: (a: Asset, e: DragEvent) => onDragStart(a, e),
-    onDragEnd: () => {
-      moving.value = undefined
-    },
-  }
-})
-
-function focusRow(a: Asset) {
-  void nextTick(() => {
-    const rows = Array.from(document.querySelectorAll<HTMLElement>('.tree-body .trow'))
-    const row = rows.find((r) => r.dataset.row === String(a.id))
-    if (row) {
-      row.focus()
-      row.scrollIntoView({ block: 'nearest' })
-    }
-  })
-}
-
-function onTreeKeydown(e: KeyboardEvent) {
-  const el = (e.target as HTMLElement | null)?.closest?.('.trow') as HTMLElement | null
-  if (!el?.dataset.row) return
-  const node = scope.value.find((a) => String(a.id) === el.dataset.row)
-  if (!node) return
-  const key = e.key
-  if (key === 'Enter' || key === ' ') {
-    e.preventDefault()
-    selectNode(node)
-    focusRow(node)
-    return
-  }
-  const f = treeMatch.value
-  const kids = childrenOf(node).filter((k) => !f || f.keep.has(k))
-  if (key === 'ArrowRight') {
-    if (!kids.length) return
-    e.preventDefault()
-    if (query.value) {
-      query.value = ''
-      focusRow(node)
-    } else if (collapsed.value.has(node.code)) {
-      collapsed.value.delete(node.code)
-      focusRow(node)
-    } else {
-      selectNode(kids[0])
-      focusRow(kids[0])
-    }
-  } else if (key === 'ArrowLeft') {
-    const p = parentOf(node)
-    if (!query.value && kids.length && !collapsed.value.has(node.code)) {
-      e.preventDefault()
-      collapsed.value.add(node.code)
-      focusRow(node)
-    } else if (p) {
-      e.preventDefault()
-      selectNode(p)
-      focusRow(p)
-    }
-  } else if (key === 'ArrowDown' || key === 'ArrowUp') {
-    e.preventDefault()
-    const rows = Array.from(document.querySelectorAll<HTMLElement>('.tree-body .trow'))
-    const i = rows.indexOf(el)
-    const next = rows[i + (key === 'ArrowDown' ? 1 : -1)]
-    if (!next?.dataset.row) return
-    const target = scope.value.find((a) => String(a.id) === next.dataset.row)
-    if (target) {
-      selectNode(target)
-      focusRow(target)
-    }
-  }
-}
+const dirMeta = (a: Asset): DirMeta => ({ level: `L${effectiveLevel(a)}`, code: a.code })
+const dirCanAdd = () => props.editor && !props.historical && category.value !== '未分类'
+const dirCanDrag = () => props.editor && !props.historical
+const dirHint = computed(() =>
+  props.editor && !props.historical
+    ? '拖拽调整上级 · 拖到顶部移至顶层 · 右键查看操作'
+    : '点击节点查看详情 · 方向键浏览目录 · 右键查看操作',
+)
 
 /* ---------- 选中 / 分类切换 ---------- */
 function isSelected(a: Asset) {
@@ -351,9 +221,6 @@ function isSelected(a: Asset) {
 function selectNode(a: Asset, opts: { reveal?: boolean; openAside?: boolean; center?: boolean } = {}) {
   selected.value = a
   if (view.value === 'tree') {
-    const f = treeMatch.value
-    if (opts.reveal || (f && !f.keep.has(a))) query.value = ''
-    for (const p of chainOf(a)) collapsed.value.delete(p.code)
     page.value = 1
     return
   }
@@ -384,10 +251,8 @@ function switchCategory(next: string) {
   if (category.value === next) return
   category.value = next
   checked.value = []
-  query.value = ''
   filter.value = ''
   page.value = 1
-  collapsed.value = new Set()
   inlineAsset.value = undefined
   failure.value = ''
   cpcQuery.value = ''
@@ -415,7 +280,14 @@ function subtree(a: Asset) {
   for (const item of set) for (const child of childrenOf(item)) if (!set.has(child)) set.add(child)
   return set
 }
-const listScoped = computed(() => !!selected.value && childrenOf(selected.value).length > 0)
+const listScoped = computed(() => !!selected.value)
+const listScopeLabel = computed(() => {
+  const current = selected.value
+  if (!current) return ''
+  return childrenOf(current).length
+    ? `已限定「${current.name}」及其下级`
+    : `仅显示末级分类「${current.name}」`
+})
 const list = computed(() => {
   const set = listScoped.value && selected.value ? subtree(selected.value) : null
   const val = (a: Asset) => String(a[sort.value] ?? a.attributes[sort.value] ?? '')
@@ -436,6 +308,45 @@ function toggleSort(key: string) {
   sort.value = key
 }
 
+function flashRow(id: string) {
+  flashKey.value = id
+  if (flashTimer) clearTimeout(flashTimer)
+  flashTimer = setTimeout(() => {
+    flashKey.value = ''
+    flashTimer = undefined
+  }, 1200)
+}
+
+async function locateInList(a: Asset, edit = false) {
+  if (!isSelected(a)) selectNode(a)
+  filter.value = ''
+  await nextTick()
+  const idx = list.value.findIndex((x) => sameId(x.id, a.id))
+  if (idx >= 0) page.value = Math.floor(idx / size.value) + 1
+  if (edit && props.editor) openInline(a)
+  await nextTick()
+  const rows = Array.from(document.querySelectorAll<HTMLElement>('.list-panel tr[data-row]'))
+  const row = rows.find((el) => el.dataset.row === String(a.id))
+  if (!row) return
+  const behavior: ScrollBehavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+  row.scrollIntoView({ block: 'nearest', behavior })
+  flashRow(String(a.id))
+  if (edit) row.querySelector<HTMLInputElement>('input.cell-input')?.focus({ preventScroll: true })
+}
+function locateFromTree(a: Asset) {
+  void locateInList(a)
+}
+function inlineFromTree(a: Asset) {
+  void locateInList(a, true)
+}
+function retireFromTree(a: Asset) {
+  openDrawer(a)
+  retire.value = true
+}
+function onTreeDrop(payload: { item: Asset; parent?: Asset }) {
+  move(payload.item, payload.parent)
+}
+
 /* ---------- 抽屉 / 行内编辑 ---------- */
 const editing = shallowRef<Asset>()
 const inlineAsset = shallowRef<Asset>()
@@ -452,7 +363,15 @@ const batchScope = ref('')
 const batchOpen = ref(false)
 const batchResults = ref<{ code: string; id?: string; error?: string }[]>([])
 
-const related = computed(() => (editing.value ? [...(index.value.links.get(editing.value) || [])] : []))
+type RelatedLink = { id: string | number; name: string; type: string }
+const extraRelated = shallowRef<RelatedLink[]>([])
+let relatedTicket = 0
+const related = computed<RelatedLink[]>(() => {
+  if (!editing.value) return []
+  const local: RelatedLink[] = [...(index.value.links.get(editing.value) || [])]
+  const seen = new Set(local.map((x) => String(x.id)))
+  return [...local, ...extraRelated.value.filter((x) => !seen.has(String(x.id)))]
+})
 const paths: Record<string, string> = {
   DOMAIN: 'domain',
   PROCESS: 'process',
@@ -472,6 +391,41 @@ function hierarchy(p?: Asset): Data {
     marketLevel: String(p ? Math.min(9, effectiveLevel(p) + 1) : 0),
   }
 }
+function loadRelated(a: Asset) {
+  const ticket = ++relatedTicket
+  extraRelated.value = []
+  if (props.historical) return
+  type RelationRow = {
+    sourceId: string
+    sourceCode: string
+    sourceName: string
+    sourceType: string
+    targetId: string
+    targetCode: string
+    targetName: string
+    targetType: string
+  }
+  void api<RelationRow[]>(`/modeling/relations?assetId=${segment(a.id)}`)
+    .then((rows) => {
+      if (ticket !== relatedTicket || !editing.value || !sameId(editing.value.id, a.id)) return
+      const seen = new Set<string>()
+      const localLinks = index.value.links.get(a)
+      if (localLinks) for (const x of localLinks) seen.add(String(x.id))
+      const out: RelatedLink[] = []
+      for (const row of rows) {
+        const other = sameId(row.sourceId, a.id)
+          ? { id: String(row.targetId), name: row.targetName, type: row.targetType }
+          : { id: String(row.sourceId), name: row.sourceName, type: row.sourceType }
+        if (seen.has(other.id)) continue
+        seen.add(other.id)
+        out.push(other)
+      }
+      extraRelated.value = out
+    })
+    .catch(() => {
+      /* 关联关系加载失败时保留本地父子关联 */
+    })
+}
 function openDrawer(a?: Asset) {
   failure.value = ''
   partial.value = ''
@@ -479,6 +433,9 @@ function openDrawer(a?: Asset) {
   inlineAsset.value = undefined
   dialog.value = true
   editing.value = a
+  relatedTicket++
+  extraRelated.value = []
+  if (a) loadRelated(a)
   if (a) {
     name.value = a.name
     code.value = a.code
@@ -517,15 +474,7 @@ function onRowClick(a: Asset) {
   openDrawer(a)
 }
 
-function onDragStart(a: Asset, event: DragEvent) {
-  moving.value = a
-  event.dataTransfer?.setData('text/plain', a.code)
-  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
-}
-
-function move(p?: Asset) {
-  const item = moving.value
-  moving.value = undefined
+function move(item: Asset | undefined, p?: Asset) {
   if (!props.editor || !item || !props.types.includes(item.type)) return
   if (p && subtree(item).has(p)) {
     failure.value = '不能移入自身或下级分类。'
@@ -804,7 +753,88 @@ const cpcSvgW = computed(() => Math.max(1, Math.round(cpcLayout.value.width * cp
 const cpcSvgH = computed(() => Math.max(1, Math.round(cpcLayout.value.height * cpcZoom.value)))
 
 function clampZoom(value: number) {
-  return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(value * 100) / 100))
+  return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(value * 10000) / 10000))
+}
+type ZoomAnchor = { fx: number; fy: number; x: number; y: number }
+const ZOOM_EASE_TAU = 48
+let cpcZoomTarget = 1
+let cpcZoomRaf = 0
+let cpcZoomLast = 0
+let cpcZoomAnchor: ZoomAnchor | null = null
+function stopCpcZoomAnim() {
+  if (cpcZoomRaf) cancelAnimationFrame(cpcZoomRaf)
+  cpcZoomRaf = 0
+  cpcZoomAnchor = null
+}
+function cpcAnchorAt(clientX: number, clientY: number): ZoomAnchor | null {
+  const sizer = cpcScroll.value?.querySelector<HTMLElement>('.cpc-sizer')
+  if (!sizer) return null
+  const r = sizer.getBoundingClientRect()
+  if (r.width <= 0 || r.height <= 0) return null
+  return { fx: (clientX - r.left) / r.width, fy: (clientY - r.top) / r.height, x: clientX, y: clientY }
+}
+function cpcCenterAnchor(): ZoomAnchor | null {
+  const el = cpcScroll.value
+  if (!el) return null
+  const r = el.getBoundingClientRect()
+  const top = Math.max(r.top, 0)
+  const bottom = Math.min(r.bottom, window.innerHeight)
+  return cpcAnchorAt(r.left + r.width / 2, top < bottom ? (top + bottom) / 2 : r.top + r.height / 2)
+}
+function applyCpcZoomAnchor(anchor: ZoomAnchor) {
+  if (view.value !== 'cpc' || cpcFull.value) return
+  const el = cpcScroll.value
+  const sizer = el?.querySelector<HTMLElement>('.cpc-sizer')
+  if (!el || !sizer) return
+  const r = sizer.getBoundingClientRect()
+  el.scrollLeft += r.left + anchor.fx * r.width - anchor.x
+  const dy = r.top + anchor.fy * r.height - anchor.y
+  if (Math.abs(dy) > 0.5) window.scrollBy(0, dy)
+}
+function stepCpcZoom(now: number) {
+  cpcZoomRaf = 0
+  const dt = Math.min(48, Math.max(0, now - cpcZoomLast))
+  cpcZoomLast = now
+  const diff = cpcZoomTarget - cpcZoom.value
+  const anchor = cpcZoomAnchor
+  if (Math.abs(diff) <= 0.0005) {
+    cpcZoom.value = cpcZoomTarget
+    if (anchor) void nextTick(() => applyCpcZoomAnchor(anchor))
+    cpcZoomAnchor = null
+    return
+  }
+  cpcZoom.value = clampZoom(cpcZoom.value + diff * (1 - Math.exp(-dt / ZOOM_EASE_TAU)))
+  if (anchor) void nextTick(() => applyCpcZoomAnchor(anchor))
+  cpcZoomRaf = requestAnimationFrame(stepCpcZoom)
+}
+function prefersReducedMotion() {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+function setCpcZoom(target: number, anchor: ZoomAnchor | null, animate: boolean) {
+  cpcZoomTarget = clampZoom(target)
+  if (anchor) cpcZoomAnchor = anchor
+  if (!animate || prefersReducedMotion()) {
+    stopCpcZoomAnim()
+    cpcZoom.value = cpcZoomTarget
+    if (anchor) void nextTick(() => applyCpcZoomAnchor(anchor))
+    return
+  }
+  if (!cpcZoomRaf) {
+    cpcZoomLast = performance.now()
+    cpcZoomRaf = requestAnimationFrame(stepCpcZoom)
+  }
+}
+function wheelZoomFactor(event: WheelEvent) {
+  const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 320 : 1
+  const delta = Math.max(-180, Math.min(180, event.deltaY * scale))
+  return Math.exp(-delta * 0.0015)
+}
+function onCpcWheel(event: WheelEvent) {
+  if (!cpcDrawable.value || cpcFull.value) return
+  event.preventDefault()
+  if (!event.deltaY) return
+  cpcAuto.value = false
+  setCpcZoom(cpcZoomTarget * wheelZoomFactor(event), cpcAnchorAt(event.clientX, event.clientY), true)
 }
 function applyFit() {
   const el = cpcScroll.value
@@ -812,7 +842,7 @@ function applyFit() {
   if (!el || !width) return
   const avail = el.clientWidth - 20
   if (avail <= 0) return
-  cpcZoom.value = clampZoom(Math.floor((avail / width) * 100) / 100)
+  setCpcZoom(Math.floor((avail / width) * 100) / 100, null, false)
 }
 function scrollAsideTop() {
   if (cpcAsideBody.value) cpcAsideBody.value.scrollTop = 0
@@ -866,11 +896,11 @@ function fitCpc() {
 }
 function zoomBy(delta: number) {
   cpcAuto.value = false
-  cpcZoom.value = clampZoom(cpcZoom.value + delta)
+  setCpcZoom(cpcZoomTarget + delta, cpcCenterAnchor(), true)
 }
 function resetZoom() {
   cpcAuto.value = false
-  cpcZoom.value = 1
+  setCpcZoom(1, cpcCenterAnchor(), true)
 }
 const ASIDE_ANIM_MS = 340
 let asideSettle: ReturnType<typeof setTimeout> | undefined
@@ -1221,7 +1251,75 @@ const fsSvgW = computed(() => Math.max(1, Math.round(cpcLayout.value.width * fsZ
 const fsSvgH = computed(() => Math.max(1, Math.round(cpcLayout.value.height * fsZoom.value)))
 let fullPrevOverflow = ''
 function fsClamp(value: number) {
-  return Math.min(2.6, Math.max(0.4, Math.floor(value * 100) / 100))
+  return Math.min(2.6, Math.max(0.4, Math.round(value * 10000) / 10000))
+}
+let fsZoomTarget = 1
+let fsZoomRaf = 0
+let fsZoomLast = 0
+let fsZoomAnchor: ZoomAnchor | null = null
+function stopFsZoomAnim() {
+  if (fsZoomRaf) cancelAnimationFrame(fsZoomRaf)
+  fsZoomRaf = 0
+  fsZoomAnchor = null
+}
+function fsAnchorAt(clientX: number, clientY: number): ZoomAnchor | null {
+  const sizer = fsScroll.value?.querySelector<HTMLElement>('.full-sizer')
+  if (!sizer) return null
+  const r = sizer.getBoundingClientRect()
+  if (r.width <= 0 || r.height <= 0) return null
+  return { fx: (clientX - r.left) / r.width, fy: (clientY - r.top) / r.height, x: clientX, y: clientY }
+}
+function fsCenterAnchor(): ZoomAnchor | null {
+  const el = fsScroll.value
+  if (!el) return null
+  const r = el.getBoundingClientRect()
+  return fsAnchorAt(r.left + r.width / 2, r.top + r.height / 2)
+}
+function applyFsZoomAnchor(anchor: ZoomAnchor) {
+  if (!cpcFull.value) return
+  const el = fsScroll.value
+  const sizer = el?.querySelector<HTMLElement>('.full-sizer')
+  if (!el || !sizer) return
+  const r = sizer.getBoundingClientRect()
+  el.scrollLeft += r.left + anchor.fx * r.width - anchor.x
+  el.scrollTop += r.top + anchor.fy * r.height - anchor.y
+}
+function stepFsZoom(now: number) {
+  fsZoomRaf = 0
+  const dt = Math.min(48, Math.max(0, now - fsZoomLast))
+  fsZoomLast = now
+  const diff = fsZoomTarget - fsZoom.value
+  const anchor = fsZoomAnchor
+  if (Math.abs(diff) <= 0.0005) {
+    fsZoom.value = fsZoomTarget
+    if (anchor) void nextTick(() => applyFsZoomAnchor(anchor))
+    fsZoomAnchor = null
+    return
+  }
+  fsZoom.value = fsClamp(fsZoom.value + diff * (1 - Math.exp(-dt / ZOOM_EASE_TAU)))
+  if (anchor) void nextTick(() => applyFsZoomAnchor(anchor))
+  fsZoomRaf = requestAnimationFrame(stepFsZoom)
+}
+function setFsZoom(target: number, anchor: ZoomAnchor | null, animate: boolean) {
+  fsZoomTarget = fsClamp(target)
+  if (anchor) fsZoomAnchor = anchor
+  if (!animate || prefersReducedMotion()) {
+    stopFsZoomAnim()
+    fsZoom.value = fsZoomTarget
+    if (anchor) void nextTick(() => applyFsZoomAnchor(anchor))
+    return
+  }
+  if (!fsZoomRaf) {
+    fsZoomLast = performance.now()
+    fsZoomRaf = requestAnimationFrame(stepFsZoom)
+  }
+}
+function onFsWheel(event: WheelEvent) {
+  if (!cpcFull.value || !cpcDrawable.value) return
+  event.preventDefault()
+  if (!event.deltaY) return
+  fsAuto.value = false
+  setFsZoom(fsZoomTarget * wheelZoomFactor(event), fsAnchorAt(event.clientX, event.clientY), true)
 }
 function applyFsFit() {
   const el = fsScroll.value
@@ -1231,15 +1329,16 @@ function applyFsFit() {
   const availW = el.clientWidth - 36
   const availH = el.clientHeight - 36
   if (availW <= 0 || availH <= 0) return
-  fsZoom.value = fsClamp(Math.min(availW / width, availH / height))
+  const fit = Math.floor(Math.min(availW / width, availH / height) * 100) / 100
+  setFsZoom(fit, null, false)
 }
 function fsZoomBy(delta: number) {
   fsAuto.value = false
-  fsZoom.value = fsClamp(fsZoom.value + delta)
+  setFsZoom(fsZoomTarget + delta, fsCenterAnchor(), true)
 }
 function fsResetZoom() {
   fsAuto.value = false
-  fsZoom.value = 1
+  setFsZoom(1, fsCenterAnchor(), true)
 }
 function fsFit() {
   fsAuto.value = true
@@ -1255,6 +1354,7 @@ function openFull() {
   if (!cpcDrawable.value || cpcFull.value) return
   cpcFull.value = true
   fsAuto.value = true
+  stopFsZoomAnim()
   fullPrevOverflow = document.body.style.overflow
   document.body.style.overflow = 'hidden'
   window.addEventListener('keydown', onFullKey)
@@ -1270,6 +1370,7 @@ function openFull() {
 function closeFull() {
   if (!cpcFull.value) return
   endFsPan()
+  stopFsZoomAnim()
   cpcFull.value = false
   document.body.style.overflow = fullPrevOverflow
   window.removeEventListener('keydown', onFullKey)
@@ -1355,14 +1456,11 @@ function setView(next: ViewKey) {
     void activateCpc()
   } else {
     disconnectObserver()
+    stopCpcZoomAnim()
+    stopFsZoomAnim()
     panning.value = false
     cpcEdit.value = false
     endBoxDrag()
-    if (selected.value) {
-      const f = treeMatch.value
-      if (f && !f.keep.has(selected.value)) query.value = ''
-      for (const p of chainOf(selected.value)) collapsed.value.delete(p.code)
-    }
   }
 }
 async function showInCpc() {
@@ -1380,6 +1478,7 @@ watch(category, async () => {
   cpcError.value = ''
   cpcQuery.value = ''
   cpcAuto.value = true
+  stopCpcZoomAnim()
   await nextTick()
   applyFit()
   if (cpcScroll.value) cpcScroll.value.scrollLeft = 0
@@ -1489,7 +1588,10 @@ onMounted(() => window.addEventListener('resize', onWindowResize))
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onWindowResize)
   disconnectObserver()
+  stopCpcZoomAnim()
+  stopFsZoomAnim()
   if (asideSettle) clearTimeout(asideSettle)
+  if (flashTimer) clearTimeout(flashTimer)
   window.removeEventListener('keydown', onFullKey)
   if (cpcFull.value) document.body.style.overflow = fullPrevOverflow
 })
@@ -1505,22 +1607,19 @@ watch(
     if (tabs.value.includes(targetClass) && category.value !== targetClass) {
       category.value = targetClass
       checked.value = []
-      query.value = ''
       filter.value = ''
       page.value = 1
-      collapsed.value = new Set()
       inlineAsset.value = undefined
     }
     selected.value = target
-    const f = treeMatch.value
-    if (f && !f.keep.has(target)) query.value = ''
-    for (const p of chainOf(target)) collapsed.value.delete(p.code)
     page.value = 1
     if (view.value === 'cpc') {
       cpcQuery.value = ''
       void nextTick(() => {
         if (selected.value && sameId(selected.value.id, target.id)) scrollToBox(String(target.id), true)
       })
+    } else {
+      void nextTick(() => dirTree.value?.reveal(target))
     }
   },
   { immediate: true },
@@ -1614,63 +1713,46 @@ if (!selected.value) selected.value = defaultSelection()
 
     <!-- 树形目录 -->
     <div v-if="view === 'tree'" class="market-layout">
-      <section class="panel tree-panel" aria-label="分类目录">
-        <div
-          class="tp-head"
-          :class="{ 'is-drop': !!moving }"
-          title="将节点拖到此处可移至顶层"
-          @dragover.prevent
-          @drop.prevent="move()"
-        >
-          <div class="tp-head-main">
-            <span class="tp-title">分类目录</span>
-            <span class="tp-count">{{ scope.length }} 个节点</span>
-          </div>
-          <div class="tp-tools">
-            <button type="button" class="link" @click="selectRoot">全部</button>
-            <button type="button" class="link" @click="expandAll">展开</button>
-            <button type="button" class="link" @click="collapseAll">折叠</button>
-          </div>
-        </div>
-        <label class="search tp-search">
-          <Search :size="15" aria-hidden="true" />
-          <input v-model="query" type="search" placeholder="查找名称或编码" aria-label="查找分类目录" />
-        </label>
-        <p v-if="treeMatch" class="tp-result">
-          {{
-            treeMatch.matched.size
-              ? `筛选结果 ${treeMatch.matched.size} 个节点 / 全部 ${scope.length} 个`
-              : `未找到匹配「${query.trim()}」的分类`
-          }}
-        </p>
-        <p v-else class="tp-hint">
-          {{ editor ? '拖拽调整上级 · 拖到顶部移至顶层 · 右键打开详情' : '点击节点查看详情 · 方向键浏览目录' }}
-        </p>
-
-        <div v-if="!scope.length" class="tp-empty">当前分类暂无节点数据。</div>
-        <template v-else-if="legacy">
-          <div class="data-note">
+      <DirectoryTree
+        ref="dirTree"
+        :key="category"
+        class="tree-panel"
+        title="分类目录"
+        :rows="legacy ? [] : dirRows"
+        :groups="legacy ? dirGroups : undefined"
+        :total="scope.length"
+        :selected-id="selectedKey"
+        :editor="editor"
+        :historical="historical"
+        :meta="dirMeta"
+        :can-add="dirCanAdd"
+        :can-drag="dirCanDrag"
+        :hint="dirHint"
+        empty-text="当前分类暂无节点数据。"
+        search-placeholder="查找名称或编码"
+        @select="selectNode"
+        @open-detail="openDrawer"
+        @add-child="create"
+        @inline-edit="inlineFromTree"
+        @retire="retireFromTree"
+        @locate="locateFromTree"
+        @all="selectRoot"
+        @drop="onTreeDrop"
+      >
+        <template #notice>
+          <div v-if="legacy" class="data-note">
             <Info :size="14" aria-hidden="true" />
             <span>当前分类节点缺少「上级」归属关系，已按层级平铺显示；使用含「上级」列的清单模板重新导入即可呈现上下级树。</span>
             <RouterLink class="link" to="/imports">前往导入</RouterLink>
           </div>
-          <div class="tree-body" role="tree" aria-label="分类目录" @keydown="onTreeKeydown">
-            <template v-for="g in legacyGroups" :key="g.key">
-              <div class="tgroup" role="presentation">{{ g.label }}<i></i></div>
-              <MarketTreeNode v-for="item in g.items" :key="item.a.id" :item="item" :depth="0" :ctx="treeCtx" />
-            </template>
-            <div v-if="!legacyGroups.length" class="tp-empty">未找到匹配的分类，请调整关键词。</div>
-          </div>
         </template>
-        <div v-else class="tree-body" role="tree" aria-label="分类目录" @keydown="onTreeKeydown">
-          <MarketTreeNode v-for="item in displayRoots" :key="item.a.id" :item="item" :depth="0" :ctx="treeCtx" />
-          <div v-if="!displayRoots.length" class="tp-empty">未找到匹配的分类，请调整关键词。</div>
-        </div>
-      </section>
+      </DirectoryTree>
 
       <div class="market-main">
-        <section v-if="selected" class="panel detail-panel">
+        <section class="panel detail-panel">
           <MarketDetail
+            v-if="selected"
+            :key="selected.id"
             :node="selected"
             :chain="selectedChain"
             :parent="parentOf(selected)"
@@ -1689,9 +1771,7 @@ if (!selected.value) selected.value = defaultSelection()
               </RouterLink>
             </template>
           </MarketDetail>
-        </section>
-        <section v-else class="panel detail-panel">
-          <div class="detail-empty">
+          <div v-else class="detail-empty">
             <b>{{ scope.length ? '未选择分类节点' : '当前分类暂无节点数据' }}</b>
             <span>{{
               scope.length ? '在左侧分类目录中点击节点，查看业务目的、定义、范围与上下级关系。' : '可通过「导入清单」或「从模板新建」维护该分类维度。'
@@ -1701,6 +1781,12 @@ if (!selected.value) selected.value = defaultSelection()
         </section>
 
         <section class="panel list-panel" aria-label="分类清单">
+          <div class="list-panel-head">
+            <div class="list-head">
+              <h4>分类清单</h4>
+              <span class="list-head-sub">当前范围分类节点 · 支持筛选与排序</span>
+            </div>
+          </div>
           <div class="filter list-filter">
             <label class="search list-search">
               <Search :size="15" aria-hidden="true" />
@@ -1708,7 +1794,7 @@ if (!selected.value) selected.value = defaultSelection()
             </label>
             <span class="list-count">{{ list.length }} 项</span>
             <span v-if="listScoped && selected" class="list-scope">
-              已限定「{{ selected.name }}」及其下级
+              {{ listScopeLabel }}
               <button type="button" class="link" @click="clearSelection">查看全部</button>
             </span>
           </div>
@@ -1724,12 +1810,13 @@ if (!selected.value) selected.value = defaultSelection()
                   </th>
                 </tr>
               </thead>
-              <tbody>
+              <TransitionGroup name="row-in" tag="tbody">
                 <tr
                   v-for="a in pageRows"
                   :key="a.id"
+                  :data-row="a.id"
                   class="clickable-row"
-                  :class="{ selected: isSelected(a) }"
+                  :class="{ selected: isSelected(a), 'is-flash': flashKey === String(a.id), 'is-editing': editingInline(a) }"
                   @click="onRowClick(a)"
                 >
                   <td @click.stop>
@@ -1765,7 +1852,7 @@ if (!selected.value) selected.value = defaultSelection()
                     <template v-else>{{ text(a.attributes[c.key]) }}</template>
                   </td>
                 </tr>
-              </tbody>
+              </TransitionGroup>
             </table>
           </div>
           <div v-if="!list.length" class="list-empty">当前条件下没有分类节点。</div>
@@ -1802,10 +1889,10 @@ if (!selected.value) selected.value = defaultSelection()
             <span v-if="cpcMatch" class="cpc-match" :class="{ 'is-empty': !cpcMatch.matched.size }">
               {{ cpcMatch.matched.size ? `高亮匹配 ${cpcMatch.matched.size} 项` : '未找到匹配节点' }}
             </span>
-            <span class="cpc-hint">{{ cpcEdit ? (editMode === 'structured' ? '拖拽节点调整同级顺序（自动对齐落位）· 点击节点可在右侧调整颜色与间距' : '拖拽节点移动（全部下级随动）· 点击节点可在右侧调整顺序、尺寸与颜色') : '点击节点查看详情 · 连线表示上下级归属关系' }}</span>
+            <span class="cpc-hint">{{ cpcEdit ? (editMode === 'structured' ? '拖拽节点调整同级顺序（自动对齐落位）· 点击节点可在右侧调整颜色与间距' : '拖拽节点移动（全部下级随动）· 点击节点可在右侧调整顺序、尺寸与颜色') : '点击节点查看详情 · 滚轮 / 双指捏合缩放画布 · 连线表示上下级归属关系' }}</span>
           </template>
           <span class="cpc-spacer"></span>
-          <div v-if="cpcDrawable" class="cpc-zoom" role="group" aria-label="缩放控制">
+          <div v-if="cpcDrawable" class="cpc-zoom" role="group" aria-label="缩放控制" title="缩放画布（支持鼠标滚轮与触摸板双指捏合）">
             <button type="button" class="cz-btn" title="缩小" aria-label="缩小" @click="zoomBy(-0.1)">
               <Minus :size="14" aria-hidden="true" />
             </button>
@@ -1870,6 +1957,7 @@ if (!selected.value) selected.value = defaultSelection()
               class="cpc-scroll"
               :class="{ 'is-panning': panning, 'is-none': !cpcDrawable }"
               @pointerdown="onPanStart"
+              @wheel="onCpcWheel"
             >
               <p v-if="!cpcDrawable" class="cpc-none">{{ cpcNoneText }}</p>
               <div v-else class="cpc-sizer" :style="{ width: cpcSvgW + 'px', height: cpcSvgH + 'px' }">
@@ -2132,7 +2220,7 @@ if (!selected.value) selected.value = defaultSelection()
             <span>{{ cpcModel.subtitle }}</span>
           </div>
           <span class="cpc-spacer"></span>
-          <div class="cpc-zoom" role="group" aria-label="缩放控制">
+          <div class="cpc-zoom" role="group" aria-label="缩放控制" title="缩放画布（支持鼠标滚轮与触摸板双指捏合）">
             <button type="button" class="cz-btn" title="缩小" aria-label="缩小" @click="fsZoomBy(-0.1)">
               <Minus :size="14" aria-hidden="true" />
             </button>
@@ -2160,7 +2248,7 @@ if (!selected.value) selected.value = defaultSelection()
             <Shrink :size="14" aria-hidden="true" /><span>退出全屏</span>
           </button>
         </header>
-        <div ref="fsScroll" class="full-scroll" :class="{ 'is-panning': fsPanning }" @pointerdown="onFsPanStart">
+        <div ref="fsScroll" class="full-scroll" :class="{ 'is-panning': fsPanning }" @pointerdown="onFsPanStart" @wheel="onFsWheel">
           <div class="full-sizer" :style="{ width: fsSvgW + 'px', height: fsSvgH + 'px' }">
             <MarketCpcSvg
               :layout="cpcLayout"
@@ -2190,7 +2278,11 @@ if (!selected.value) selected.value = defaultSelection()
           </button>
           <button v-if="editing" type="button" class="button" @click="retire = !retire">申请退役</button>
         </div>
-        <Operations v-if="retire && editing && editor" collection="retirements" :context="{ assetId: editing.id }" />
+        <Transition name="fade-slide">
+          <div v-if="retire && editing && editor" class="retire-wrap">
+            <Operations collection="retirements" :context="{ assetId: editing.id }" />
+          </div>
+        </Transition>
         <template v-if="editing">
           <h3>关联与变更影响 · {{ related.length }}</h3>
           <div v-for="a in related" :key="a.id">
@@ -2253,106 +2345,16 @@ if (!selected.value) selected.value = defaultSelection()
 /* ---------- 树形目录 ---------- */
 .market-layout {
   display: grid;
-  grid-template-columns: clamp(252px, 24%, 336px) minmax(0, 1fr);
+  grid-template-columns: clamp(300px, 28%, 400px) minmax(0, 1fr);
   gap: 14px;
   align-items: start;
   min-width: 0;
+  animation: view-in 0.2s ease both;
 }
 .tree-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 8px 10px;
   position: sticky;
   top: 72px;
-  max-height: calc(100vh - 84px);
-  overflow: auto;
-  min-width: 0;
-}
-.tp-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  padding: 3px 6px;
-  border-radius: 7px;
-  transition: background 0.12s, box-shadow 0.12s;
-}
-.tp-head.is-drop {
-  background: #fdeeee;
-  box-shadow: inset 0 0 0 1px #f2c4c4;
-}
-.tp-head-main {
-  display: flex;
-  align-items: baseline;
-  gap: 7px;
-  min-width: 0;
-}
-.tp-title {
-  font-size: 13.5px;
-  font-weight: 700;
-  color: #2b313b;
-}
-.tp-count {
-  color: var(--muted);
-  font-size: 11.5px;
-  font-variant-numeric: tabular-nums;
-}
-.tp-tools {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 12px;
-}
-.tp-tools .link {
-  font-size: 12px;
-}
-.tp-search {
-  flex: none;
-  display: block;
-}
-.tp-result {
-  margin: 0;
-  padding: 0 6px;
-  font-size: 12px;
-  color: #a86200;
-  line-height: 17px;
-}
-.tp-hint {
-  margin: 0;
-  padding: 0 6px;
-  font-size: 12px;
-  color: var(--muted);
-  line-height: 17px;
-}
-.tp-empty {
-  padding: 20px 8px;
-  color: var(--muted);
-  font-size: 13px;
-  text-align: center;
-}
-.tree-body {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-  padding-bottom: 2px;
-}
-.tgroup {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 8px 3px 6px;
-  font-size: 11px;
-  font-weight: 700;
-  color: #8792a2;
-  letter-spacing: 0.4px;
-}
-.tgroup i {
-  flex: 1;
-  height: 1px;
-  background: #ebedf2;
+  max-height: calc(100dvh - 84px);
 }
 .data-note {
   display: flex;
@@ -2405,6 +2407,39 @@ if (!selected.value) selected.value = defaultSelection()
 }
 .list-panel {
   overflow: hidden;
+}
+.list-panel-head {
+  padding: 14px 12px 0;
+}
+.list-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px dashed #e8ebf0;
+}
+.list-head h4 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: #23272e;
+  position: relative;
+  padding-left: 10px;
+  line-height: 20px;
+}
+.list-head h4::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 4px;
+  bottom: 4px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--action);
+}
+.list-head-sub {
+  font-size: 11.5px;
+  color: #8d97a7;
 }
 .list-filter {
   padding: 10px 12px;
@@ -2482,6 +2517,7 @@ if (!selected.value) selected.value = defaultSelection()
 .cpc-wrap {
   display: flex;
   min-width: 0;
+  animation: view-in 0.2s ease both;
 }
 .cpc-panel {
   flex: 1;
@@ -2919,6 +2955,7 @@ if (!selected.value) selected.value = defaultSelection()
   display: flex;
   flex-direction: column;
   background: #f4f5f8;
+  animation: view-in 0.18s ease both;
 }
 .full-bar {
   flex: none;
@@ -2984,11 +3021,90 @@ if (!selected.value) selected.value = defaultSelection()
   margin: 0;
 }
 
+/* ---------- 动效 ---------- */
+@keyframes view-in {
+  from {
+    opacity: 0;
+  }
+}
+.detail-panel > * {
+  animation: detail-in 0.2s cubic-bezier(0.2, 0.75, 0.25, 1) both;
+}
+@keyframes detail-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.list-panel td {
+  transition: background-color 0.16s ease;
+}
+.list-panel tr.is-editing td {
+  background: #fff8ee;
+}
+.list-panel tr.is-flash td {
+  animation: row-flash 1.15s ease;
+}
+@keyframes row-flash {
+  0% {
+    background-color: #ffe1e1;
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+.row-in-move {
+  transition: transform 0.22s cubic-bezier(0.2, 0.75, 0.25, 1);
+}
+.row-in-enter-active {
+  animation: row-in 0.2s ease both;
+}
+@keyframes row-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.list-empty {
+  animation: detail-in 0.2s ease both;
+}
+.fade-slide-enter-active,
+.fade-slide-leave-active {
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+.fade-slide-enter-from,
+.fade-slide-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .cpc-main,
   .cpc-aside,
   .cpc-aside.is-open,
   .aside-inner {
+    transition: none;
+  }
+  .market-layout,
+  .cpc-wrap,
+  .cpc-full,
+  .detail-panel > *,
+  .list-panel tr.is-flash td,
+  .list-empty {
+    animation: none;
+  }
+  .row-in-move,
+  .fade-slide-enter-active,
+  .fade-slide-leave-active,
+  .list-panel td {
     transition: none;
   }
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { api, errorText, getList, user, type GraphData, type RecordRow } from './api'
+import { api, errorText, getList, user, type Asset, type GraphData, type RecordRow } from './api'
 import BusinessMap from './BusinessMap.vue'
 import MarketModel from './MarketModel.vue'
 import BusinessLibrary from './BusinessLibrary.vue'
@@ -25,6 +25,19 @@ onUnmounted(() => {
   ticket++
   pending?.abort()
 })
+// 市场页签仅需 MARKET 节点，避免为整张业务架构图传输约 20MB 数据
+async function loadMarketGraph(signal: AbortSignal): Promise<GraphData> {
+  const nodes: Asset[] = []
+  for (let page = 1; ; page++) {
+    const result = await api<{ items: Asset[]; total: number }>(
+      `/modeling/assets?domain=BUSINESS&types=${encodeURIComponent(props.types.join(','))}&page=${page}&pageSize=200`,
+      { signal, timeout: 90000 },
+    )
+    nodes.push(...result.items)
+    if (!result.items.length || nodes.length >= result.total) break
+  }
+  return { nodes, edges: [] }
+}
 async function load() {
   const id = ++ticket
   pending?.abort()
@@ -36,7 +49,9 @@ async function load() {
     if (baseline.value) params.set('baselineId', baseline.value)
     if (props.tab === 'product') params.set('productTree', 'true')
     if (props.tab === 'process' && !baseline.value) params.set('processTree', 'true')
-    const data = await api<GraphData>(`/modeling/graph?${params}`, { signal: pending.signal, timeout: 90000 })
+    const data = props.tab === 'market' && !baseline.value
+      ? await loadMarketGraph(pending.signal)
+      : await api<GraphData>(`/modeling/graph?${params}`, { signal: pending.signal, timeout: 90000 })
     if (ticket !== id) return
     graph.value = data
     if (props.tab === 'issues') {
