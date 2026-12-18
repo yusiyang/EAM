@@ -320,6 +320,31 @@ tr.selected { background: var(--selected-surface); box-shadow: inset 3px 0 0 var
 .nav-submenu-deep .nav-subitem::before { left: -14px; }
 .nav-subtoggle { font-weight: 600; color: var(--ink); }
 .nav-subitem[aria-current] { box-shadow: inset 3px 0 var(--action); }
+@media (prefers-reduced-motion: no-preference) {
+  .slide-enter-active, .slide-leave-active {
+    interpolate-size: allow-keywords;
+    min-height: 0;
+    overflow: clip;
+    transition: height 210ms cubic-bezier(.22,.8,.28,1), opacity 180ms ease, transform 210ms ease, padding-block 210ms ease;
+  }
+  .slide-enter-from, .slide-leave-to {
+    height: 0;
+    opacity: 0;
+    transform: translateY(-5px);
+    padding-block: 0;
+  }
+  .slide-leave-active { pointer-events: none; }
+  .workspace details::details-content {
+    interpolate-size: allow-keywords;
+    height: 0;
+    overflow: clip;
+    transition: height 210ms ease, content-visibility 210ms allow-discrete;
+  }
+  .workspace details[open]::details-content { height: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .quick-rail, .nav-chevron { transition: none; }
+}
 @keyframes reveal-nav { from { opacity: .35; transform: translateX(-8px); } }
 .rail-size { display: none; }
 @media (min-width:1081px) {

@@ -99,6 +99,7 @@ async function archive(keys: string[]) {
     <header class="card-head"><h2>审批中心</h2><button class="button" :disabled="busy" @click="load">刷新</button></header>
     <fieldset :disabled="busy">
       <button class="button" @click="creating = !creating">{{ creating ? '收起申请' : '申请跨组织查阅或账号调整' }}</button>
+      <Transition name="slide">
       <div v-if="creating" class="controls">
         <select v-model="kind" aria-label="申请类别"><option value="ACCESS">跨组织资产查阅</option><option value="ACCOUNT">账号调整</option></select>
         <input v-model="subject" maxlength="200" :placeholder="kind === 'ACCESS' ? '目标组织及资产范围' : '账号及调整事项'">
@@ -107,6 +108,7 @@ async function archive(keys: string[]) {
         <button class="button primary" :disabled="!subject.trim() || !reason.trim()" @click="request(false)">提交申请</button>
         <small>由本组织其他管理员审批。通过后仍需按原权限流程办理，不会自动授权或修改账号。</small>
       </div>
+      </Transition>
       <div class="controls">
         <select v-model="domain" aria-label="业务域"><option value="">全部业务域</option><option v-for="d in domains" :key="d">{{ d }}</option></select>
         <select v-model="type" aria-label="工单类型"><option value="">全部工单类型</option><option v-for="t in types" :key="t">{{ t }}</option></select>

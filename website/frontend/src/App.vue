@@ -20,13 +20,17 @@ function setCompact(value: boolean) {
   try { localStorage.setItem('eam.nav.compact', JSON.stringify(value)) } catch { /* Session only */ }
 }
 const rail = ref<HTMLElement>()
+const openingIcon = ref(false)
 async function openModule({ key, path }: NavModule) {
   if (!compact.value || !window.matchMedia('(min-width: 1081px)').matches) return toggleExpand(key)
+  openingIcon.value = true
   setCompact(false)
-  await router.push(path)
-  if (route.fullPath !== path || compact.value) return
-  syncExpanded()
-  await nextTick()
+  try {
+    await router.push(path)
+    if (route.fullPath !== path || compact.value) return
+    syncExpanded()
+    await nextTick()
+  } finally { openingIcon.value = false }
   const nav = rail.value
   const link = nav?.querySelector<HTMLElement>('.nav-subitem[aria-current="page"]')
   if (!nav || !link) return
@@ -147,6 +151,11 @@ function isChildExpanded(moduleKey: string, childKey: string) { return expandedN
 function toggleChildExpand(moduleKey: string, childKey: string) {
   const key = nestedKey(moduleKey, childKey)
   expandedNested.value = isChildExpanded(moduleKey, childKey) ? expandedNested.value.filter(item => item !== key) : [...expandedNested.value, key]
+}
+function expandAll(open: boolean) {
+  expanded.value = open ? visibleModules.value.map(module => module.key) : []
+  expandedNested.value = open ? visibleModules.value.flatMap(module =>
+    module.children.filter(item => item.children).map(item => nestedKey(module.key, item.key))) : []
 }
 function hideModule(key: string) {
   if (!hiddenKeys.value.includes(key)) hiddenKeys.value = [...hiddenKeys.value, key]
@@ -271,7 +280,13 @@ async function signOut() {
         </section>
 
         <section class="nav-section modules-section">
-          <div class="nav-section-head"><span>全部功能</span></div>
+          <div class="nav-section-head">
+            <span>全部功能</span>
+            <div class="nav-head-actions">
+              <button class="nav-text-btn" @click="expandAll(true)">全部展开</button>
+              <button class="nav-text-btn" @click="expandAll(false)">全部折叠</button>
+            </div>
+          </div>
           <nav class="nav-modules" aria-label="功能导航">
             <div v-for="module in visibleModules" :key="module.key" class="nav-module" :class="{ active: active?.module === module }">
               <div class="nav-module-row">
@@ -281,18 +296,22 @@ async function signOut() {
                 </button>
                 <button v-if="editingNav" class="nav-remove" :aria-label="`移除模块 ${module.label}`" @click="hideModule(module.key)"><X :size="13" /></button>
               </div>
+              <Transition name="slide" :css="!openingIcon">
               <div v-if="isExpanded(module.key)" class="nav-submenu">
                 <div v-for="item in module.children" :key="item.key" class="nav-subgroup">
                   <button v-if="item.children" class="nav-subitem nav-subtoggle" :class="{ active: isChildActive(item) }" :aria-expanded="isChildExpanded(module.key, item.key)" @click="toggleChildExpand(module.key, item.key)">
                     <span>{{ item.label }}</span><ChevronDown class="nav-chevron" :class="{ open: isChildExpanded(module.key, item.key) }" :size="12" />
                   </button>
+                  <Transition name="slide" :css="!openingIcon">
                   <div v-if="!item.children || isChildExpanded(module.key, item.key)" :class="{ 'nav-submenu-deep': item.children }">
                     <RouterLink v-for="leaf in item.children || [item]" :key="leaf.key" :to="leaf.to" custom v-slot="{ href, navigate }">
                       <a :href="href" class="nav-subitem" :class="{ active: active?.leaf === leaf }" :aria-current="active?.leaf === leaf ? 'page' : undefined" @click="navigate($event); railOpen = false">{{ leaf.label }}</a>
                     </RouterLink>
                   </div>
+                  </Transition>
                 </div>
               </div>
+              </Transition>
             </div>
           </nav>
           <button v-if="editingNav || hiddenKeys.length" class="nav-add-module" @click="navSettingsOpen = true"><Plus :size="13" />{{ hiddenKeys.length ? `恢复或管理模块（已隐藏 ${hiddenKeys.length}）` : '管理模块' }}</button>

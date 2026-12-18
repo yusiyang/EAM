@@ -117,9 +117,23 @@ function canAdd(a: Asset) {
   const level = Number(String(a.attributes.level || '').replace('L', ''))
   return !(process && level >= 4 || kind === 'CAPABILITY' && level >= 3)
 }
-function toggle(a: Asset) {
-  if (collapsed.value.has(a.code)) collapsed.value.delete(a.code)
+const directory = ref<HTMLElement>()
+const animateRows = ref(false)
+async function toggle(a?: Asset, expand = false) {
+  const before = rows.value.length
+  if (!a) collapsed.value = expand ? new Set() : new Set(tree.value.map(item => item.code))
+  else if (collapsed.value.has(a.code)) collapsed.value.delete(a.code)
   else collapsed.value.add(a.code)
+  const changes = rows.value.length - before
+  if (!changes || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  // 大批量展开时只移动目录，避免为数千行分别创建动画。
+  animateRows.value = Math.abs(changes) <= 80
+  await nextTick()
+  if (!animateRows.value) directory.value?.animate([
+    { transform: `translateY(${changes > 0 ? -14 : 14}px)`, opacity: .6 },
+    { transform: 'translateY(0)', opacity: 1 },
+  ], { duration: 210, easing: 'ease-out' })
+  animateRows.value = false
 }
 async function context(event: MouseEvent | KeyboardEvent, a: Asset, count: number) {
   const anchor = (event.currentTarget as HTMLElement).getBoundingClientRect()
@@ -512,10 +526,12 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
       <input v-model="query" type="search" placeholder="查找名称或编码" aria-label="查找目录" />
       <div class="button-row" @dragover.prevent @drop.prevent="move()">
         <button class="link" @click="open()">全部 · {{ scope.length }}</button
-        ><button class="link" @click="collapsed.clear()">展开</button
-        ><button class="link" @click="collapsed = new Set(tree.map((a) => a.code))">折叠</button>
+        ><button class="link" @click="toggle(undefined, true)">展开</button
+        ><button class="link" @click="toggle()">折叠</button>
       </div>
       <small v-if="editor" class="muted">拖到上方移至顶层，右键查看操作</small>
+      <div ref="directory">
+      <TransitionGroup name="slide" :css="animateRows">
       <div
         v-for="{ a, depth, count } in rows"
         :key="a.id"
@@ -546,6 +562,8 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
         </button>
         <button v-if="canAdd(a)" class="link node-action" :aria-label="'新增下级 ' + a.name" @click="create(a)">＋</button>
         <button class="link node-action" :aria-label="'更多操作 ' + a.name" aria-haspopup="menu" @click="context($event,a,count)"><Ellipsis :size="16" /></button>
+      </div>
+      </TransitionGroup>
       </div>
       <div ref="popup" popover="auto" class="node-menu" role="menu" aria-label="节点操作" @keydown="menuKey" @click="popup?.hidePopover()">
         <template v-if="target">
@@ -806,6 +824,10 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
 .branch:hover { background: #f7f8fa; }
 .branch.picked { background: var(--selected-surface); box-shadow: inset 3px 0 var(--action); }
 .fold { flex:none; gap: 3px; }
+@media (prefers-reduced-motion: no-preference) {
+  .fold svg:first-child { transition: transform 180ms ease; }
+  .branch.slide-enter-from, .branch.slide-leave-to { padding-block: 0; }
+}
 .fold[aria-expanded=true] svg:first-child { transform: rotate(90deg); }
 .leaf-icon { color:var(--muted); margin-left:19px; flex:none; }
 .node-action { flex:none; justify-content:center; width:23px; height:28px; }
