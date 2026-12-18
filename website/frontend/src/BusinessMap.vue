@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, ref, shallowRef, watch } from 'vue'
+import { ChevronRight, Ellipsis, FileText, Folder, FolderOpen } from 'lucide-vue-next'
 import { useRoute, useRouter } from 'vue-router'
 import { api, errorText, isData, segment, type Asset, type GraphData, type Data, type Draft } from './api'
 import { draft, indexGraph, marketKeys, markets, processModel, saveJson, tiers } from './businessModel'
@@ -107,6 +108,45 @@ const rows = computed(() => {
   for (const a of visible) if (!seen.has(a)) visit(a)
   return result
 })
+const popup = ref<HTMLElement>()
+const target = shallowRef<Asset>()
+const hasChildren = ref(false)
+function canAdd(a: Asset) {
+  if (!props.editor || props.historical || (entity && a.type !== 'BUSINESS_OBJECT') || (market && category.value === '未分类')) return false
+  if (kind === 'PRODUCT') return a.attributes.productTier !== tiers.at(-1)
+  const level = Number(String(a.attributes.level || '').replace('L', ''))
+  return !(process && level >= 4 || kind === 'CAPABILITY' && level >= 3)
+}
+function toggle(a: Asset) {
+  if (collapsed.value.has(a.code)) collapsed.value.delete(a.code)
+  else collapsed.value.add(a.code)
+}
+async function context(event: MouseEvent | KeyboardEvent, a: Asset, count: number) {
+  const anchor = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const pointer = event instanceof MouseEvent && event.type === 'contextmenu' && (event.clientX || event.clientY)
+  target.value = a
+  hasChildren.value = count > 0
+  await nextTick()
+  const menu = popup.value!
+  menu.showPopover()
+  menu.style.left = `${Math.max(8, Math.min(pointer ? event.clientX : anchor.left, innerWidth - menu.offsetWidth - 8))}px`
+  menu.style.top = `${Math.max(8, Math.min(pointer ? event.clientY : anchor.bottom, innerHeight - menu.offsetHeight - 8))}px`
+  menu.querySelector('button')?.focus({preventScroll:true})
+}
+async function locate(a: Asset, edit=false) {
+  filter.value = ''
+  selected.value = a
+  void open(a, edit ? 'row' : 'tree')
+  await nextTick()
+  page.value = Math.max(1, Math.floor(list.value.indexOf(a) / size.value) + 1)
+}
+function menuKey(event: KeyboardEvent) {
+  if (!['ArrowDown','ArrowUp','Home','End'].includes(event.key)) return
+  event.preventDefault()
+  const items = Array.from(popup.value!.querySelectorAll('button:not(:disabled),a')) as HTMLElement[]
+  const i = items.indexOf(document.activeElement as HTMLElement)
+  items[event.key === 'Home' ? 0 : event.key === 'End' ? items.length-1 : (i + (event.key==='ArrowDown'?1:-1) + items.length)%items.length].focus()
+}
 function subtree(a: Asset) {
   const set = new Set([a])
   for (const item of set) for (const c of index.value.children.get(item) || []) set.add(c)
@@ -480,8 +520,9 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
         v-for="{ a, depth, count } in rows"
         :key="a.id"
         class="branch"
-        :class="{ picked: selected === a }"
-        :style="{ paddingLeft: Math.min(depth, 7) * 13 + 'px' }"
+        :class="{ picked: selected === a, root: depth === 0 }"
+        :style="{ '--indent': Math.min(depth, 7) * 20 + 'px' }"
+        @keydown.shift.f10.prevent="context($event,a,count)"
         :draggable="editor && types.includes(a.type)"
         @dragstart="
           moving = a;
@@ -490,16 +531,12 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
         @dragend="moving = undefined"
         @dragover.prevent
         @drop.prevent="move(a)"
-        @contextmenu.prevent="open(a, 'detail')"
+        @contextmenu.prevent="context($event,a,count)"
       >
-        <button
-          v-if="count"
-          class="link"
-          :aria-expanded="!collapsed.has(a.code)"
-          @click="collapsed.has(a.code) ? collapsed.delete(a.code) : collapsed.add(a.code)"
-        >
-          {{ collapsed.has(a.code) ? '▸' : '▾' }}
+        <button v-if="count" class="link fold" :aria-label="(collapsed.has(a.code) ? '展开' : '折叠') + a.name" :aria-expanded="!collapsed.has(a.code)" @click="toggle(a)">
+          <ChevronRight :size="15" /><component :is="collapsed.has(a.code) ? Folder : FolderOpen" :size="16" />
         </button>
+        <FileText v-else class="leaf-icon" :size="15" />
         <button class="link node" @click="open(a)">
           {{ a.name
           }}<small
@@ -507,14 +544,24 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
             {{ a.code }}</small
           >
         </button>
-        <button
-          v-if="editor && (!entity || a.type === 'BUSINESS_OBJECT') && category !== '未分类'"
-          class="link"
-          :aria-label="'新增下级 ' + a.name"
-          @click="create(a)"
-        >
-          ＋
-        </button>
+        <button v-if="canAdd(a)" class="link node-action" :aria-label="'新增下级 ' + a.name" @click="create(a)">＋</button>
+        <button class="link node-action" :aria-label="'更多操作 ' + a.name" aria-haspopup="menu" @click="context($event,a,count)"><Ellipsis :size="16" /></button>
+      </div>
+      <div ref="popup" popover="auto" class="node-menu" role="menu" aria-label="节点操作" @keydown="menuKey" @click="popup?.hidePopover()">
+        <template v-if="target">
+          <strong>{{ target.name }}</strong>
+          <button role="menuitem" @click="locate(target)">定位到列表</button>
+          <button v-if="hasChildren && !query" role="menuitem" @click="toggle(target)">{{ collapsed.has(target.code) ? '展开下级' : '折叠下级' }}</button>
+          <button role="menuitem" @click="open(target,'detail')">查看属性与关联</button>
+          <RouterLink role="menuitem" :to="{path:'/governance',query:{tab:'baselines',asset:target.id}}">追溯基线</RouterLink>
+          <template v-if="editor && !historical">
+            <button v-if="canAdd(target)" role="menuitem" @click="create(target)">新增下级{{ label(entity ? 'ENTITY' : kind) }}</button>
+            <template v-if="types.includes(target.type)">
+              <button role="menuitem" @click="locate(target,true)">行内编辑</button>
+              <button role="menuitem" class="retire" @click="open(target,'detail'); retire=true">申请退役</button>
+            </template>
+          </template>
+        </template>
       </div>
     </section>
     <div class="main">
@@ -724,7 +771,7 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
 <style scoped>
 .layout {
   display: grid;
-  grid-template-columns: clamp(215px, 20%, 300px) minmax(0, 1fr);
+  grid-template-columns: clamp(310px, 30%, 450px) minmax(0, 1fr);
   gap: 14px;
   align-items: start;
 }
@@ -745,14 +792,34 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
   display: flex;
   gap: 5px;
   align-items: center;
-  padding: 8px 4px;
-  border-bottom: 1px solid var(--line);
+  padding: 7px 3px 7px calc(var(--indent) + 3px);
+  position: relative;
+  border-radius: 6px;
 }
-.branch:hover,
-.picked {
-  background: var(--selected-surface);
+.branch::before {
+  content: ''; position: absolute; inset: 0 auto 0 4px; width: var(--indent);
+  background: repeating-linear-gradient(to right,transparent 0 6px,#d8dee6 6px 7px,transparent 7px 20px);
 }
+.branch:not(.root)::after {
+  content: ''; position:absolute; left:calc(var(--indent) - 10px); width:12px; border-top:1px solid #d8dee6;
+}
+.branch:hover { background: #f7f8fa; }
+.branch.picked { background: var(--selected-surface); box-shadow: inset 3px 0 var(--action); }
+.fold { flex:none; gap: 3px; }
+.fold[aria-expanded=true] svg:first-child { transform: rotate(90deg); }
+.leaf-icon { color:var(--muted); margin-left:19px; flex:none; }
+.node-action { flex:none; justify-content:center; width:23px; height:28px; }
+.node-action:hover { background:white; border-radius:4px; }
+.node-menu { position:fixed; inset:auto; margin:0; padding:5px; width:210px; max-width:94vw; max-height:calc(100dvh - 16px); border:1px solid var(--line); border-radius:9px; box-shadow:0 6px 24px #19283826; background:white; color:var(--ink); }
+.node-menu strong { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; padding:8px 10px; border-bottom:1px solid var(--line); }
+.node-menu :is(button,a) { display:block; width:100%; padding:9px 10px; background:none; border:0; font:inherit; font-size:14px; text-align:left; color:inherit; border-radius:5px; }
+.node-menu :is(button,a):is(:hover,:focus-visible) { background:var(--selected-surface); color:var(--action); text-decoration:none; }
+.node-menu .retire, .picked .node { color:var(--action); }
+.root .node { font-weight:650; font-size:14px; }
 .node {
+  display:block;
+  color:var(--ink);
+  min-width:0;
   text-align: left;
   flex: 1;
   overflow-wrap: anywhere;

@@ -239,7 +239,7 @@ tr.selected { background: var(--selected-surface); box-shadow: inset 3px 0 0 var
 
 /* ===== 左侧模块导航 ===== */
 .app-shell .quick-rail.side-nav {
-  width: min(284px, 90vw); flex: 0 0 min(284px, 90vw); padding: 10px 8px 22px; display: flex; flex-direction: column; gap: 6px;
+  width: min(288px, 90vw); flex: 0 0 min(288px, 90vw); padding: 0 10px 22px; display: flex; flex-direction: column; gap: 6px;
   background: #fff; border-right: 1px solid var(--line); position: sticky; top: 60px; height: calc(100vh - 60px); overflow-y: auto;
 }
 .nav-mobile-head { display: none; }
@@ -311,4 +311,24 @@ tr.selected { background: var(--selected-surface); box-shadow: inset 3px 0 0 var
 .nav-subtoggle { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; border: 0; background: none; cursor: pointer; text-align: left; font-family: inherit; }
 .nav-subtoggle .nav-chevron { margin-left: auto; }
 .nav-submenu-deep { display: flex; flex-direction: column; gap: 1px; margin: 0 0 3px 8px; padding-left: 8px; border-left: 1px dashed var(--line); }
-.nav-submenu-deep .nav-subitem { padding: 5px 8px; font-size: 12px; }
+.nav-submenu-deep .nav-subitem { padding: 6px 10px; font-size: 13px; }
+.nav-module-toggle { font-size: 14px; font-weight: 600; min-height: 40px; }
+.nav-submenu { margin-left: 16px; padding-left: 13px; border-color: #dadde3; }
+.nav-submenu-deep { margin-left: 14px; padding-left: 14px; border-left: 1px solid #dadde3; }
+.nav-submenu .nav-subitem { position: relative; font-size: 13px; line-height: 21px; }
+.nav-submenu .nav-subitem::before { content: ''; position: absolute; top: 50%; left: -13px; width: 9px; border-top: 1px solid #dadde3; }
+.nav-submenu-deep .nav-subitem::before { left: -14px; }
+.nav-subtoggle { font-weight: 600; color: var(--ink); }
+.nav-subitem[aria-current] { box-shadow: inset 3px 0 var(--action); }
+.rail-size { display: none; }
+@media (min-width:1081px) {
+  .rail-size { display: flex; position: sticky; top: 0; z-index: 2; align-items: center; justify-content: space-between; padding: 7px 4px; background: white; border-bottom: 1px solid var(--line); font-size: 14px; }
+  .rail-size button { color: var(--ink); }
+  .app-shell .quick-rail.side-nav.compact { width: 58px; flex-basis: 58px; padding-inline: 7px; }
+  .compact .rail-size, .compact .nav-module-toggle { justify-content: center; padding-inline: 0; }
+  .compact .rail-size strong, .compact .quick-module, .compact .recent-section, .compact .nav-section-head,
+  .compact .nav-module-toggle span, .compact .nav-chevron, .compact .nav-submenu, .compact .nav-remove, .compact .nav-add-module { display: none; }
+  .compact .modules-section { margin: 0; padding: 0; border: 0; }
+  .compact .nav-module.active .nav-module-toggle { box-shadow: inset 3px 0 var(--action); }
+  .compact + .app-main .workspace { max-width: none; }
+}

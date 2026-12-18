@@ -2,7 +2,7 @@
 import InboxAlert from './InboxAlert.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Bell, Building2, ChevronDown, LogOut, Menu, Plus, X } from 'lucide-vue-next'
+import { Bell, Building2, ChevronDown, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Plus, X } from 'lucide-vue-next'
 import { modules, type NavChild } from './navigation'
 import { api, apiBusy, logout, user } from './api'
 import logo from './cnpc.png?inline'
@@ -14,6 +14,17 @@ interface Shortcut { id: string; label: string; to: string }
 const route = useRoute()
 const router = useRouter()
 const railOpen = ref(false)
+const compact = ref(readStorage('eam.nav.compact', false))
+function setCompact(value: boolean) {
+  compact.value = value
+  try { localStorage.setItem('eam.nav.compact', JSON.stringify(value)) } catch { /* Session only */ }
+}
+function openModule(key: string) {
+  if (compact.value && window.matchMedia('(min-width: 1081px)').matches) {
+    setCompact(false)
+    if (!isExpanded(key)) toggleExpand(key)
+  } else toggleExpand(key)
+}
 const signingOut = ref(false)
 const account = ref<HTMLDetailsElement>()
 const pending = ref<number | null>(null)
@@ -47,7 +58,11 @@ const permitted = (to: string) => {
   const module = destinations.find(d => d.target.fullPath === to)?.module ?? modules.find(m => router.resolve(m.path).path === path)
   return menus.value.includes(module?.key ?? (path.startsWith('/er') || path === '/imports' ? 'modeling' : 'business'))
 }
-const allowedShortcuts = computed(() => shortcuts.value.filter(item => permitted(item.to)))
+const allowedShortcuts = computed(() => shortcuts.value.filter(item => permitted(item.to)).map(item => {
+  if (defaultShortcuts.some(entry => entry.id === item.id)) return item
+  const dest = destinations.find(entry => entry.leaf.to === item.to)
+  return dest ? { ...item, label: dest.leaf.label } : item
+}))
 watch(user, async (actor, _, cleanup) => {
   menus.value = []
   menuError.value = ''
@@ -139,7 +154,7 @@ function removeShortcut(id: string) {
 function addShortcut() {
   const entry = allEntries.value.find(item => item.key === addShortcutKey.value)
   if (!entry) return
-  if (!shortcuts.value.some(item => item.to === entry.to && item.label === entry.label)) {
+  if (!shortcuts.value.some(item => item.to === entry.to)) {
     shortcuts.value = [...shortcuts.value, { id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, label: entry.label, to: entry.to }]
   }
   addShortcutKey.value = ''
@@ -219,7 +234,13 @@ async function signOut() {
 
     <div class="app-body">
       <button v-if="railOpen" class="mobile-scrim" aria-label="关闭导航" @click="railOpen = false"></button>
-      <aside id="side-navigation" class="quick-rail side-nav" :class="{ open: railOpen }">
+      <aside id="side-navigation" class="quick-rail side-nav" :class="{ open: railOpen, compact }">
+        <div class="rail-size">
+          <strong>导航</strong>
+          <button class="icon-button" :aria-label="compact ? '展开侧栏' : '收起侧栏'" :title="compact ? '展开侧栏' : '收起侧栏'" :aria-expanded="!compact" @click="setCompact(!compact)">
+            <PanelLeftOpen v-if="compact" :size="18" /><PanelLeftClose v-else :size="18" />
+          </button>
+        </div>
         <div class="nav-mobile-head"><strong>导航</strong><button class="icon-button" aria-label="关闭导航" @click="railOpen = false"><X :size="18" /></button></div>
 
         <section class="nav-section quick-module">
@@ -240,11 +261,11 @@ async function signOut() {
         </section>
 
         <section class="nav-section modules-section">
-          <div class="nav-section-head"><span>功能模块</span></div>
+          <div class="nav-section-head"><span>全部功能</span></div>
           <nav class="nav-modules" aria-label="功能导航">
             <div v-for="module in visibleModules" :key="module.key" class="nav-module" :class="{ active: active?.module === module }">
               <div class="nav-module-row">
-                <button class="nav-module-link nav-module-toggle" :aria-expanded="isExpanded(module.key)" @click="toggleExpand(module.key)">
+                <button class="nav-module-link nav-module-toggle" :aria-label="module.label" :title="compact ? module.label : undefined" :aria-expanded="(!compact || railOpen) && isExpanded(module.key)" @click="openModule(module.key)">
                   <component :is="module.icon" :size="17" /><span>{{ module.label }}</span>
                   <ChevronDown class="nav-chevron" :class="{ open: isExpanded(module.key) }" :size="14" />
                 </button>
