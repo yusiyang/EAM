@@ -63,13 +63,15 @@ class CoreController {
                   @RequestParam(required = false) String type,
                   @RequestParam(required = false) String types,
                   @RequestParam(required = false) String status,
-                  @RequestParam(required = false) String level) {
+                  @RequestParam(required = false) String level,
+                  @RequestParam(defaultValue = "") String projection) {
         String org = Access.user().orgId();
         String baseline = data.baseline(org, false);
-        List<CoreData.Asset> rows = data.assets(org, baseline, domain == null ? "" : CoreData.domain(domain));
         boolean paged = page != null || pageSize != null || (keyword != null && !keyword.isBlank())
                 || (type != null && !type.isBlank()) || (types != null && !types.isBlank())
                 || (status != null && !status.isBlank()) || (level != null && !level.isBlank());
+        String view = !paged && ("labels".equals(projection) || "summary".equals(projection)) ? projection : "";
+        List<CoreData.Asset> rows = data.assets(org, baseline, domain == null ? "" : CoreData.domain(domain), view);
         if (!paged) return rows;
         java.util.Set<String> allowedTypes = types == null || types.isBlank() ? java.util.Set.of()
                 : java.util.Arrays.stream(types.split(",")).map(String::strip).filter(value -> !value.isBlank())
@@ -184,17 +186,23 @@ class CoreController {
     }
 
     @GetMapping("/modeling/graph")
-    CoreData.Graph graph(@RequestParam(defaultValue = "false") boolean processTree,
-                         @RequestParam(defaultValue = "false") boolean productTree,
-                         @RequestParam(defaultValue = "") String businessView,
-                         @RequestParam(required = false) String baselineId) {
+    Object graph(@RequestParam(defaultValue = "false") boolean processTree,
+                 @RequestParam(defaultValue = "false") boolean productTree,
+                 @RequestParam(defaultValue = "") String businessView,
+                 @RequestParam(required = false) String baselineId,
+                 @RequestParam(defaultValue = "false") boolean compact,
+                 @RequestParam(required = false) String knownBaselineId) {
         String org = Access.user().orgId();
         String baseline = baselineId == null ? data.baseline(org, false) : resourceId(baselineId, "baselineId");
-        var graph = data.graph(org, baseline);
-        if (!businessView.isBlank()) graph = data.businessGraph(graph, businessView);
-        if (productTree) return data.withProductCategories(org, baseline, graph);
-        return processTree ? data.withTaskParents(org, graph) : graph;
+        if (compact && baseline != null && baseline.equals(knownBaselineId)) return ResponseEntity.noContent().build();
+        var graph = data.graph(org, baseline, businessView, compact);
+        if (productTree) graph = data.withProductCategories(org, baseline, graph);
+        else if (processTree) graph = data.withTaskParents(org, graph);
+        if (!compact) return graph;
+        return new GraphView(baseline, graph.nodes(), graph.edges());
     }
+
+    record GraphView(String baselineId, List<CoreData.Asset> nodes, List<CoreData.Edge> edges) {}
 
     record RelationView(String id, String sourceId, String sourceCode, String sourceName, String sourceType,
                         String targetId, String targetCode, String targetName, String targetType, String type,

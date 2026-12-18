@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { init, type EChartsOption } from 'echarts'
+import type { EChartsOption } from 'echarts'
 import { download, errorText, getList, sameId, type Asset, type Draft, type RecordRow } from '../api'
 import { label } from '../ui'
 import Chart from '../Chart.vue'
@@ -14,7 +14,7 @@ async function load() {
   loading.value = true
   errors.value = []
   const jobs = await Promise.allSettled([
-    props.assets.length ? Promise.resolve(props.assets) : getList<Asset>('/modeling/assets'),
+    props.assets.length ? Promise.resolve(props.assets) : getList<Asset>('/modeling/assets?projection=labels'),
     getList<Draft>('/modeling/drafts'), getList<RecordRow>('/governance/baselines'),
   ])
   if (jobs[0].status === 'fulfilled') assets.value = jobs[0].value
@@ -128,9 +128,10 @@ function comparison(rows: Project[]): EChartsOption {
 }
 const height = (rows: Project[]) => Math.max(200,rows.filter(p => p.dated).length*34+85)
 const domainHeight = (rows: Project[]) => Math.max(190,groups(rows).length*58+85)
-function exportReport(rows: Project[], image: boolean) {
+async function exportReport(rows: Project[], image: boolean) {
   exportError.value = ''
   try {
+    const { init } = await import('echarts')
     const title = `${period.value.name}架构建设进度汇报`
     const lines = [title, Object.entries(metrics(rows)).map(([k,v]) => `${k} ${v}`).join('    '),note,...errors.value,
       '业务域进度', ...groups(rows).map(g => `${g.name} · ${g.stats.项目数} 项 · 竣工率 ${g.stats.竣工率} · 资产梳理率 ${percent(g.coverage)} · 逾期 ${g.stats.逾期未竣工} 项`),

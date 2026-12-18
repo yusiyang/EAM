@@ -197,14 +197,30 @@ const orgLabel = computed(() => {
 const assetLink = (item: { id: string }) => `/modeling?asset=${encodeURIComponent(item.id)}`
 const domainName = (domain: string) => domainLabels[domain as keyof typeof domainLabels] || domain
 
+let pendingAt = 0
+let pendingRequest: AbortController | undefined
 async function loadPending() {
-  if (!user.value) { pending.value = null; return }
+  if (!user.value || pendingRequest || Date.now() - pendingAt < 30000) return
+  const request = pendingRequest = new AbortController()
   try {
-    const overview = await api<{ pendingCount?: number }>('/workbench/overview')
-    pending.value = typeof overview.pendingCount === 'number' ? overview.pendingCount : null
-  } catch { pending.value = null }
+    const overview = await api<{ pendingCount: number }>('/workbench/overview', { signal: request.signal })
+    if (request.signal.aborted) return
+    pending.value = overview.pendingCount
+    pendingAt = Date.now()
+  } catch {
+    if (!request.signal.aborted) pending.value = null
+  } finally {
+    if (pendingRequest === request) pendingRequest = undefined
+  }
 }
-onMounted(() => { syncExpanded(); void loadPending() })
+watch(user, () => {
+  pendingRequest?.abort()
+  pendingRequest = undefined
+  pending.value = null
+  pendingAt = 0
+  void loadPending()
+}, { immediate: true })
+onMounted(syncExpanded)
 watch(() => route.fullPath, () => {
   railOpen.value = false
   if (account.value) account.value.open = false

@@ -69,14 +69,15 @@ class ModelWorkspaceTest {
         assertEquals(412,assertThrows(ResponseStatusException.class,()->workspace.restore(draft,id,request)).getStatusCode().value());
         var restored=workspace.restore(draft,id,new ModelWorkspaceController.Capture(2,null));
         assertEquals(3,restored.revision()); assertEquals("原名",restored.name()); assertEquals("DRAFT",restored.status());
-        assertTrue(workspace.space("A").graph().nodes().isEmpty());
+        assertTrue(workspace.space("A", false).graph().nodes().isEmpty());
         assertEquals("PASSED",workspace.validate(draft,3).status());
         workspace.remove(draft,id); assertTrue(workspace.history(draft).isEmpty());
     }
     @Test void scopeRequiresBothHeadquartersAndAdminAndNeverExposesAnotherAuthorsSnapshot(){
         String id=workspace.capture(draft,new ModelWorkspaceController.Capture(1,"阶段一")).id();
         assertEquals(List.of("A"),workspace.spaces());
-        assertThrows(ResponseStatusException.class,()->workspace.space("B"));
+        assertThrows(ResponseStatusException.class,()->workspace.space("B", false));
+        assertThrows(ResponseStatusException.class,()->workspace.space("B", true));
         login("other","A","ADMIN");
         assertEquals(List.of("A","B"),workspace.spaces());
         assertEquals(1,workspace.totals().get(0).drafts());
@@ -85,7 +86,7 @@ class ModelWorkspaceTest {
         assertThrows(ResponseStatusException.class,()->workspace.preview(draft,id));
         login("owner","B","ADMIN");
         assertThrows(ResponseStatusException.class,()->workspace.remove(draft,id));
-        assertThrows(ResponseStatusException.class,()->workspace.space("A"));
+        assertThrows(ResponseStatusException.class,()->workspace.space("A", false));
         login("owner","A","VIEWER");
         assertEquals(403,assertThrows(ResponseStatusException.class,()->workspace.history(draft)).getStatusCode().value());
     }

@@ -33,7 +33,7 @@ const props = defineProps<{
 const emit = defineEmits<{ patch: [data: Data]; bind: [asset: Asset, kind: string] }>()
 const source = useResource<GraphData>({ nodes: [], edges: [] }),
   schemas = useResource<RecordRow[]>([])
-void source.load(() => api('/modeling/graph'))
+void source.load(() => api('/modeling/graph?compact=true'))
 void schemas.load(() => getList('/operations/metamodels'))
 const models = computed(() =>
   schemas.data.value.filter(

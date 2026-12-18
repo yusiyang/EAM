@@ -37,20 +37,25 @@ class Reports {
     public Overview overview(CurrentUser actor) {
         String org = actor.orgId();
         String baseline = data.baseline(org, false);
-        var assets = data.assets(org, baseline, "");
         var changes = governance.changes(actor);
         var domains = new LinkedHashMap<String, Long>();
         for (String domain : DOMAINS) {
             domains.put(domain, 0L);
         }
-        assets.forEach(asset -> domains.merge(asset.domain(), 1L, Long::sum));
+        data.jdbc.query("""
+                SELECT a.domain, COUNT(*) FROM eam_baseline_member m
+                JOIN eam_asset a ON a.org_id=m.org_id AND a.id=m.asset_id
+                WHERE m.org_id=? AND m.baseline_id=? GROUP BY a.domain
+                """, rs -> { domains.put(rs.getString(1), rs.getLong(2)); }, org, baseline);
+        int assetCount = domains.values().stream().mapToInt(Long::intValue).sum();
         var statuses = new LinkedHashMap<String, Long>();
         changes.forEach(change -> statuses.merge(change.status(), 1L, Long::sum));
         long pending = statuses.getOrDefault(Governance.PENDING_REVIEW, 0L);
         if (Governance.canReadAll(actor)) {
             pending += countInReview("eam_import_batch", org) + countInReview("eam_er_import", org);
         }
-        return new Overview(assets.size(), pending, releases.baselines(org).size(), riskCount(org),
+        int baselineCount = data.jdbc.queryForObject("SELECT COUNT(*) FROM eam_baseline WHERE org_id = ?", Integer.class, org);
+        return new Overview(assetCount, pending, baselineCount, riskCount(org),
                 Map.of("assetsByDomain", domains, "changesByStatus", statuses), changes.stream().limit(8).toList(),
                 baseline, org, now());
     }

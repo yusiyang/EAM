@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import * as echarts from 'echarts'
+import type * as echarts from 'echarts'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 const props = withDefaults(defineProps<{ option: echarts.EChartsOption; height?: string; label?: string }>(), {
@@ -10,9 +10,11 @@ const el = ref<HTMLDivElement>()
 let chart: echarts.ECharts | undefined
 let observer: ResizeObserver | undefined
 
-onMounted(() => {
-  if (!el.value) return
-  chart = echarts.init(el.value)
+const loadFailed = ref(false)
+onMounted(async () => {
+  const module = await import('echarts').catch(() => { loadFailed.value = true })
+  if (!module || !el.value) return
+  chart = module.init(el.value)
   chart.setOption(props.option)
   observer = new ResizeObserver(() => chart?.resize())
   observer.observe(el.value)
@@ -26,5 +28,6 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="el" class="chart" :style="{ height }" role="img" :aria-label="label" />
+  <p v-if="loadFailed" role="alert">图表加载失败，请刷新重试。</p>
+  <div v-else ref="el" class="chart" :style="{ height }" role="img" :aria-label="label" />
 </template>

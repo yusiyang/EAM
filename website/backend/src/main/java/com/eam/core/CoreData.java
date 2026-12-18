@@ -52,16 +52,23 @@ class CoreData {
                  OffsetDateTime createdAt, JsonNode details) {}
 
     List<Asset> assets(String org, String baseline, String domain) {
+        return assets(org, baseline, domain, "");
+    }
+
+    List<Asset> assets(String org, String baseline, String domain, String view) {
+        boolean labelsOnly = Set.of("labels", "compare", "templates", "scenarios").contains(view);
         return jdbc.query("""
-                SELECT a.id, a.org_id, a.code, a.domain, a.asset_type, v.asset_name, v.status, v.version_number, v.attributes_json, v.created_at
+                SELECT a.id, a.org_id, a.code, a.domain, a.asset_type, v.asset_name, v.status, v.version_number,
+                    CASE WHEN ? THEN NULL ELSE v.attributes_json END AS attributes_json, v.created_at
                 FROM eam_baseline_member m
                 JOIN eam_asset a ON a.org_id = m.org_id AND a.id = m.asset_id
                 JOIN eam_asset_version v ON v.org_id = m.org_id AND v.asset_id = m.asset_id
                     AND v.version_number = m.version_number
                 WHERE m.org_id = ? AND m.baseline_id = ? AND (? = '' OR a.domain = ?)
+                    AND (NOT ? OR a.asset_type = 'PROCESS')
                 ORDER BY a.domain, a.code, a.id
-                """, this::assetRow,
-                org, baseline, domain, domain);
+                """, (rs, row) -> assetRow(rs, view), labelsOnly, org, baseline, domain, domain,
+                "compare".equals(view) || "processDetails".equals(view));
     }
 
     Asset currentAsset(String org, String assetId) {
@@ -92,9 +99,63 @@ class CoreData {
     }
 
     private Asset assetRow(ResultSet rs, int row) throws SQLException {
+        return assetRow(rs, "");
+    }
+
+    private Asset assetRow(ResultSet rs, String view) throws SQLException {
+        String type = rs.getString("asset_type");
         return new Asset(rs.getString("id"), rs.getString("code"), rs.getString("asset_name"), rs.getString("domain"),
-                rs.getString("asset_type"), rs.getString("status"), rs.getInt("version_number"), rs.getString("org_id"),
-                node(rs.getString("attributes_json")), rs.getObject("created_at", OffsetDateTime.class));
+                type, rs.getString("status"), rs.getInt("version_number"), rs.getString("org_id"),
+                attributes(rs.getString("attributes_json"), type, view), rs.getObject("created_at", OffsetDateTime.class));
+    }
+
+    private static final Set<String> SUMMARY = Set.of("ownerDepartment", "department", "complianceStatus", "合规状态",
+            "businessDomain", "所属业务域", "业务域", "systemType", "应用系统类型", "系统类型", "region", "所属区域", "区域",
+            "branchName", "分支机构", "所属机构");
+    private static final Set<String> DIRECTORY = Set.of("level", "topic", "sourceCode", "streamCode", "orderNo",
+            "parentCode", "parentName", "domainName", "domainCode", "businessDomain", "businessRole", "processKind",
+            "purpose", "definition", "scope", "capability", "capabilities", "inputEntities", "outputEntities",
+            "customers", "channels", "partners");
+    private static final Set<String> LINKS = Set.of("parentCode", "marketClass", "domainName", "domainCode",
+            "businessDomain", "capability", "capabilities", "inputEntities", "outputEntities", "customers", "channels", "partners");
+    private static final Set<String> PROCESS_INDEX = Set.of("owner", "tags", "category", "level", "parentCode", "boundary",
+            "vendor", "location", "businessDomain", "所属业务域", "业务域", "prohibited", "banReason", "complianceLevel");
+
+    JsonNode attributes(String raw, String type, String view) {
+        if (raw == null) return json.createObjectNode();
+        Set<String> keys = switch (view) {
+            case "issues", "summary" -> SUMMARY;
+            case "index" -> "PROCESS".equals(type) ? PROCESS_INDEX : null;
+            case "process" -> "PROCESS".equals(type) ? DIRECTORY : "DOMAIN".equals(type) ? null : LINKS;
+            case "domain", "entity", "capability", "market", "product" -> PRIMARY.get(view).contains(type) ? null : LINKS;
+            default -> null;
+        };
+        if (keys == null) {
+            var values = node(raw);
+            if ("maturity".equals(view) && "PROCESS".equals(type) && values instanceof com.fasterxml.jackson.databind.node.ObjectNode fields) {
+                var flow = fields.remove("flow");
+                fields.put("hasDiagram", flow != null && flow.path("nodes").isArray() && !flow.path("nodes").isEmpty()
+                        && flow.path("edges").isArray() && !flow.path("edges").isEmpty());
+            }
+            return values;
+        }
+        var result = json.createObjectNode();
+        // 跳过未选中的嵌套图形，避免为每个流程构造完整的 JSON 树。
+        try (var parser = json.getFactory().createParser(raw)) {
+            if (parser.nextToken() != com.fasterxml.jackson.core.JsonToken.START_OBJECT) return result;
+            while (parser.nextFieldName() != null) {
+                String key = parser.currentName();
+                parser.nextToken();
+                if (keys.contains(key)) result.set(key, json.readTree(parser));
+                else {
+                    if (keys == DIRECTORY && "flow".equals(key) && parser.isExpectedStartObjectToken()) result.put("hasDiagram", true);
+                    parser.skipChildren();
+                }
+            }
+            return result;
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("Invalid stored attributes", e);
+        }
     }
 
     List<Relation> relations(String org, String source, int version) {
@@ -108,7 +169,16 @@ class CoreData {
     }
 
     Graph graph(String org, String baseline) {
-        var nodes = assets(org, baseline, "");
+        return graph(org, baseline, "", false);
+    }
+
+    Graph graph(String org, String baseline, String businessView, boolean compact) {
+        boolean business = !businessView.isBlank();
+        String projection = compact ? (business ? businessView : "index") : "";
+        var nodes = assets(org, baseline, business ? "BUSINESS" : "", projection);
+        if (compact && Set.of("compare", "processDetails", "templates", "scenarios", "issues").contains(businessView)) {
+            return new Graph(nodes, List.of());
+        }
         var edges = jdbc.query("""
                 SELECT r.id, r.source_id, r.target_id, r.relation_type FROM eam_baseline_member m
                 JOIN eam_relation_version r ON r.org_id = m.org_id AND r.source_id = m.asset_id
@@ -118,18 +188,16 @@ class CoreData {
                 WHERE m.org_id = ? AND m.baseline_id = ? ORDER BY r.source_id, r.target_id, r.relation_type
                 """, (rs, row) -> new Edge(rs.getString("id"), rs.getString("source_id"), rs.getString("target_id"),
                 rs.getString("relation_type")), org, baseline);
-        return new Graph(nodes, edges);
+        var graph = new Graph(nodes, edges);
+        return business ? businessGraph(graph, businessView, compact) : graph;
     }
 
-    Graph businessGraph(Graph graph, String view) {
-        Set<String> primary = switch (view) {
-            case "domain" -> Set.of("DOMAIN");
-            case "entity" -> Set.of("BUSINESS_OBJECT", "ENTITY");
-            case "product" -> Set.of("PRODUCT");
-            case "market" -> Set.of("MARKET");
-            case "capability" -> Set.of("CAPABILITY", "DOMAIN");
-            default -> Set.of();
-        };
+    private static final java.util.Map<String, Set<String>> PRIMARY = java.util.Map.of(
+            "domain", Set.of("DOMAIN"), "entity", Set.of("BUSINESS_OBJECT", "ENTITY"),
+            "product", Set.of("PRODUCT"), "market", Set.of("MARKET"), "capability", Set.of("CAPABILITY", "DOMAIN"));
+
+    Graph businessGraph(Graph graph, String view, boolean compact) {
+        Set<String> primary = PRIMARY.getOrDefault(view, Set.of());
         List<String> referenceKeys = switch (view) {
             case "domain" -> List.of("domainCode", "domainName", "businessDomain");
             case "entity" -> List.of("inputEntities", "outputEntities");
@@ -156,11 +224,12 @@ class CoreData {
         }
         for (var asset : graph.nodes()) {
             if (!ids.contains(asset.id())) continue;
-            if (primary.isEmpty() || !"PROCESS".equals(asset.type())) {
+            boolean marketReference = compact && "market".equals(view) && !focus.contains(asset.id());
+            if (primary.isEmpty() || (!marketReference && !"PROCESS".equals(asset.type()))) {
                 nodes.add(asset);
                 continue;
             }
-            // 保留反向属性引用，关联列表只需要流程标识与名称。
+            // 保留没有正式关系边的反向属性引用。
             var refs = json.createObjectNode();
             for (var key : referenceKeys) {
                 if (asset.attributes().hasNonNull(key)) refs.set(key, asset.attributes().get(key));

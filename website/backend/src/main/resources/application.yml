@@ -16,6 +16,9 @@ spring:
       enabled: true
 server:
   port: ${PORT:8080}
+  compression:
+    enabled: true
+    mime-types: application/json
   error:
     include-message: never
 eam:

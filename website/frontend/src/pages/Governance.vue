@@ -38,6 +38,8 @@ const guide = computed(() => {
   }
 })
 const collection = computed(() => collections.find(item => item === tab.value))
+const openedLedger = ref(false)
+watch(collection, () => { openedLedger.value = false })
 const changeId = computed(() => typeof route.query.change === 'string' ? route.query.change : '')
 const baselineId = computed(() => typeof route.query.baseline === 'string' ? route.query.baseline : '')
 const assetFilter = computed(() => typeof route.query.asset === 'string' ? route.query.asset : '')
@@ -160,7 +162,7 @@ async function restore(asset: Asset) {
   </header>
   <template v-if="collection === 'compliance-runs' || collection === 'remediations'">
     <GovernanceMonitor :key="collection" :tasks="collection==='remediations'" />
-    <details class="expand-record"><summary>手工登记与历史台账</summary><Operations :key="collection" :collection="collection" /></details>
+    <details :key="collection" class="expand-record" @toggle="openedLedger = true"><summary>手工登记与历史台账</summary><Operations v-if="openedLedger" :collection="collection" /></details>
   </template>
   <template v-else-if="collection">
     <Operations :key="collection" :collection="collection" />

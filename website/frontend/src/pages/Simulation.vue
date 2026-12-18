@@ -283,7 +283,7 @@ async function refresh() {
   })
   try {
     if (tab.value === 832 && canRun.value)
-      [assets.value, projects.value] = await Promise.all([getList<Asset>('/modeling/assets'), getList<RecordRow>('/projects')])
+      [assets.value, projects.value] = await Promise.all([getList<Asset>('/modeling/assets?projection=labels'), getList<RecordRow>('/projects')])
     if ([832, 837, 842, 847, 852].includes(tab.value) && editor.value) changes.value = await getList('/governance/changes')
   } catch (e) {
     error.value = errorText(e)

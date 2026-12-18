@@ -28,8 +28,8 @@ if(scoped) void spaces.load(async()=>{
 function load() {
   const key=org.value
   return graph.load(async()=>{
-    if(!scoped)return api<GraphData>('/modeling/graph')
-    const result=await api<{graph:GraphData;created:Record<string,string>;drafts:number}>(`${root}/${segment(key)}`)
+    if(!scoped)return api<GraphData>(props.tab === '803' ? '/modeling/graph' : '/modeling/graph?compact=true')
+    const result=await api<{graph:GraphData;created:Record<string,string>;drafts:number}>(`${root}/${segment(key)}${props.tab === '738' ? '' : '?compact=true'}`)
     if(key===org.value){created.value=result.created;draftCount.value=result.drafts}
     return result.graph
   })

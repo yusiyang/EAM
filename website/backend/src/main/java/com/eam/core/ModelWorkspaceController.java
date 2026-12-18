@@ -53,7 +53,7 @@ class ModelWorkspaceController {
 
     @GetMapping("/spaces/{org}")
     @Transactional(readOnly = true)
-    public View space(@PathVariable String org) {
+    public View space(@PathVariable String org, @RequestParam(defaultValue = "false") boolean compact) {
         var actor = Access.user();
         if (!actor.orgId().equals(org) && !global(actor)) throw error(FORBIDDEN, "Organization outside scope");
         var baseline = data.baseline(resourceId(org, "org"), false);
@@ -64,7 +64,7 @@ class ModelWorkspaceController {
                 WHERE v.org_id=? AND b.baseline_id=? GROUP BY v.asset_id
                 """, rs -> { created.put(rs.getString(1), rs.getObject(2, OffsetDateTime.class)); }, org, baseline);
         int count = data.jdbc.queryForObject("SELECT COUNT(*) FROM eam_draft WHERE org_id=? AND status='DRAFT'", Integer.class, org);
-        return new View(data.graph(org, baseline), created, count);
+        return new View(data.graph(org, baseline, "", compact), created, count);
     }
 
     record Initial(Modeling.NewDraft draft, List<Modeling.EditRelation> relations, Integer baseVersion) {}

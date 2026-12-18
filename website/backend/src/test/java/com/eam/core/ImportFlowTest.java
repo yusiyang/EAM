@@ -43,6 +43,23 @@ class ImportFlowTest {
     @Autowired ObjectMapper json;
 
     @Test
+    void compactGraphSkipsNestedDiagramsAndKeepsReferencesAndEditableProperties() {
+        var data = new CoreData(null, json);
+        var raw = """
+                {"level":"L3","flow":{"nodes":[{}],"edges":[{}]},"domainName":"信贷","inputEntities":["E"],"notes":"备注"}
+                """;
+        var process = data.attributes(raw, "PROCESS", "process");
+        assertThat(process.path("level").asText()).isEqualTo("L3");
+        assertThat(process.path("hasDiagram").asBoolean()).isTrue();
+        assertThat(process.has("flow")).isFalse();
+        assertThat(process.path("inputEntities").get(0).asText()).isEqualTo("E");
+        assertThat(data.attributes(raw, "PROCESS", "domain").path("domainName").asText()).isEqualTo("信贷");
+        assertThat(data.attributes(raw, "PROCESS", "maturity").path("hasDiagram").asBoolean()).isTrue();
+        assertThat(data.attributes(raw, "ENTITY", "entity")).isEqualTo(data.node(raw));
+        assertThat(data.attributes(raw, "PROCESS", "")).isEqualTo(data.node(raw));
+    }
+
+    @Test
     void businessViewKeepsLinkedAndAttributeReferencedProcessesWithoutTheirDiagrams() {
         var data = new CoreData(null, json);
         var domain = new CoreData.Asset("d", "D", "信贷", "BUSINESS", "DOMAIN", "ACTIVE", 1, "o", json.createObjectNode(), null);
@@ -52,12 +69,19 @@ class ImportFlowTest {
                 json.valueToTree(Map.of("domainName", "信贷", "flow", "diagram")), null);
         var edge = new CoreData.Edge("r", "p", "d", "PART_OF");
         var graph = new CoreData.Graph(java.util.List.of(domain, linked, referenced), java.util.List.of(edge));
-        var result = data.businessGraph(graph, "domain");
+        var result = data.businessGraph(graph, "domain", true);
         assertThat(result.nodes()).extracting(CoreData.Asset::id).containsExactly("d", "p", "q");
         assertThat(result.edges()).containsExactly(edge);
         assertThat(result.nodes().get(2).attributes().path("domainName").asText()).isEqualTo("信贷");
         assertThat(result.nodes()).noneMatch(a -> a.attributes().has("flow"));
-        assertThat(data.businessGraph(graph, "process")).isEqualTo(graph);
+        assertThat(data.businessGraph(graph, "process", false)).isEqualTo(graph);
+        var market = new CoreData.Asset("m", "M", "个人客户", "BUSINESS", "MARKET", "ACTIVE", 1, "o",
+                json.valueToTree(Map.of("marketClass", "客户")), null);
+        var product = new CoreData.Asset("a", "A", "贷款", "BUSINESS", "PRODUCT", "ACTIVE", 1, "o",
+                json.valueToTree(Map.of("customers", "M", "notes", "备注")), null);
+        var catalog = data.businessGraph(new CoreData.Graph(java.util.List.of(domain, market, product), java.util.List.of()), "market", true);
+        assertThat(catalog.nodes()).extracting(CoreData.Asset::id).containsExactly("m", "a");
+        assertThat(catalog.nodes().get(1).attributes().has("notes")).isFalse();
     }
 
     @Test
@@ -209,6 +233,24 @@ class ImportFlowTest {
                 .param("baselineId", published.path("publishedBaselineId").asText())
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin)));
         assertThat(processes.path("nodes").findValuesAsText("name")).contains("制定外汇交易管理制度");
+        JsonNode compact = node(mvc.perform(get(API + "/modeling/graph").param("businessView", "compare").param("compact", "true")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin)));
+        assertThat(compact.path("baselineId")).isEqualTo(published.path("publishedBaselineId"));
+        assertThat(compact.path("nodes").findValuesAsText("name")).contains("制定外汇交易管理制度");
+        for (var row : compact.path("nodes")) {
+            assertThat(row.path("type").asText()).isEqualTo("PROCESS");
+            assertThat(row.path("attributes").isEmpty()).isTrue();
+        }
+        mvc.perform(get(API + "/modeling/graph").param("businessView", "compare").param("compact", "true")
+                .param("knownBaselineId", compact.path("baselineId").asText()).header(HttpHeaders.AUTHORIZATION, "Bearer " + admin))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isNoContent());
+        JsonNode details = node(mvc.perform(get(API + "/modeling/graph").param("businessView", "processDetails").param("compact", "true")
+                .param("baselineId", compact.path("baselineId").asText()).header(HttpHeaders.AUTHORIZATION, "Bearer " + admin)));
+        var expected = json.createArrayNode();
+        for (var asset : processes.path("nodes")) if ("PROCESS".equals(asset.path("type").asText())) expected.add(asset);
+        assertThat(details.path("nodes")).isEqualTo(expected);
+        JsonNode summary = node(mvc.perform(get(API + "/workbench/overview").header(HttpHeaders.AUTHORIZATION, "Bearer " + admin)));
+        assertThat(summary.path("assetCount").asInt()).isEqualTo(graph.path("nodes").size());
         var products = new java.util.HashMap<String, String>();
         for (var asset : tree.path("nodes")) {
             String tier = asset.path("attributes").path("productTier").asText();

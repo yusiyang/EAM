@@ -57,7 +57,7 @@ watch([open, mode], async (_, __, onCleanup) => {
   onCleanup(() => { stale = true })
   const paths = new Map<string, Promise<RecordRow[]>>()
   for (const field of schema.value) {
-    const path = sources[field.name] || (field.type === 'ID' ? '/modeling/assets' : '')
+    const path = sources[field.name] || (field.type === 'ID' ? '/modeling/assets?projection=labels' : '')
     if (!path || props.context?.[field.name] != null) continue
     if (!paths.has(path)) paths.set(path, getList<RecordRow>(path).catch(() => []))
     const items = await paths.get(path)

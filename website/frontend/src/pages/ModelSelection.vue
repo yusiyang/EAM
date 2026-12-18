@@ -12,7 +12,7 @@ const router = useRouter(),
   failure = ref('')
 const assets = useResource<GraphData>({ nodes: [], edges: [] }),
   tests = useResource<RecordRow[]>([])
-void assets.load(() => api('/modeling/graph'))
+void assets.load(() => api('/modeling/graph?compact=true'))
 void tests.load(() => getList('/operations/tech-compatibility'))
 const systems = computed(() => assets.data.value.nodes.filter((a) => a.domain === 'APPLICATION' && a.type === 'SYSTEM'))
 function chooseSystem() {

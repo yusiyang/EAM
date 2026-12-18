@@ -71,11 +71,11 @@ async function reload() {
     gates.load(() => all('/operations/project-gates')),
     archives.load(() => all('/operations/project-closeouts')),
     changes.load(() => getList('/governance/changes')),
-    assets.load(() => getList('/modeling/assets')),
+    assets.load(() => getList('/modeling/assets?projection=labels')),
     ledger.load(() => api('/project-details')),
   ])
 }
-watch(active, reload, { immediate: true })
+void reload()
 const current = computed(() => projects.data.value.find((p) => sameId(p.id, selected.value)))
 const profiles = computed(
   () =>

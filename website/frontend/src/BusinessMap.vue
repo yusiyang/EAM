@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { ChevronRight, Ellipsis, FileText, Folder, FolderOpen } from 'lucide-vue-next'
 import { useRoute, useRouter } from 'vue-router'
 import { api, errorText, isData, segment, type Asset, type GraphData, type Data, type Draft } from './api'
@@ -274,11 +274,36 @@ const columns = computed(() => {
   return keys.map((k) => fields.find((f) => f.key === k)!).filter(Boolean)
 })
 const collator = new Intl.Collator('zh', { numeric: true })
+const compactProcess = process && !!props.graph.baselineId
+const fullProcesses = shallowRef<Map<string, Asset>>()
+const fetchingList = ref(false)
+const listRequest = new AbortController()
+async function readFullProcesses() {
+  if (!compactProcess || fullProcesses.value || fetchingList.value) return
+  fetchingList.value = true
+  failure.value = ''
+  try {
+    const result = await api<GraphData>(`/modeling/graph?businessView=processDetails&compact=true&baselineId=${segment(props.graph.baselineId!)}`, {
+      signal: listRequest.signal, timeout: 90000,
+    })
+    fullProcesses.value = new Map(result.nodes.map(a => [String(a.id), a]))
+  } catch (e) {
+    failure.value = errorText(e)
+  } finally {
+    fetchingList.value = false
+  }
+}
+watch(filter, value => { if (value.trim()) void readFullProcesses() })
+async function exportList() {
+  await readFullProcesses()
+  if (compactProcess && !fullProcesses.value) return
+  saveJson(label(kind) + '清单', exportRows.value.map(a => fullProcesses.value?.get(String(a.id)) ?? a))
+}
 const list = computed(() => {
   const set = selected.value ? subtree(selected.value) : null
   const val = (a: Asset) => String(a[sort.value] ?? a.attributes[sort.value] ?? '')
   return scope.value
-    .filter((a) => (!set || set.has(a)) && matches([a.name, a.code, a.attributes], filter.value))
+    .filter((a) => (!set || set.has(a)) && matches([a.name, a.code, fullProcesses.value?.get(String(a.id))?.attributes ?? a.attributes], filter.value))
     .sort((a, b) => collator.compare(val(a), val(b)) * (reverse.value ? -1 : 1))
 })
 watch([filter, sort, category, selected], () => {
@@ -363,7 +388,18 @@ const network = computed(() => {
 })
 const drawing = ref(false)
 let serial = 0
-async function open(a?: Asset, mode: 'row' | 'tree' | 'detail' = 'tree') {
+const original = shallowRef<Data>()
+const detailPending = computed(() => sourceLoading.value || (!!active.value && !original.value))
+let detailRequest: AbortController | undefined
+onBeforeUnmount(() => {
+  serial++
+  detailRequest?.abort()
+  listRequest.abort()
+})
+async function open(a?: Asset, mode: 'row' | 'tree' | 'detail' = 'tree', changes?: Data) {
+  detailRequest?.abort()
+  detailRequest = undefined
+  original.value = undefined
   if (mode === 'tree' && viewport.value && window.matchMedia('(min-width: 861px)').matches) {
     const layout = viewport.value.closest('.business-layout')
     if (layout && layout.getBoundingClientRect().top < 60) layout.scrollIntoView()
@@ -382,18 +418,38 @@ async function open(a?: Asset, mode: 'row' | 'tree' | 'detail' = 'tree') {
   type.value = a.type
   name.value = a.name
   code.value = a.code
-  form.value = JSON.parse(JSON.stringify(a.attributes))
+  if (compactProcess && a.type === 'PROCESS') {
+    sourceLoading.value = true
+    form.value = {}
+    const request = detailRequest = new AbortController()
+    try {
+      const asset = fullProcesses.value?.get(String(a.id)) ?? await api<Asset>(
+        `/modeling/assets/${segment(a.id)}?version=${segment(a.version)}`, { signal: request.signal })
+      if (serial !== ticket) return
+      original.value = asset.attributes
+      form.value = structuredClone(asset.attributes)
+    } catch (e) {
+      if (serial === ticket) {
+        failure.value = errorText(e)
+        sourceLoading.value = false
+      }
+      return
+    }
+  } else {
+    original.value = a.attributes
+    form.value = JSON.parse(JSON.stringify(a.attributes))
+  }
+  if (changes) Object.assign(form.value, changes)
   if (a.type === 'PROCESS' && !hasFlow(form.value.flow) && !props.historical) {
     sourceLoading.value = true
     try {
-      const attrs = await processModel(a, false)
+      const attrs = await processModel({ ...a, attributes: original.value }, false, detailRequest?.signal)
       if (serial === ticket && attrs.flow) form.value = { ...form.value, flow: attrs.flow }
     } catch (e) {
       if (serial === ticket) failure.value = errorText(e)
-    } finally {
-      if (serial === ticket) sourceLoading.value = false
     }
   }
+  if (serial === ticket) sourceLoading.value = false
 }
 watch(
   () => route.query.asset,
@@ -403,7 +459,7 @@ watch(
     void open(
       a ||
         (process
-          ? all.value.find((a) => a.attributes.flow) || all.value[0]
+          ? all.value.find((a) => a.attributes.flow || a.attributes.hasDiagram) || all.value[0]
           : props.relations || ['PRODUCT', 'CAPABILITY'].includes(kind)
             ? all.value[0]
             : undefined),
@@ -468,15 +524,13 @@ function move(p?: Asset) {
       ['level', 'productTier'].some((k) => attrs[k] && attrs[k] !== item.attributes[k])
     )
       throw new Error('移动会改变下级层次，请先调整子节点。')
-    void open(item, 'detail')
-    form.value = { ...form.value, ...attrs }
+    void open(item, 'detail', attrs)
   } catch (e) {
     failure.value = errorText(e)
   }
 }
-function outgoing(row: Draft, base: Asset | undefined, values: Data) {
+function outgoing(row: Draft, base: Asset | undefined, values: Data, before: Data) {
   let links: Data[] = (row.relations || []).map((r) => ({ ...r }))
-  const before = base?.attributes || {}
   const attach = (a: Asset, key: string, relation = 'RELATES_TO') => {
     if (!links.some((l) => l.relationKey === key && String(l.targetId) === String(a.id)))
       links.push({ targetId: a.id, type: relation, relationKey: key })
@@ -542,7 +596,8 @@ function outgoing(row: Draft, base: Asset | undefined, values: Data) {
   return links
 }
 async function save() {
-  if (!props.editor || busy.value || !name.value.trim() || !code.value.trim()) return
+  if (!props.editor || busy.value || detailPending.value || !name.value.trim() || !code.value.trim()) return
+  const before = original.value || {}
   busy.value = true
   failure.value = ''
   partial.value = ''
@@ -555,7 +610,7 @@ async function save() {
       : await draft(type.value, code.value.trim(), title, values)
     partial.value = String(row.id)
     if (base && String(row.baseVersion) !== String(base.version)) throw new Error('生效版本已变化，请刷新后核对。')
-    const relations = outgoing(row, base, values)
+    const relations = outgoing(row, base, values, before)
     if (base || relations.length)
       await api(`/modeling/drafts/${segment(row.id)}`, {
         method: 'PATCH',
@@ -578,9 +633,10 @@ const processProperties = computed(() => {
   const a = active.value
   if (!a || !process) return []
   const parent = index.value.parent.get(a)
-  return [['编码', a.code], ['层级', a.type === 'DOMAIN' ? 'L1' : a.attributes.level],
-    ['上级', parent?.name], ['所属领域', a.attributes.domainName],
-    ...fields.value.filter(f => !['level', 'parentCode', 'processKind'].includes(f.key)).map(f => [f.label, a.attributes[f.key]])]
+  const attrs = original.value ?? a.attributes
+  return [['编码', a.code], ['层级', a.type === 'DOMAIN' ? 'L1' : attrs.level],
+    ['上级', parent?.name], ['所属领域', attrs.domainName],
+    ...fields.value.filter(f => !['level', 'parentCode', 'processKind'].includes(f.key)).map(f => [f.label, attrs[f.key]])]
     .filter(([, value]) => value != null && value !== '')
 })
 const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY', 'PRODUCT'].includes(kind))
@@ -619,7 +675,8 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
     >
       批量调整范围 · {{ checked.length }}
     </button>
-    <button class="button" :disabled="!exportRows.length" @click="saveJson(label(kind) + '清单', exportRows)">
+    <span v-if="fetchingList" role="status">正在读取完整流程属性…</span>
+    <button class="button" :disabled="fetchingList || !exportRows.length" @click="exportList">
       导出{{ checked.length ? '选中' : '筛选' }}清单 · {{ exportRows.length }}
     </button>
     <button v-if="['CAPABILITY', 'DOMAIN'].includes(kind)" class="button" @click="chart = !chart">
@@ -718,7 +775,7 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
         <button
           v-if="editor && ((process && active.type === 'PROCESS' && hasDiagram) || showForm || relations)"
           class="button primary"
-          :disabled="busy || sourceLoading"
+          :disabled="busy || detailPending"
           @click="save"
         >
           保存草稿并进入评审
@@ -812,7 +869,7 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
                       :aria-label="'选择' + a.name"
                     />
                     <template v-if="inline && active === a"
-                      ><button class="link" :disabled="busy || sourceLoading" @click="save">存草稿</button
+                      ><button class="link" :disabled="busy || detailPending" @click="save">存草稿</button
                       ><button class="link" @click="open(selected)">取消</button></template
                     >
                     <button v-else-if="editor" class="link" @click="open(a, 'row')">编辑</button
@@ -830,7 +887,7 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
                   <td v-for="c in columns" :key="c.key">
                     <template
                       v-if="
-                        inline && active === a && !['parentName', 'parentCode', 'productTier', 'level'].includes(c.key)
+                        inline && active === a && !detailPending && !['parentName', 'parentCode', 'productTier', 'level'].includes(c.key)
                       "
                       ><select v-if="c.options" v-model="form[c.key]" @click.stop :aria-label="c.label">
                         <option v-for="v in c.options" :key="v">{{ v }}</option></select
@@ -868,13 +925,14 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
     <div class="main">
       <label class="field">编码<input v-model.trim="code" :disabled="!!active || !editor" /></label
       ><label class="field">名称<input v-model="name" :disabled="!editor" /></label>
-      <FieldEditor v-model="form" :fields="fields" :suggestions="suggestions" :disabled="!editor" />
+      <p v-if="sourceLoading" role="status">正在读取流程详情…</p>
+      <FieldEditor v-else-if="!detailPending" v-model="form" :fields="fields" :suggestions="suggestions" :disabled="!editor" />
       <p v-if="failure" class="inline-error" role="alert">{{ failure }}</p>
       <RouterLink v-if="partial && !busy" class="link" :to="{ path: '/modeling', query: { draft: partial } }"
         >草稿已创建，更新未确认，请核对草稿</RouterLink
       >
       <div v-if="editor" class="button-row">
-        <button class="button primary" :disabled="!code || !name.trim() || busy || sourceLoading" @click="save">
+        <button class="button primary" :disabled="!code || !name.trim() || busy || detailPending" @click="save">
           保存草稿并进入评审</button
         ><button v-if="active" class="button" @click="retire = !retire">申请退役</button>
       </div>
@@ -891,7 +949,7 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
         </div>
         <details>
           <summary>基线原始属性</summary>
-          <RecordData :value="active.attributes" />
+          <RecordData v-if="original" :value="original" />
         </details>
       </template>
     </div>

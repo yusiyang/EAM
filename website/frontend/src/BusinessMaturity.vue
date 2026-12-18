@@ -26,7 +26,7 @@ function evaluate(name: string, assets: Asset[]) {
           return has(v.purpose, v.definition, v.scope, v.department || v.departments)
         case 1:
           return (
-            isData(v.flow) &&
+            v.hasDiagram === true || isData(v.flow) &&
             Array.isArray(v.flow.nodes) &&
             v.flow.nodes.length &&
             Array.isArray(v.flow.edges) &&

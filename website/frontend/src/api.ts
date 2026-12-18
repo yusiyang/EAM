@@ -6,7 +6,24 @@ export type Domain = 'BUSINESS' | 'APPLICATION' | 'DATA' | 'TECHNOLOGY' | 'INTEG
 export interface User { id: Id; username: string; displayName: string; role: string; orgId: Id; permissions?: string[] }
 export interface Asset extends Data { id: Id; code: string; name: string; domain: Domain; type: string; status: string; version: Id; orgId: Id; attributes: Data }
 export interface Edge { id: Id; sourceId: Id; targetId: Id; type: string }
-export interface GraphData { nodes: Asset[]; edges: Edge[] }
+export interface GraphData { nodes: Asset[]; edges: Edge[]; baselineId?: string }
+const graphCache = new Map<string, GraphData>()
+export async function loadGraph(query: string, options: { refresh?: boolean; signal?: AbortSignal } = {}) {
+  const session = token
+  const key = JSON.stringify([user.value?.orgId, user.value?.id, query])
+  const previous = options.refresh ? undefined : graphCache.get(key)
+  const params = new URLSearchParams(query)
+  params.set('compact', 'true')
+  if (previous?.baselineId) params.set('knownBaselineId', previous.baselineId)
+  const response = await api<GraphData | undefined>(`/modeling/graph?${params}`, { signal: options.signal, timeout: 90000 })
+  const graph = response ?? previous!
+  if (session === token && graph.baselineId && !options.signal?.aborted) {
+    graphCache.delete(key)
+    graphCache.set(key, graph)
+    if (graphCache.size > 6) graphCache.delete(graphCache.keys().next().value!)
+  }
+  return graph
+}
 export interface Draft extends Data { id: Id; assetId?: Id; revision: number; domain: Domain; type: string; code: string; name: string; attributes: Data; status: string; relations?: Edge[] }
 export interface RecordRow extends Data { id: Id; code?: string; name?: string; status?: string; description?: string; data?: Data; revision?: number; updatedAt?: string }
 export interface Overview { assetCount: number; pendingCount: number; baselineCount: number; riskCount: number; counts?: Data; recent?: RecordRow[]; asOf?: string }
@@ -23,6 +40,7 @@ let token = sessionStorage.getItem('eam.session') || ''
 let expired: (() => void) | undefined
 export function onSessionExpired(callback: () => void) { expired = callback }
 export function clearSession() {
+  graphCache.clear()
   token = ''
   user.value = null
   sessionStorage.removeItem('eam.session')
@@ -96,6 +114,7 @@ export async function restoreSession() {
 }
 export async function login(username: string, password: string) {
   const result = await api<{ token: string; user: User }>('/session/login', { method: 'POST', body: { username, password } })
+  graphCache.clear()
   token = result.token
   user.value = result.user
   sessionStorage.setItem('eam.session', token)

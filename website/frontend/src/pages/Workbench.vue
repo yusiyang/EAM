@@ -20,7 +20,7 @@ async function load(){
   if(!risk&&tab.value!=='progress')return
   busy.value=true
   try {
-    const result=await Promise.all([getList<RecordRow>(risk?'/operations/risks':'/projects'),risk?[]:getList<RecordRow>('/governance/changes'),getList<Asset>('/modeling/assets')])
+    const result=await Promise.all([getList<RecordRow>(risk?'/operations/risks':'/projects'),risk?[]:getList<RecordRow>('/governance/changes'),getList<Asset>('/modeling/assets?projection=summary')])
     if(turn===ticket){records.value=result[0];changes.value=result[1];assets.value=result[2]}
   }catch(e){if(turn===ticket)failure.value=errorText(e)}finally{if(turn===ticket)busy.value=false}
 }

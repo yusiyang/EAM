@@ -54,7 +54,7 @@ async function load() {
       key === 'summary' ? api<Overview>('/reporting/summary') : undefined,
       key === 'progress' ? getList<RecordRow>('/governance/changes') : [],
       needAssets ? getList<RecordRow>('/operations/risks') : [],
-      needAssets ? getList<Asset>('/modeling/assets') : [],
+      needAssets ? getList<Asset>('/modeling/assets?projection=summary') : [],
       endpoints[key] ? getList<RecordRow>(endpoints[key]) : [],
     ])
     if (request !== generation) return

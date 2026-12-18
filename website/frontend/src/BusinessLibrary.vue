@@ -145,10 +145,8 @@ async function view(row: RecordRow) {
         missing.push(String(value))
         continue
       }
-      const asset =
-        v && /^\d+$/.test(v) && String(a.version) !== v
-          ? await api<Asset>(`/modeling/assets/${segment(a.id)}?version=${v}`)
-          : a
+      const version = v && /^\d+$/.test(v) ? v : a.version
+      const asset = await api<Asset>(`/modeling/assets/${segment(a.id)}?version=${segment(version)}`)
       if (!props.scenario && asset.type !== d.templateType) {
         missing.push(String(value))
         continue

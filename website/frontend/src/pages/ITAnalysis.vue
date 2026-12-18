@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import Pagination from '../Pagination.vue'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { api, type Asset, type Domain, type GraphData } from '../api'
+import { api, loadGraph, type Asset, type Domain, type GraphData } from '../api'
 import { label, useResource } from '../ui'
 import ResourceState from '../ResourceState.vue'
 import Topology from '../Topology.vue'
@@ -11,8 +11,20 @@ import LineageExplorer from '../LineageExplorer.vue'
 const props = defineProps<{ domain: Domain; tab: number; types: string[]; mode: 'graph' | 'review' | 'lineage' }>()
 const route = useRoute()
 const { data, busy, error, load } = useResource<GraphData>({ nodes: [], edges: [] })
-const reload = () => load(() => api<GraphData>('/modeling/graph'))
-void reload()
+const request = new AbortController()
+onBeforeUnmount(() => request.abort())
+function read(refresh: boolean) {
+  const signal = request.signal
+  return load(async () => {
+    if (props.mode === 'review' && ![410, 457, 462].includes(props.tab)) {
+      const nodes = await api<Asset[]>(`/modeling/assets?domain=${props.domain}`, { signal })
+      return { nodes, edges: [] }
+    }
+    return loadGraph('', { signal, refresh })
+  })
+}
+const reload = () => read(true)
+void read(false)
 const assets = computed(() => new Map(data.value.nodes.map(a => [String(a.id), a])))
 const focus = ref(String(route.query.asset || ''))
 const direction = ref('both'), depth = ref([437, 447, 582].includes(props.tab) ? 2 : 1)

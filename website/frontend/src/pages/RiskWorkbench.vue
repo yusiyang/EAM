@@ -152,7 +152,7 @@ async function inspect(r: Risk) {
       if (current === ticket) tasks.value = linked
       for (const t of linked) await audit('remediations',t)
     }),
-    r.data?.assetId ? api<GraphData>('/modeling/graph').then(graph => { if (current === ticket) links.value = impact(graph,String(r.data?.assetId)) }) : undefined,
+    r.data?.assetId ? api<GraphData>('/modeling/graph?compact=true').then(graph => { if (current === ticket) links.value = impact(graph,String(r.data?.assetId)) }) : undefined,
   ])
   if (current !== ticket) return
   history.value = events.sort((a,b) => Date.parse(String(a.occurredAt))-Date.parse(String(b.occurredAt)))

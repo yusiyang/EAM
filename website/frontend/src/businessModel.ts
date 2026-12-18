@@ -114,9 +114,9 @@ export async function draft(type: string, code: string, name: string, attributes
 export function hasFlow(value: unknown) {
   return isData(value) && Array.isArray(value.nodes) && value.nodes.length > 0 && Array.isArray(value.edges)
 }
-export async function processModel(a: Asset, historical: boolean) {
+export async function processModel(a: Asset, historical: boolean, signal?: AbortSignal) {
   if (historical || hasFlow(a.attributes.flow)) return a.attributes
-  const rows = await api<Data[]>(`/modeling/assets/${segment(a.id)}/process-diagrams`)
+  const rows = await api<Data[]>(`/modeling/assets/${segment(a.id)}/process-diagrams`, { signal })
   const flow = importedFlow(rows)
   return flow ? { ...a.attributes, flow } : a.attributes
 }

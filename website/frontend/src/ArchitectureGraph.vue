@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
-import { api, BASE, download, errorText, sameId, user, type Asset, type GraphData } from './api'
+import { api, BASE, download, errorText, loadGraph, sameId, user, type Asset, type GraphData } from './api'
 import { domainLabels, label, matches, useResource } from './ui'
 import Topology from './Topology.vue'
 import ResourceState from './ResourceState.vue'
@@ -19,8 +19,8 @@ async function sync() {
   if (document.hidden || busy.value) return
   const version = ++generation
   try {
-    const graph = await api<GraphData>('/modeling/graph')
-    if (version === generation && JSON.stringify(graph) !== JSON.stringify(data.value)) data.value = graph
+    const graph = await loadGraph('')
+    if (version === generation) data.value = graph
     if (version === generation) error.value = ''
   } catch (e) {
     if (version === generation) message.value = '自动刷新失败，当前为上次结果 · ' + errorText(e)
@@ -136,7 +136,7 @@ const domain = ref(''),
 function reload() {
   generation++
   message.value = ''
-  return load(() => api<GraphData>('/modeling/graph'))
+  return load(() => loadGraph('', { refresh: true }))
 }
 watch(() => props.refresh, reload, { immediate: true })
 const assets = computed(() => new Map(data.value.nodes.map((node) => [String(node.id), node])))

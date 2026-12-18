@@ -57,7 +57,7 @@ async function open(row?: RecordRow, detail?: Data) {
   error.value = ''
   dialog.value?.showModal()
   try {
-    assets.value = await getList<Asset>('/modeling/assets')
+    assets.value = await getList<Asset>('/modeling/assets?projection=labels')
   } catch (e) {
     error.value = errorText(e)
   }

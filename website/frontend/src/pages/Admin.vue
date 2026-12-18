@@ -127,10 +127,12 @@ const tab = ref(tabs.find((item) => item.key === route.query.tab)?.key || 'users
   open = ref(false),
   busy = ref(false),
   failure = ref('')
+const openedLedger = ref(false)
+watch(tab, () => { openedLedger.value = false })
 const admin = computed(() => user.value?.role === 'ADMIN')
 const form = reactive({ username: '', displayName: '', password: '', role: 'VIEWER' })
 const reload = () =>
-  ['users', 'roles'].includes(tab.value)
+  tab.value === 'roles'
     ? loadUsers.load(() => getList('/admin/users'))
     : tab.value === 'jobs'
       ? jobs.load(() => getList('/admin/jobs'))
@@ -205,9 +207,9 @@ async function save() {
       @edit="startEdit"
       @changed="reload"
     />
-    <details v-if="tab === 'config' || tab === 'message'" class="panel padded">
+    <details v-if="tab === 'config' || tab === 'message'" :key="tab" class="panel padded" @toggle="openedLedger = true">
       <summary>{{ tab === 'config' ? '原有配置台账与审批' : '原有通知台账与审批' }}</summary>
-      <Operations :key="tab" :collection="tab === 'config' ? 'admin-config' : 'admin-notifications'" />
+      <Operations v-if="openedLedger" :collection="tab === 'config' ? 'admin-config' : 'admin-notifications'" />
     </details>
     <section v-else-if="tab === 'jobs'" class="panel">
       <div class="panel-heading">

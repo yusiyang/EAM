@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { init, type ECharts, type EChartsOption } from 'echarts'
+import type { ECharts, EChartsOption } from 'echarts'
 import { charts, text, percent, type Summary } from './cockpit'
 const props = defineProps<{ kind:string; result:Summary }>()
 const emit = defineEmits<{ drill:[key:string,value:string] }>()
@@ -27,9 +27,13 @@ function save() {
   a.download = `${charts[props.kind]}.png`
   a.click()
 }
-onMounted(() => {
-  chart = init(container.value!)
+const loadFailed = ref(false), ready = ref(false)
+onMounted(async () => {
+  const module = await import('echarts').catch(() => { loadFailed.value = true })
+  if (!module || !container.value) return
+  chart = module.init(container.value)
   chart.setOption(option.value)
+  ready.value = true
   chart.on('click', p => { if (p.componentType === 'series') emit('drill',seriesKeys.value[p.seriesIndex || 0],names.value[p.dataIndex]) })
   observer = new ResizeObserver(() => chart?.resize())
   observer.observe(container.value!)
@@ -38,8 +42,9 @@ watch(option, next => chart?.setOption(next,true))
 onBeforeUnmount(() => { observer?.disconnect(); chart?.dispose() })
 </script>
 <template>
-  <div class="card-head"><h2>{{ charts[kind] }}</h2><button class="link" :disabled="!names.length" @click="save">导出 PNG</button></div>
-  <div ref="container" style="height:232px" v-show="names.length" />
+  <div class="card-head"><h2>{{ charts[kind] }}</h2><button class="link" :disabled="!names.length || !ready" @click="save">导出 PNG</button></div>
+  <p v-if="loadFailed" role="alert">图表加载失败，请刷新重试。</p>
+  <div ref="container" style="height:232px" v-show="names.length && !loadFailed" />
   <p v-if="!names.length">当前范围无记录</p>
   <details v-else><summary>查看数值与下钻</summary>
     <div v-for="k in seriesKeys" :key="k"><button v-for="n in names" :key="n" class="link" @click="emit('drill',k,n)">{{ kind==='trend' ? legend(k) : '' }} {{ text(k,n) }} · {{ result.charts[k][n] }} {{ kind==='trend' ? '' : percent(result.charts[k][n],result.metrics.total) }}</button></div>

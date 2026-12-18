@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { api, errorText, getList, user, type Asset, type GraphData, type RecordRow } from './api'
+import { api, errorText, list, loadGraph, user, type GraphData, type RecordRow } from './api'
 import BusinessMap from './BusinessMap.vue'
 import MarketModel from './MarketModel.vue'
 import BusinessLibrary from './BusinessLibrary.vue'
@@ -21,24 +21,22 @@ const editor = computed(() => !baseline.value && ['ADMIN', 'DESIGNER'].includes(
 const ledger = ref(false)
 let ticket = 0
 let pending: AbortController | undefined
+const historyRequest = new AbortController()
+const openedLedger = ref(false)
 onUnmounted(() => {
   ticket++
   pending?.abort()
+  historyRequest.abort()
 })
-// 市场页签仅需 MARKET 节点，避免为整张业务架构图传输约 20MB 数据
-async function loadMarketGraph(signal: AbortSignal): Promise<GraphData> {
-  const nodes: Asset[] = []
-  for (let page = 1; ; page++) {
-    const result = await api<{ items: Asset[]; total: number }>(
-      `/modeling/assets?domain=BUSINESS&types=${encodeURIComponent(props.types.join(','))}&page=${page}&pageSize=200`,
-      { signal, timeout: 90000 },
-    )
-    nodes.push(...result.items)
-    if (!result.items.length || nodes.length >= result.total) break
+async function readRisks(signal: AbortSignal) {
+  const rows: RecordRow[] = []
+  for (;;) {
+    const page = list(await api<RecordRow[]>(`/operations/risks?limit=500&offset=${rows.length}`, { signal }))
+    rows.push(...page)
+    if (page.length < 500) return rows
   }
-  return { nodes, edges: [] }
 }
-async function load() {
+async function load(refresh = true) {
   const id = ++ticket
   pending?.abort()
   pending = new AbortController()
@@ -49,21 +47,16 @@ async function load() {
     if (baseline.value) params.set('baselineId', baseline.value)
     if (props.tab === 'product') params.set('productTree', 'true')
     if (props.tab === 'process' && !baseline.value) params.set('processTree', 'true')
-    const data = props.tab === 'market' && !baseline.value
-      ? await loadMarketGraph(pending.signal)
-      : await api<GraphData>(`/modeling/graph?${params}`, { signal: pending.signal, timeout: 90000 })
+    const { signal } = pending
+    const [data, all] = await Promise.all([
+      loadGraph(params.toString(), { signal, refresh }),
+      props.tab === 'issues' ? readRisks(signal) : undefined,
+    ])
     if (ticket !== id) return
     graph.value = data
-    if (props.tab === 'issues') {
+    if (all) {
       const ids = new Set(data.nodes.map(a => String(a.id)))
-      const all: RecordRow[] = []
-      while (id === ticket) {
-        const page = await getList<RecordRow>(`/operations/risks?limit=500&offset=${all.length}`)
-        all.push(...page)
-        if (page.length < 500) break
-      }
-      if (id === ticket)
-        risks.value = all.filter((r) => ids.has(String(r.data?.assetId)) || r.data?.domain === 'BUSINESS')
+      risks.value = all.filter((r) => ids.has(String(r.data?.assetId)) || r.data?.domain === 'BUSINESS')
     }
   } catch (e) {
     if (ticket === id) error.value = errorText(e)
@@ -73,10 +66,10 @@ async function load() {
 }
 const historyError = ref('')
 if (props.types.length || props.tab === 'maturity')
-  getList<RecordRow>('/governance/baselines')
-    .then((rows) => (history.value = rows))
+  api<RecordRow[]>('/governance/baselines', { signal: historyRequest.signal })
+    .then((rows) => (history.value = list(rows)))
     .catch((e) => (historyError.value = errorText(e)))
-watch(baseline, load, { immediate: true })
+watch(baseline, () => load(false), { immediate: true })
 </script>
 <template>
   <section class="studio">
@@ -92,7 +85,7 @@ watch(baseline, load, { immediate: true })
       <button v-if="types.length && !baseline" class="button" @click="ledger = !ledger">
         {{ ledger ? `返回${title}` : '资产分页与版本历史' }}
       </button>
-      <button v-if="!ledger" class="button" :disabled="busy" @click="load">刷新</button>
+      <button v-if="!ledger" class="button" :disabled="busy" @click="load()">刷新</button>
     </div>
     <small v-if="historyError" class="muted">历史基线不可用 · {{ historyError }}</small>
     <FeatureView v-if="ledger" title="资产分页与版本历史" domain="BUSINESS" :types="types" :new-type="types[0]" graph diff />
@@ -102,9 +95,9 @@ watch(baseline, load, { immediate: true })
       <!-- GovernanceAnalysis treats exactly 100 records as an unfiltered first page. -->
       <RiskWorkbench v-if="risks.length === 100" :records="risks" :assets="graph.nodes" @changed="load" />
       <GovernanceAnalysis v-else mode="risks" :records="risks" :changes="[]" :assets="graph.nodes" @changed="load" />
-      <details>
+      <details @toggle="openedLedger = true">
         <summary>风险登记与原始台账（全部架构域）</summary>
-        <Operations collection="risks" @changed="load" />
+        <Operations v-if="openedLedger" collection="risks" @changed="load()" />
       </details>
     </template>
     <BusinessLibrary
@@ -121,9 +114,9 @@ watch(baseline, load, { immediate: true })
     />
     <template v-else-if="tab === 'maturity'"
       ><BusinessMaturity :graph="graph" />
-      <details v-if="!baseline">
+      <details v-if="!baseline" @toggle="openedLedger = true">
         <summary>评估记录与执行</summary>
-        <Operations collection="business-assessments" /></details
+        <Operations v-if="openedLedger" collection="business-assessments" /></details
     ></template>
     <MarketModel
       v-else-if="tab === 'market'"
