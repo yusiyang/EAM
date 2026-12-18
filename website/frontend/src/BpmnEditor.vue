@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, useId } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { ArrowRight, Plus, Trash2 } from 'lucide-vue-next'
 import { download, newId, type Asset, type Data } from './api'
 import { escapeHtml, flowSvg, saveReport } from './businessModel'
@@ -34,8 +34,19 @@ const props = defineProps<{
   hot?: string[]
   catalog?: Asset[]
 }>()
-const zoom = ref(1),
-  checked = ref(false)
+const viewport = ref<HTMLElement>()
+const manualZoom = ref<number>()
+const available = ref({ width: 0, height: 0 })
+const checked = ref(false)
+watch(viewport, (el, _, cleanup) => {
+  if (!el) return
+  const observer = new ResizeObserver(([entry]) => {
+    const { width, height } = entry.contentRect
+    available.value = { width, height }
+  })
+  observer.observe(el)
+  cleanup(() => observer.disconnect())
+}, { flush: 'post' })
 const info = {
   code: '编号',
   purpose: '目的',
@@ -101,10 +112,21 @@ const missing = computed(() => props.readonly && props.modelValue.flow == null)
 const lanes = computed(() => flow.value.lanes || [])
 const nodeById = computed(() => new Map(flow.value.nodes.map((node) => [node.id, node])))
 const current = computed(() => nodeById.value.get(selected.value))
-const width = computed(() => Math.max(760, ...flow.value.nodes.map((n) => n.x + nodeWidth + 50)))
-const height = computed(() =>
-  lanes.value.length ? lanes.value.length * laneHeight : Math.max(340, ...flow.value.nodes.map((n) => n.y + 90)),
-)
+const width = computed(() => drag.value?.width ?? Math.max(flow.value.nodes.length ? 320 : 760, ...flow.value.nodes.map(n => n.x + nodeWidth + 42)))
+const height = computed(() => drag.value?.height ?? Math.max(lanes.value.length * laneHeight, flow.value.nodes.length ? 174 : 340, ...flow.value.nodes.map(n => n.y + nodeHeight + 46)))
+const zoom = computed(() => {
+  if (manualZoom.value != null) return manualZoom.value
+  const size = available.value
+  if (!size.width || !size.height || !flow.value.nodes.length) return 1
+  return Math.min(1.5, size.width / width.value, size.height / height.value)
+})
+function fit() {
+  manualZoom.value = undefined
+  viewport.value?.scrollTo(0, 0)
+}
+watch(flow, () => {
+  if (props.readonly) fit()
+})
 const paths = computed(() =>
   flow.value.edges.flatMap((edge) => {
     const a = nodeById.value.get(edge.from),
@@ -198,11 +220,14 @@ function connect() {
   update({ edges: [...flow.value.edges, { id: newId(), from: linkFrom.value, to: linkTo.value }] })
   linkFrom.value = linkTo.value = ''
 }
-const drag = ref<{ id: string; dx: number; dy: number }>()
+const drag = ref<{ id: string; dx: number; dy: number; width: number; height: number }>()
 function startDrag(event: PointerEvent, node: FlowNode) {
   if (props.disabled || props.readonly || event.button !== 0) return
   selected.value = node.id
-  drag.value = { id: node.id, dx: event.clientX / zoom.value - node.x, dy: event.clientY / zoom.value - node.y }
+  drag.value = {
+    id: node.id, dx: event.clientX / zoom.value - node.x, dy: event.clientY / zoom.value - node.y,
+    width: width.value, height: height.value,
+  }
   ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
 }
 function moveDrag(event: PointerEvent) {
@@ -278,8 +303,9 @@ defineExpose({ validate: () => (props.modelValue.flow == null ? '' : validate())
   <fieldset v-else class="bpmn" :disabled="disabled">
     <div class="tools">
       <label
-        >缩放 {{ Math.round(zoom * 100) }}% <input type="range" min="0.25" max="2" step="0.05" v-model.number="zoom"
+        >缩放 {{ Math.round(zoom * 100) }}% <input type="range" min="0.01" max="2" step="0.01" :value="zoom" @input="manualZoom = ($event.target as HTMLInputElement).valueAsNumber"
       /></label>
+      <button type="button" class="button" @click="fit">适应全图</button>
       <button type="button" class="button" @click="checked = true">流程校验</button>
       <button
         v-for="(t, i) in ['导出 SVG', '导出文档']"
@@ -317,8 +343,8 @@ defineExpose({ validate: () => (props.modelValue.flow == null ? '' : validate())
       </select>
       <button type="button" class="button primary" :disabled="!canConnect" @click="connect">连线</button>
     </div>
-    <div class="board" :class="{ split: catalog }">
-      <div class="viewport" @pointerdown="startPan" @pointermove="movePan" @lostpointercapture="pan = undefined">
+    <div class="board">
+      <div ref="viewport" class="viewport" :style="{ '--diagram-height': `${height}px` }" @pointerdown="startPan" @pointermove="movePan" @lostpointercapture="pan = undefined">
         <div
           class="canvas"
           :style="{ width: `${width}px`, height: `${height}px`, zoom }"
@@ -476,20 +502,15 @@ defineExpose({ validate: () => (props.modelValue.flow == null ? '' : validate())
 </template>
 
 <style scoped>
-.split {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(180px, 25%);
-}
 .properties {
   display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
   gap: 8px;
-  align-content: start;
   padding: 12px;
-  border-left: 1px solid var(--line);
-  max-height: 420px;
-  overflow: auto;
+  border-top: 1px solid var(--line);
   font-size: 12px;
 }
+.properties b { grid-column: 1 / -1; }
 .properties input {
   width: 100%;
 }
@@ -503,11 +524,6 @@ defineExpose({ validate: () => (props.modelValue.flow == null ? '' : validate())
 .viewport {
   cursor: move;
   touch-action: none;
-}
-@media (max-width: 950px) {
-  .split {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 .bpmn {
   min-width: 0;
@@ -534,12 +550,15 @@ defineExpose({ validate: () => (props.modelValue.flow == null ? '' : validate())
 }
 .viewport {
   overflow: auto;
-  max-height: 540px;
+  display: flex;
+  padding: 12px;
+  height: clamp(48dvh, calc(var(--diagram-height) + 24px), 82dvh);
   background: radial-gradient(#e3e8ee 1px, transparent 1px) 0 0/18px 18px #fbfcfd;
 }
 .canvas {
   position: relative;
-  min-width: 100%;
+  margin: auto;
+  flex: none;
 }
 .lane {
   position: absolute;

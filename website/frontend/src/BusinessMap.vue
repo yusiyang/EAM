@@ -362,9 +362,11 @@ const network = computed(() => {
 })
 const drawing = ref(false)
 let serial = 0
-const detailsPane = ref<HTMLElement>()
 async function open(a?: Asset, mode: 'row' | 'tree' | 'detail' = 'tree') {
-  if (mode === 'tree') detailsPane.value?.scrollTo(0, 0)
+  if (mode === 'tree' && viewport.value && window.matchMedia('(min-width: 861px)').matches) {
+    const layout = viewport.value.closest('.business-layout')
+    if (layout && layout.getBoundingClientRect().top < 60) layout.scrollIntoView()
+  }
   const ticket = ++serial
   failure.value = ''
   retire.value = false
@@ -631,6 +633,7 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
   >
   <div class="layout business-layout">
     <section class="panel tree">
+      <div class="tree-content">
       <input v-model="query" type="search" placeholder="查找名称或编码" aria-label="查找目录" />
       <div class="button-row" @dragover.prevent @drop.prevent="move()">
         <button class="link" @click="open()">全部 · {{ scope.length }}</button
@@ -691,8 +694,9 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
           </template>
         </template>
       </div>
+      </div>
     </section>
-    <div ref="detailsPane" class="main panel details-pane">
+    <div class="main panel details-pane">
       <div v-if="active && !inline" class="button-row">
         <b>{{ active.name }} · v{{ active.version }}</b
         ><button class="link" @click="dialog = true">完整属性与关联</button
@@ -944,31 +948,29 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
 .details-pane > .panel + .panel { border-top: 1px solid var(--line); }
 @media (min-width: 861px) {
   .business-layout {
-    flex: 1 0 300px;
-    min-height: 300px;
-    grid-template-rows: minmax(0, 1fr);
+    flex: 1 0 auto;
     align-items: stretch;
+    scroll-margin-top: 72px;
   }
-  .tree-scroll { flex: 1; }
-  .details-pane {
-    overflow: auto;
-    overflow-anchor: none;
-    scrollbar-gutter: stable;
+  .tree-content {
+    position: sticky;
+    top: 72px;
+    max-height: calc(100dvh - 96px);
   }
+  .tree-scroll { contain: size; flex: 1; min-height: 12rem; }
   .details-pane > .button-row {
     position: sticky;
-    top: 0;
+    top: 60px;
     z-index: 3;
   }
-  .details-pane .table-scroll { max-height: none; }
-  .details-pane:has(> .panel:only-child) {
-    grid-template-rows: minmax(0, 1fr);
-    align-content: stretch;
-  }
-  .details-pane > .panel:only-child { min-height: 240px; }
-  .details-pane > .panel:only-child .table-scroll { flex: 1; }
 }
-.tree > .button-row {
+.tree-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.tree-content > .button-row {
   margin: 10px 0;
 }
 .branch {

@@ -95,7 +95,6 @@ h1 { font-size: 22px; line-height: 30px; }
 .app-main { flex: 1; min-width: 0; }
 .workspace { max-width: 1560px; padding: 20px 24px 32px; gap: 16px; }
 @media (min-width: 861px) {
-  .app-shell:has(.business-layout) { height: 100dvh; }
   .app-main:has(.business-layout) { display: flex; }
   .workspace:has(.business-layout) { max-width: none; min-width: 0; padding-bottom: 16px; }
   .workspace > .studio:has(> .business-layout) { display: flex; flex-direction: column; flex: 1; min-height: 0; }
