@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { api, errorText, list, loadGraph, user, type GraphData, type RecordRow } from './api'
+import { api, errorText, list, loadGraph, user, type Asset, type GraphData, type RecordRow } from './api'
 import BusinessMap from './BusinessMap.vue'
 import MarketModel from './MarketModel.vue'
+import ProductModel from './ProductModel.vue'
 import BusinessLibrary from './BusinessLibrary.vue'
 import BusinessCompare from './BusinessCompare.vue'
 import BusinessMaturity from './BusinessMaturity.vue'
@@ -36,6 +37,19 @@ async function readRisks(signal: AbortSignal) {
     if (page.length < 500) return rows
   }
 }
+// 市场 / 产品页签仅需本类型资产，避免为整张业务架构图传输全量节点
+async function loadAssetGraph(signal: AbortSignal): Promise<GraphData> {
+  const nodes: Asset[] = []
+  for (let page = 1; ; page++) {
+    const result = await api<{ items: Asset[]; total: number }>(
+      `/modeling/assets?domain=BUSINESS&types=${encodeURIComponent(props.types.join(','))}&page=${page}&pageSize=200`,
+      { signal, timeout: 90000 },
+    )
+    nodes.push(...result.items)
+    if (!result.items.length || nodes.length >= result.total) break
+  }
+  return { nodes, edges: [] }
+}
 async function load(refresh = true) {
   const id = ++ticket
   pending?.abort()
@@ -48,8 +62,9 @@ async function load(refresh = true) {
     if (props.tab === 'product') params.set('productTree', 'true')
     if (props.tab === 'process' && !baseline.value) params.set('processTree', 'true')
     const { signal } = pending
+    const assetGraph = (props.tab === 'market' || props.tab === 'product') && !baseline.value
     const [data, all] = await Promise.all([
-      loadGraph(params.toString(), { signal, refresh }),
+      assetGraph ? loadAssetGraph(signal) : loadGraph(params.toString(), { signal, refresh }),
       props.tab === 'issues' ? readRisks(signal) : undefined,
     ])
     if (ticket !== id) return
@@ -123,6 +138,13 @@ watch([baseline, () => props.tab], () => {
     ></template>
     <MarketModel
       v-else-if="tab === 'market'"
+      :graph="graph"
+      :types="types"
+      :editor="editor"
+      :historical="!!baseline"
+    />
+    <ProductModel
+      v-else-if="tab === 'product'"
       :graph="graph"
       :types="types"
       :editor="editor"
