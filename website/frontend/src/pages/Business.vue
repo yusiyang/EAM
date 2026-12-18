@@ -14,12 +14,12 @@ type EntityView = 'ledger' | 'relations' | 'crud'
 
 const route = useRoute(), router = useRouter()
 const tabs: Tab[] = [
-  { key: 'object', title: titles[340], description: '维护业务对象的主题、定义、范围和负责人。', types: ['BUSINESS_OBJECT'], graph: true },
-  { key: 'process', title: titles[347], description: '按 L1–L4 拆解业务领域和流程，维护节点属性与承载系统。', types: ['PROCESS'], graph: true },
-  { key: 'entity', title: titles[354], description: '维护业务实体、所属业务对象、主外键与实体关系。', types: ['ENTITY'], graph: true },
-  { key: 'product', title: titles[361], description: '维护产品线、产品组、基础产品与产品条件。', types: ['PRODUCT'], graph: true },
-  { key: 'market', title: titles[368], description: '维护客户、渠道、合作方分类及关联产品与流程。', types: ['MARKET'], graph: true },
   { key: 'capability', title: titles[375], description: '维护多级业务能力目录及其承载应用。', types: ['CAPABILITY'], graph: true },
+  { key: 'market', title: titles[368], description: '维护客户、渠道、合作方分类及关联产品与流程。', types: ['MARKET'], graph: true },
+  { key: 'product', title: titles[361], description: '维护产品线、产品组、基础产品与产品条件。', types: ['PRODUCT'], graph: true },
+  { key: 'process', title: titles[347], description: '按 L1–L4 拆解业务领域和流程，维护节点属性与承载系统。', types: ['PROCESS'], graph: true },
+  { key: 'object', title: titles[340], description: '维护业务对象的主题、定义、范围和负责人。', types: ['BUSINESS_OBJECT'], graph: true },
+  { key: 'entity', title: titles[354], description: '维护业务实体、所属业务对象、主外键与实体关系。', types: ['ENTITY'], graph: true },
   { key: 'requirements', title: '高阶需求', description: '管理业务高阶需求、优先级及与能力的关联。', types: ['HIGH_REQUIREMENT'], graph: true },
   { key: 'stakeholders', title: '干系人 / 角色 / 事件', description: '维护利益干系人、业务角色与业务事件。', types: ['STAKEHOLDER', 'BUSINESS_ROLE', 'BUSINESS_EVENT', 'BUSINESS_COMPONENT', 'TOPIC'], graph: false },
   { key: 'templates', title: titles[382], description: '沉淀业务架构模板，支持版本与复用。', collections: ['business-templates'] },

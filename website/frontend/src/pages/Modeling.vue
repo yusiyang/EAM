@@ -55,12 +55,12 @@ const active = computed(() => {
 const section = computed(() => Number(active.value) as keyof typeof descriptions)
 const canEdit = computed(() => ['ADMIN', 'DESIGNER'].includes(user.value?.role || ''))
 const scenes = [
-  { title: '业务对象', types: ['BUSINESS_OBJECT'] },
-  { title: '流程', types: ['PROCESS', 'DOMAIN'] },
-  { title: '实体', types: ['ENTITY'] },
-  { title: '产品', types: ['PRODUCT', 'LEGACY_PRODUCT'] },
-  { title: '市场', types: ['MARKET'] },
   { title: '能力', types: ['CAPABILITY'] },
+  { title: '市场', types: ['MARKET'] },
+  { title: '产品', types: ['PRODUCT', 'LEGACY_PRODUCT'] },
+  { title: '流程', types: ['PROCESS', 'DOMAIN'] },
+  { title: '业务对象', types: ['BUSINESS_OBJECT'] },
+  { title: '实体', types: ['ENTITY'] },
 ]
 const scene = ref(scenes[0]),
   templates = useResource<RecordRow[]>([])

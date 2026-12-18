@@ -135,7 +135,7 @@ const active = computed(() => {
   let key: number | undefined
   if (path === '/imports' || (path === '/er' && (!tab || tab === 'batches'))) key = 803
   else if (path.startsWith('/er')) key = tab === 'mappings' ? 469 : 354
-  else if (path === '/business') key = tab === 'requirements' ? 375 : tab === 'stakeholders' || tab === 'domain' ? 347 : tab === 'crud' ? 354 : 340
+  else if (path === '/business') key = tab === 'stakeholders' || tab === 'domain' ? 347 : tab === 'crud' ? 354 : 375
   else if (path === '/modeling') key = tab === 'metamodels' ? 798 : tab === 'graph' || (!tab && route.query.asset && !route.query.new) ? 738 : 813
   else if (path === '/projects') key = tab === 'project-gates' ? 710 : tab === 'project-closeouts' ? 725 : 705
   else if (path === '/simulation') key = ['cases', 'simulation-cases'].includes(tab) ? 852 : 832
