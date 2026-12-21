@@ -10,7 +10,7 @@ export const businessTabs: Record<string, string> = {
 }
 export function businessTarget(asset: Pick<Asset, 'type' | 'id'>) {
   return { path: '/business', query: {
-    tab: businessTabs[asset.type], asset: asset.id, view: asset.type === 'DOMAIN' ? 'domain' : undefined,
+    tab: businessTabs[asset.type], asset: asset.id,
   } }
 }
 export const tiers = ['产品线', '产品组', '基础产品']

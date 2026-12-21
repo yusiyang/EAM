@@ -60,9 +60,8 @@ function readStorage<T>(key: string, fallback: T): T {
   } catch { return fallback }
 }
 const hiddenKeys = ref<string[]>(readStorage<string[]>('eam.nav.hidden', []).filter(key => modules.some(module => module.key === key)))
-const domainShortcut = { id: 'business-domain', label: '流程模型 / 业务领域', to: '/business?tab=process&view=domain' }
-const shortcuts = ref<Shortcut[]>(readStorage('eam.nav.shortcuts', defaultShortcuts).map(item =>
-  item.to === '/business?tab=domain' ? domainShortcut : item,
+const shortcuts = ref<Shortcut[]>(readStorage('eam.nav.shortcuts', defaultShortcuts).filter(item =>
+  item.id !== 'business-domain' && item.to !== '/business?tab=domain' && !/[?&]view=domain(?:&|$)/.test(item.to),
 ))
 const expanded = ref<string[]>([])
 const expandedNested = ref<string[]>([])
@@ -111,7 +110,7 @@ const allEntries = computed(() => {
     entries.push({ key: `module:${module.key}`, label: module.label, to: module.path })
     if (module.children?.length) walk(module.children, module.key, module.label, '')
   }
-  for (const item of [...defaultShortcuts, domainShortcut, { id: 'crud', label: 'CRUD矩阵', to: '/business?tab=entity&view=crud' }, { id: 'er', label: 'ER 图导入批次', to: '/er?tab=batches' }]) {
+  for (const item of [...defaultShortcuts, { id: 'crud', label: 'CRUD矩阵', to: '/business?tab=entity&view=crud' }, { id: 'er', label: 'ER 图导入批次', to: '/er?tab=batches' }]) {
     if (permitted(item.to) && !entries.some(entry => entry.to === item.to)) entries.push({ key: item.id, label: item.label, to: item.to })
   }
   return entries
@@ -135,7 +134,7 @@ const active = computed(() => {
   let key: number | undefined
   if (path === '/imports' || (path === '/er' && (!tab || tab === 'batches'))) key = 803
   else if (path.startsWith('/er')) key = tab === 'mappings' ? 469 : 354
-  else if (path === '/business') key = tab === 'stakeholders' || tab === 'domain' ? 347 : tab === 'crud' ? 354 : 375
+  else if (path === '/business') key = tab === 'stakeholders' ? 347 : tab === 'crud' ? 354 : 375
   else if (path === '/modeling') key = tab === 'metamodels' ? 798 : tab === 'graph' || (!tab && route.query.asset && !route.query.new) ? 738 : 813
   else if (path === '/projects') key = tab === 'project-gates' ? 710 : tab === 'project-closeouts' ? 725 : 705
   else if (path === '/simulation') key = ['cases', 'simulation-cases'].includes(tab) ? 852 : 832

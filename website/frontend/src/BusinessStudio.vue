@@ -4,6 +4,7 @@ import { api, errorText, list, loadGraph, user, type Asset, type GraphData, type
 import BusinessMap from './BusinessMap.vue'
 import MarketModel from './MarketModel.vue'
 import ProductModel from './ProductModel.vue'
+import ProcessModel from './ProcessModel.vue'
 import BusinessLibrary from './BusinessLibrary.vue'
 import BusinessCompare from './BusinessCompare.vue'
 import BusinessMaturity from './BusinessMaturity.vue'
@@ -20,6 +21,7 @@ const busy = ref(false),
   risks = ref<RecordRow[]>([])
 const editor = computed(() => !baseline.value && ['ADMIN', 'DESIGNER'].includes(user.value?.role || ''))
 const ledger = ref(false)
+const processRefresh = ref(0)
 let ticket = 0
 let pending: AbortController | undefined
 const historyRequest = new AbortController()
@@ -51,6 +53,13 @@ async function loadAssetGraph(signal: AbortSignal): Promise<GraphData> {
   return { nodes, edges: [] }
 }
 async function load(refresh = true) {
+  // 流程模型按场景/资产按需加载，不再请求全量业务图谱（曾约 20MB）
+  if (props.tab === 'process') {
+    busy.value = false
+    error.value = ''
+    if (refresh) processRefresh.value++
+    return
+  }
   const id = ++ticket
   pending?.abort()
   pending = new AbortController()
@@ -60,7 +69,6 @@ async function load(refresh = true) {
     const params = new URLSearchParams({ businessView: props.tab })
     if (baseline.value) params.set('baselineId', baseline.value)
     if (props.tab === 'product') params.set('productTree', 'true')
-    if (props.tab === 'process' && !baseline.value) params.set('processTree', 'true')
     const { signal } = pending
     const assetGraph = (props.tab === 'market' || props.tab === 'product') && !baseline.value
     const [data, all] = await Promise.all([
@@ -149,6 +157,13 @@ watch([baseline, () => props.tab], () => {
       :types="types"
       :editor="editor"
       :historical="!!baseline"
+    />
+    <ProcessModel
+      v-else-if="tab === 'process'"
+      :baseline="baseline"
+      :editor="editor"
+      :historical="!!baseline"
+      :refresh-key="processRefresh"
     />
     <BusinessMap
       v-else

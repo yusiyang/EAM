@@ -41,7 +41,6 @@ const entityView = computed<EntityView>(() => route.query.tab === 'crud' || (rou
 function changeEntityView(view: EntityView) {
   void router.replace({ query: { ...route.query, tab: 'entity', view } })
 }
-const domainView = computed(() => active.value.key === 'process' && (route.query.tab === 'domain' || route.query.view === 'domain'))
 const locating = computed(() => !route.query.tab && typeof route.query.asset === 'string' && !!route.query.asset)
 const locateError = ref('')
 watch(() => route.fullPath, async (_, __, cleanup) => {
@@ -56,8 +55,10 @@ watch(() => route.fullPath, async (_, __, cleanup) => {
     } catch (e) {
       if (!request.signal.aborted) locateError.value = errorText(e)
     }
-  } else if (route.query.tab === 'domain') void router.replace({ query: { ...route.query, tab: 'process', view: 'domain' } })
-  else if (route.query.tab === 'crud') void router.replace({ query: { ...route.query, tab: 'entity', view: 'crud' } })
+  } else if (route.query.tab === 'domain' || (route.query.tab === 'process' && route.query.view === 'domain')) {
+    // 旧域名视图入口（?tab=domain / ?view=domain）统一回落到流程目录
+    void router.replace({ query: { ...route.query, tab: 'process', view: route.query.view === 'domain' ? undefined : route.query.view } })
+  } else if (route.query.tab === 'crud') void router.replace({ query: { ...route.query, tab: 'entity', view: 'crud' } })
   else if (route.query.tab === 'entity' && !entityViews.some(v => v.key === route.query.view)) void router.replace({ query: { ...route.query, view: 'ledger' } })
 }, { immediate: true })
 </script>
@@ -79,16 +80,10 @@ watch(() => route.fullPath, async (_, __, cleanup) => {
   <p v-else-if="locating" role="status">正在定位业务资产…</p>
   <CrudMatrix v-else-if="active.key === 'entity' && entityView === 'crud'" />
   <BusinessStudio v-else-if="!['requirements','stakeholders'].includes(active.key)" :key="active.key"
-    :tab="domainView ? 'domain' : active.key" :title="active.title" :types="domainView ? ['DOMAIN'] : active.types || []"
+    :tab="active.key" :title="active.title" :types="active.types || []"
     :relations="active.key === 'entity' && entityView === 'relations'">
     <template #actions>
-      <template v-if="active.key === 'process'">
-        <div class="segmented" aria-label="流程模型视图">
-          <button :aria-pressed="!domainView" @click="router.replace({ query: { tab: 'process' } })">流程目录</button>
-          <button :aria-pressed="domainView" @click="router.replace({ query: { tab: 'process', view: 'domain' } })">业务领域</button>
-        </div>
-        <RouterLink class="button" to="/business?tab=stakeholders">干系人 / 角色 / 事件</RouterLink>
-      </template>
+      <RouterLink v-if="active.key === 'process'" class="button" to="/business?tab=stakeholders">干系人 / 角色 / 事件</RouterLink>
       <RouterLink v-if="active.key === 'capability'" class="button" to="/business?tab=requirements">高阶需求</RouterLink>
     </template>
   </BusinessStudio>
