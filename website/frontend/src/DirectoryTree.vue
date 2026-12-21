@@ -644,7 +644,12 @@ function onDropTop() {
         role="tree"
         :aria-label="title"
       >
-        <TransitionGroup name="dir-fold" :css="animateRows">
+        <!-- 虚拟滚动窗口平移时禁用位移过渡：Vue 的 move 检测只认 moveClass 是否带 transform 过渡，不看 :css -->
+        <TransitionGroup
+          name="dir-fold"
+          :css="animateRows"
+          :move-class="virtual ? 'dir-fold-static' : 'dir-fold-move'"
+        >
           <div
             v-for="item in windows.items"
             :key="item.key"
@@ -865,6 +870,7 @@ function onDropTop() {
   box-shadow: 0 0 0 3px rgba(192, 0, 0, 0.1);
 }
 .dir-status {
+  flex: none;
   min-height: 17px;
   padding: 0 6px;
 }

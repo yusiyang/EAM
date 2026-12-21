@@ -6,6 +6,7 @@ import {
   ArrowRight,
   ArrowUpRight,
   Building2,
+  ChevronDown,
   ChevronRight,
   CircleAlert,
   Download,
@@ -456,6 +457,7 @@ onBeforeUnmount(() => {
   diagramAbort?.abort()
   fullAbort?.abort()
   locateAbort?.abort()
+  if (groupSwitchTimer != null) window.clearTimeout(groupSwitchTimer)
 })
 
 /* ---------- 场景定位（/business?asset=...） ---------- */
@@ -745,6 +747,46 @@ const streamCoverage = computed(() => {
   return Math.round((streamCovered.value / streamActivities.value.length) * 100)
 })
 
+/* ---------- 待补源泳道图活动（跨价值流汇总） ---------- */
+interface MissingDiagramItem {
+  activity: Asset
+  streamId: string
+  streamName: string
+  taskCount: number
+}
+
+function streamForActivity(activity: Asset): Asset | null {
+  const streamId = String(activity.attributes?.valueStreamId ?? '')
+  return streamById.value.get(streamId)
+    || streamList.value.find((stream) => stream.name === String(activity.attributes?.valueStreamName || ''))
+    || null
+}
+
+const missingDiagramItems = computed<MissingDiagramItem[]>(() => {
+  if (!sourceAvailable.value || historicalView.value) return []
+  return naturalSortAssets(activityList.value.filter((activity) => diagramCountOf(activity) === 0))
+    .map((activity) => {
+      const stream = streamForActivity(activity)
+      return {
+        activity,
+        streamId: stream ? String(stream.id) : '',
+        streamName: stream?.name || '未归属价值流',
+        taskCount: (tasksByActivity.value.get(String(activity.id)) || []).length,
+      }
+    })
+})
+
+const missingStreamCount = computed(() => new Set(missingDiagramItems.value.map((item) => item.streamId || '__none__')).size)
+const missingListCollapsed = ref(false)
+
+watch(scenarioParam, () => {
+  missingListCollapsed.value = false
+})
+
+function jumpToMissingActivity(activity: Asset) {
+  chooseNode(activity, 'swimlane')
+}
+
 /* ---------- 选定节点后的按需加载 ---------- */
 watch(() => selectedAsset.value?.id, () => {
   diagramTab.value = ''
@@ -912,6 +954,18 @@ type OverviewFilter = 'all' | 'covered' | 'complete' | 'missing'
 const overviewQuery = ref('')
 const overviewFilter = ref<OverviewFilter>('all')
 const overviewSort = ref<'order' | 'name' | 'scale'>('order')
+const groupSwitching = ref(false)
+let groupSwitchTimer: number | null = null
+
+watch(overviewFilter, (next, prev) => {
+  if (next === prev || historicalView.value || legacyMode.value) return
+  groupSwitching.value = true
+  if (groupSwitchTimer != null) window.clearTimeout(groupSwitchTimer)
+  groupSwitchTimer = window.setTimeout(() => {
+    groupSwitching.value = false
+    groupSwitchTimer = null
+  }, 260)
+})
 
 const scenarioIndexMap = computed(() => new Map(scenarios.value.map((item, index) => [item.topic, index])))
 
@@ -1621,7 +1675,11 @@ async function editFromPreview() {
             </span>
           </div>
 
-          <TransitionGroup v-if="filteredScenarios.length" name="pm-card" tag="div" class="pm-grid">
+          <div v-if="groupSwitching" class="pm-grid-loading" role="status" aria-live="polite">
+            <Loader2 class="spin" :size="18" />
+            <span>正在切换分组…</span>
+          </div>
+          <TransitionGroup v-else-if="filteredScenarios.length" name="pm-card" tag="div" class="pm-grid">
             <button
               v-for="(item, index) in filteredScenarios"
               :key="item.topic"
@@ -1694,7 +1752,7 @@ async function editFromPreview() {
               <h2>{{ scenarioTitle }}</h2>
               <small v-if="detail && !detailBusy">
                 价值流 {{ streamList.length }} · 活动 {{ activityList.length }} · 任务 {{ taskList.length }} · 角色 {{ roleList.length }}
-                <template v-if="sourceAvailable"> · 源图覆盖 {{ detail.diagram.coveredActivities ?? 0 }} / {{ activityList.length }}</template>
+                <template v-if="sourceAvailable"> · 源图覆盖 {{ detail.diagram.coveredActivities ?? 0 }} / {{ activityList.length }}<template v-if="missingDiagramItems.length">（待补 {{ missingDiagramItems.length }}）</template></template>
               </small>
               <small v-else-if="detail?.order">目录序号 {{ detail.order }}</small>
             </div>
@@ -1728,6 +1786,35 @@ async function editFromPreview() {
         </p>
         <p v-if="locateBusy" class="pm-banner is-info" role="status"><Loader2 class="spin" :size="14" /><span>正在定位流程资产…</span></p>
         <p v-if="locateError" class="inline-error" role="alert">{{ locateError }}</p>
+
+        <section v-if="detail && !detailBusy && viewParam !== 'list' && missingDiagramItems.length" class="panel pm-missing" :class="{ 'is-collapsed': missingListCollapsed }">
+          <button type="button" class="pm-missing-head" :aria-expanded="!missingListCollapsed" @click="missingListCollapsed = !missingListCollapsed">
+            <CircleAlert :size="15" class="pm-missing-icon" />
+            <strong class="pm-missing-title">待补源泳道图 <em>{{ missingDiagramItems.length }}</em> 个活动</strong>
+            <span class="pm-missing-sub">分布在 {{ missingStreamCount }} 个价值流 · 点击活动直接跳转</span>
+            <ChevronDown :size="15" class="pm-missing-caret" />
+          </button>
+          <div class="pm-missing-fold">
+            <div class="pm-missing-body">
+              <div class="pm-missing-chips">
+                <button
+                  v-for="item in missingDiagramItems"
+                  :key="item.activity.id"
+                  type="button"
+                  class="pm-missing-chip"
+                  :class="{ 'is-cur': selectedActivity && sameId(selectedActivity.id, item.activity.id) }"
+                  :title="`${item.streamName} · ${item.taskCount} 个 L4 任务`"
+                  @click="jumpToMissingActivity(item.activity)"
+                >
+                  <span class="pm-missing-chip-no">{{ item.activity.attributes.orderNo || '—' }}</span>
+                  <span class="pm-missing-chip-name">{{ item.activity.name }}</span>
+                  <small>{{ item.streamName }}</small>
+                </button>
+              </div>
+              <p class="pm-missing-note"><RouteIcon :size="12" /> 待补活动当前展示结构泳道图；补齐源资料并发布基线后自动切换为源泳道图。</p>
+            </div>
+          </div>
+        </section>
 
         <div v-if="!detail && detailBusy" class="pm-layout pm-layout-skeleton" role="status" aria-live="polite">
           <div class="panel pm-tree-panel pm-sk-tree">
@@ -3131,14 +3218,44 @@ async function editFromPreview() {
 }
 
 .pm-card-leave-active {
-  position: absolute;
-  transition: opacity 0.16s ease, transform 0.16s ease;
+  display: none;
 }
 
-.pm-card-enter-from,
-.pm-card-leave-to {
+.pm-card-enter-from {
   opacity: 0;
   transform: translateY(6px);
+}
+
+.pm-grid-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 200px;
+  padding: 32px 16px;
+  border: 1px dashed #e2e6ec;
+  border-radius: var(--radius-panel);
+  background: #fafbfc;
+  color: #7c8797;
+  font-size: 13px;
+  animation: pm-fade-in 0.16s ease both;
+}
+
+.pm-grid-loading .spin {
+  color: #8f3030;
+}
+
+@keyframes pm-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.spin {
+  animation: pm-spin 0.9s linear infinite;
+}
+
+@keyframes pm-spin {
+  to { transform: rotate(360deg); }
 }
 
 @keyframes pm-card-in {
@@ -3406,15 +3523,15 @@ button.pm-crumb:hover {
 
 .pm-def-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 16px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px 12px;
   margin: 0;
 }
 
 .pm-def-row {
   display: grid;
-  grid-template-columns: 88px minmax(0, 1fr);
-  gap: 8px;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 10px;
   align-items: start;
   min-width: 0;
 }
@@ -3470,6 +3587,173 @@ button.pm-crumb:hover {
   margin-top: 10px;
   font-size: 12px;
   color: #7c8797;
+}
+
+/* ---------- 待补源泳道图定位条 ---------- */
+.pm-missing {
+  padding: 0;
+  overflow: hidden;
+  border-color: #f0dcbd;
+  background: linear-gradient(180deg, #fffbf4 0%, #fffdf9 100%);
+}
+
+.pm-missing-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 14px;
+  border: 0;
+  background: transparent;
+  color: #7a4f0e;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.16s ease;
+}
+
+.pm-missing-head:hover {
+  background: rgba(197, 140, 44, 0.08);
+}
+
+.pm-missing-icon {
+  flex: none;
+  color: #c58c2c;
+}
+
+.pm-missing-title {
+  flex: none;
+  font-weight: 700;
+  color: #6f470c;
+}
+
+.pm-missing-title em {
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  padding: 0 6px;
+  margin: 0 1px;
+  border-radius: 999px;
+  background: #f6e3c2;
+  color: #8a5a12;
+  font-size: 12px;
+}
+
+.pm-missing-sub {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  color: #a2814c;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pm-missing-caret {
+  flex: none;
+  color: #b28d55;
+  transition: transform 0.2s ease;
+}
+
+.pm-missing.is-collapsed .pm-missing-caret {
+  transform: rotate(-90deg);
+}
+
+.pm-missing-fold {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 0.22s ease, opacity 0.18s ease;
+}
+
+.pm-missing.is-collapsed .pm-missing-fold {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+
+.pm-missing-body {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.pm-missing-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 138px;
+  overflow-y: auto;
+  padding: 0 14px 4px;
+}
+
+.pm-missing-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 9px 4px 5px;
+  border: 1px solid #eed9b8;
+  border-radius: 8px;
+  background: #fff;
+  color: #4a3a20;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.14s ease, box-shadow 0.16s ease;
+}
+
+.pm-missing-chip:hover {
+  border-color: #d9a35a;
+  background: #fff7ea;
+  transform: translateY(-1px);
+  box-shadow: 0 2px 6px rgba(154, 102, 22, 0.12);
+}
+
+.pm-missing-chip.is-cur {
+  border-color: #c58c2c;
+  background: #fdf0d8;
+  box-shadow: 0 0 0 2px rgba(197, 140, 44, 0.18);
+}
+
+.pm-missing-chip-no {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: #f8ecd6;
+  color: #8a5a12;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pm-missing-chip-name {
+  min-width: 0;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: #3d3322;
+}
+
+.pm-missing-chip small {
+  flex: none;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: #a2814c;
+}
+
+.pm-missing-note {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  padding: 4px 14px 10px;
+  font-size: 11.5px;
+  color: #a2814c;
+}
+
+.pm-missing-note svg {
+  flex: none;
 }
 
 /* ---------- L2 活动列表 / 角色 ---------- */
@@ -4618,7 +4902,9 @@ button.pm-crumb:hover {
   .pm-card,
   .pm-sec,
   .pm-foot,
-  .pm-layout {
+  .pm-layout,
+  .pm-grid-loading,
+  .spin {
     animation: none !important;
   }
 
@@ -4627,6 +4913,10 @@ button.pm-crumb:hover {
   .pm-flow-row,
   .pm-flow-arrow,
   .pm-filter-chip,
+  .pm-missing-head,
+  .pm-missing-fold,
+  .pm-missing-caret,
+  .pm-missing-chip,
   .pm-task-row,
   .pm-role-chip,
   .pm-list-item,
@@ -4634,7 +4924,6 @@ button.pm-crumb:hover {
   .pm-cover-track i,
   .pm-card-move,
   .pm-card-enter-active,
-  .pm-card-leave-active,
   .pm-view-enter-active,
   .pm-view-leave-active,
   .pm-panel-enter-active,
