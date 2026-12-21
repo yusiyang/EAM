@@ -36,9 +36,10 @@ class CoreController {
     private final Simulation simulation;
     private final Reports reports;
     private final ProcessDiagramService processDiagrams;
+    private final ProcessScenarioService processScenarios;
 
     CoreController(CoreData data, Modeling modeling, Governance governance, Releases releases, Simulation simulation,
-                   Reports reports, ProcessDiagramService processDiagrams) {
+                   Reports reports, ProcessDiagramService processDiagrams, ProcessScenarioService processScenarios) {
         this.data = data;
         this.modeling = modeling;
         this.governance = governance;
@@ -46,6 +47,7 @@ class CoreController {
         this.simulation = simulation;
         this.reports = reports;
         this.processDiagrams = processDiagrams;
+        this.processScenarios = processScenarios;
     }
 
     @ExceptionHandler(ResponseStatusException.class)
@@ -156,6 +158,22 @@ class CoreController {
         String nl = System.lineSeparator();
         return "CREATE TABLE " + quote + asset.code().toLowerCase() + quote + " (" + nl + "  "
                 + String.join("," + nl + "  ", columns) + nl + ");" + nl;
+    }
+
+    @GetMapping("/modeling/process/scenarios")
+    Map<String, Object> processScenarios(@RequestParam(required = false) String baselineId) {
+        return processScenarios.scenarios(Access.user(), baselineId);
+    }
+
+    @GetMapping("/modeling/process/scenarios/{topic}")
+    Map<String, Object> processScenario(@PathVariable String topic,
+                                        @RequestParam(required = false) String baselineId) {
+        return processScenarios.scenario(Access.user(), baselineId, topic);
+    }
+
+    @GetMapping("/modeling/process/assets/{id}")
+    CoreData.Asset processAsset(@PathVariable String id, @RequestParam(required = false) String baselineId) {
+        return processScenarios.asset(Access.user(), baselineId, id);
     }
 
     @GetMapping("/modeling/assets/{id}/process-diagrams")

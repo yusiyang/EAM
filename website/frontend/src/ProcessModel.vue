@@ -1,0 +1,4649 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import {
+  ArrowLeft,
+  ArrowRight,
+  ArrowUpRight,
+  Building2,
+  ChevronRight,
+  CircleAlert,
+  Download,
+  FileJson,
+  FileSpreadsheet,
+  Info,
+  Layers,
+  List,
+  ListTree,
+  Loader2,
+  MapPin,
+  Network,
+  Pencil,
+  RefreshCw,
+  Route as RouteIcon,
+  Search,
+  Users,
+  Workflow,
+  X,
+} from 'lucide-vue-next'
+import { api, download, errorText, sameId, segment, type Asset, type Data } from './api'
+import { draft } from './businessModel'
+import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
+import BpmnEditor from './BpmnEditor.vue'
+import ProcessFlowViewer from './ProcessFlowViewer.vue'
+import {
+  clearLegacyProcessCache,
+  isMissingEndpoint,
+  legacyAsset,
+  legacyScenario,
+  legacyScenarios,
+} from './processLegacy'
+import {
+  PROCESS_LEVEL_LABELS,
+  buildAttrRows,
+  buildStructuralFlow,
+  compareOrderNo,
+  csvCell,
+  displayValue,
+  firstText,
+  flowNodeTypeLabel,
+  levelOf,
+  naturalSortAssets,
+  safeFileName,
+  type AttrRow,
+  type FlowAnnotation,
+  type FlowDoc,
+  type FlowLane,
+  type FlowNode,
+  type ProcessDiagram,
+  type ProcessScenarioDetail,
+  type ProcessScenarioSummary,
+  type ProcessScenariosPayload,
+} from './processModel'
+
+const props = withDefaults(defineProps<{
+  baseline?: string
+  editor?: boolean
+  historical?: boolean
+  refreshKey?: number
+}>(), {
+  baseline: '',
+  editor: false,
+  historical: false,
+  refreshKey: 0,
+})
+
+const route = useRoute()
+const router = useRouter()
+
+const historicalView = computed(() => props.historical || Boolean(props.baseline))
+const canEdit = computed(() => props.editor && !historicalView.value)
+const cacheKey = computed(() => props.baseline || '')
+
+const scenarioParam = computed(() => (typeof route.query.scenario === 'string' ? route.query.scenario : ''))
+const processParam = computed(() => (typeof route.query.process === 'string' ? route.query.process : ''))
+const viewParam = computed<'swimlane' | 'list'>(() => (route.query.view === 'list' ? 'list' : 'swimlane'))
+const inWorkbench = computed(() => Boolean(scenarioParam.value))
+
+function queryString(): string {
+  return props.baseline ? `?baselineId=${encodeURIComponent(props.baseline)}` : ''
+}
+
+function isAbort(error: unknown): boolean {
+  return (error instanceof DOMException && error.name === 'AbortError')
+    || (error instanceof Error && error.name === 'AbortError')
+}
+
+/* ---------- 数据缓存与加载 ---------- */
+const summaryCache = new Map<string, ProcessScenariosPayload>()
+const detailCache = new Map<string, ProcessScenarioDetail>()
+const diagramCache = new Map<string, ProcessDiagram[]>()
+const fullCache = new Map<string, Asset>()
+const legacyKeys = new Set<string>()
+
+const summary = ref<ProcessScenariosPayload | null>(null)
+const summaryBusy = ref(false)
+const summaryError = ref('')
+const detail = ref<ProcessScenarioDetail | null>(null)
+const detailBusy = ref(false)
+const detailError = ref('')
+const legacyMode = ref(false)
+
+// immediate watcher 会在 setup 期间执行，先声明其访问到的界面状态，避免 TDZ。
+const diagramTab = ref<'source' | 'structural' | 'model' | ''>('')
+const editError = ref('')
+const previewOpen = ref(false)
+const pendingRoleId = ref('')
+const taskFilter = ref('')
+const listQuery = ref('')
+const listType = ref<'all' | 'L3' | 'L4' | 'ROLE'>('all')
+const listStream = ref('')
+
+let summaryAbort: AbortController | undefined
+let detailAbort: AbortController | undefined
+let diagramAbort: AbortController | undefined
+let fullAbort: AbortController | undefined
+let locateAbort: AbortController | undefined
+
+function markLegacy(baseKey: string) {
+  legacyKeys.add(baseKey)
+  if (cacheKey.value === baseKey) legacyMode.value = true
+}
+
+async function loadSummary(force = false) {
+  const baseKey = cacheKey.value
+  summaryAbort?.abort()
+  if (!force && summaryCache.has(baseKey)) {
+    summary.value = summaryCache.get(baseKey)!
+    summaryBusy.value = false
+    summaryError.value = ''
+    legacyMode.value = legacyKeys.has(baseKey)
+    return
+  }
+  const controller = new AbortController()
+  summaryAbort = controller
+  summaryBusy.value = true
+  summaryError.value = ''
+  try {
+    const result = await api<ProcessScenariosPayload>(`/modeling/process/scenarios${queryString()}`, { signal: controller.signal })
+    if (controller.signal.aborted) return
+    summaryCache.set(baseKey, result)
+    legacyKeys.delete(baseKey)
+    if (cacheKey.value === baseKey) {
+      summary.value = result
+      legacyMode.value = false
+    }
+  } catch (error) {
+    if (controller.signal.aborted || isAbort(error)) return
+    if (!isMissingEndpoint(error)) {
+      if (summaryAbort === controller) summaryError.value = errorText(error)
+      return
+    }
+    try {
+      const result = await legacyScenarios(baseKey)
+      if (controller.signal.aborted) return
+      summaryCache.set(baseKey, result)
+      markLegacy(baseKey)
+      if (cacheKey.value === baseKey) summary.value = result
+    } catch (legacyError) {
+      if (controller.signal.aborted || isAbort(legacyError)) return
+      if (summaryAbort === controller) summaryError.value = errorText(legacyError)
+    }
+  } finally {
+    if (summaryAbort === controller) summaryBusy.value = false
+  }
+}
+
+async function loadScenario(topic: string, force = false) {
+  const safeTopic = topic.trim()
+  if (!safeTopic) {
+    detail.value = null
+    detailBusy.value = false
+    detailError.value = ''
+    return
+  }
+  const baseKey = cacheKey.value
+  const key = `${baseKey}|${safeTopic}`
+  detailAbort?.abort()
+  if (!force && detailCache.has(key)) {
+    detail.value = detailCache.get(key)!
+    detailBusy.value = false
+    detailError.value = ''
+    return
+  }
+  const controller = new AbortController()
+  detailAbort = controller
+  detailBusy.value = true
+  detailError.value = ''
+  if (!detailCache.has(key)) detail.value = null
+  try {
+    const result = await api<ProcessScenarioDetail>(
+      `/modeling/process/scenarios/${segment(safeTopic)}${queryString()}`,
+      { signal: controller.signal },
+    )
+    if (controller.signal.aborted) return
+    detailCache.set(key, result)
+    if (scenarioParam.value === safeTopic && cacheKey.value === baseKey) detail.value = result
+  } catch (error) {
+    if (controller.signal.aborted || isAbort(error)) return
+    if (!(legacyMode.value || isMissingEndpoint(error))) {
+      if (detailAbort === controller) detailError.value = errorText(error)
+      return
+    }
+    try {
+      const result = await legacyScenario(safeTopic, baseKey, controller.signal)
+      if (controller.signal.aborted) return
+      for (const [id, rows] of result.diagramsByActivity) {
+        diagramCache.set(`${baseKey}|${id}`, rows)
+      }
+      markLegacy(baseKey)
+      detailCache.set(key, result.detail)
+      if (scenarioParam.value === safeTopic && cacheKey.value === baseKey) detail.value = result.detail
+    } catch (legacyError) {
+      if (controller.signal.aborted || isAbort(legacyError)) return
+      if (detailAbort === controller) detailError.value = errorText(legacyError)
+    }
+  } finally {
+    if (detailAbort === controller) detailBusy.value = false
+  }
+}
+
+/* ---------- 查询参数同步 ---------- */
+function syncQuery(next: { scenario?: string; process?: string; view?: 'swimlane' | 'list' }) {
+  const query: Record<string, string> = { tab: 'process' }
+  if (next.scenario) query.scenario = next.scenario
+  if (next.process) query.process = next.process
+  if (next.scenario && next.view) query.view = next.view
+  void router.replace({ query })
+}
+
+function enterScenario(topic: string) {
+  if (!topic) return
+  previewOpen.value = false
+  locateError.value = ''
+  syncQuery({ scenario: topic, view: viewParam.value })
+}
+
+function backToOverview() {
+  previewOpen.value = false
+  locateError.value = ''
+  syncQuery({})
+}
+
+function setView(next: 'swimlane' | 'list') {
+  if (!scenarioParam.value || viewParam.value === next) return
+  syncQuery({ scenario: scenarioParam.value, process: processParam.value || undefined, view: next })
+}
+
+function onSwitchScenario(event: Event) {
+  const topic = (event.target as HTMLSelectElement).value
+  if (!topic || topic === scenarioParam.value) return
+  previewOpen.value = false
+  locateError.value = ''
+  syncQuery({ scenario: topic, view: viewParam.value })
+}
+
+function chooseNode(asset: Asset, view: 'swimlane' | 'list' = viewParam.value) {
+  if (!asset || asset.attributes?.synthetic) return
+  const id = String(asset.id)
+  if (scenarioParam.value && processParam.value === id && viewParam.value === view) return
+  if (!scenarioParam.value) return
+  syncQuery({ scenario: scenarioParam.value, process: id, view })
+}
+
+/* ---------- 加载器：重试与刷新 ---------- */
+const diagrams = ref<ProcessDiagram[]>([])
+const diagramBusy = ref(false)
+const diagramError = ref('')
+const diagramForId = ref('')
+
+const fullAsset = ref<Asset | null>(null)
+const fullBusy = ref(false)
+const fullError = ref('')
+const fullForId = ref('')
+
+function resetDiagramState() {
+  diagramAbort?.abort()
+  diagramBusy.value = false
+  diagramError.value = ''
+  diagrams.value = []
+  diagramForId.value = ''
+}
+
+function resetFullState() {
+  fullAbort?.abort()
+  fullBusy.value = false
+  fullError.value = ''
+  fullAsset.value = null
+  fullForId.value = ''
+}
+
+function resetTransientState() {
+  resetDiagramState()
+  resetFullState()
+  diagramTab.value = ''
+  editError.value = ''
+  previewOpen.value = false
+}
+
+async function loadDiagrams(activity: Asset) {
+  const id = String(activity.id)
+  const baseKey = cacheKey.value
+  const key = `${baseKey}|${id}`
+  diagramAbort?.abort()
+  diagramForId.value = id
+  diagramError.value = ''
+  if (diagramCache.has(key)) {
+    diagrams.value = diagramCache.get(key)!
+    diagramBusy.value = false
+    return
+  }
+  const controller = new AbortController()
+  diagramAbort = controller
+  diagramBusy.value = true
+  diagrams.value = []
+  try {
+    const rows = await api<ProcessDiagram[]>(`/modeling/assets/${segment(id)}/process-diagrams`, { signal: controller.signal })
+    if (controller.signal.aborted) return
+    const sorted = (Array.isArray(rows) ? [...rows] : []).sort((a, b) => {
+      const pageDiff = Number(a.slideNo ?? 0) - Number(b.slideNo ?? 0)
+      return pageDiff !== 0 ? pageDiff : String(a.id).localeCompare(String(b.id))
+    })
+    diagramCache.set(key, sorted)
+    if (diagramForId.value === id && cacheKey.value === baseKey) diagrams.value = sorted
+  } catch (error) {
+    if (controller.signal.aborted || isAbort(error)) return
+    if (diagramAbort === controller && diagramForId.value === id) diagramError.value = errorText(error)
+  } finally {
+    if (diagramAbort === controller) diagramBusy.value = false
+  }
+}
+
+async function loadFull(asset: Asset, force = false): Promise<Asset | null> {
+  const id = String(asset.id)
+  const baseKey = cacheKey.value
+  const key = `${baseKey}|${id}`
+  if (!force && fullCache.has(key)) {
+    const cached = fullCache.get(key)!
+    fullForId.value = id
+    fullBusy.value = false
+    fullError.value = ''
+    fullAsset.value = cached
+    return cached
+  }
+  fullAbort?.abort()
+  const controller = new AbortController()
+  fullAbort = controller
+  fullForId.value = id
+  fullBusy.value = true
+  fullError.value = ''
+  fullAsset.value = null
+  try {
+    let result: Asset
+    try {
+      result = await api<Asset>(`/modeling/process/assets/${segment(id)}${queryString()}`, { signal: controller.signal })
+    } catch (error) {
+      if (controller.signal.aborted || isAbort(error)) return null
+      if (!(legacyMode.value || isMissingEndpoint(error))) throw error
+      result = await legacyAsset(baseKey, id, controller.signal)
+      if (controller.signal.aborted) return null
+      markLegacy(baseKey)
+    }
+    fullCache.set(key, result)
+    if (fullForId.value === id && cacheKey.value === baseKey) fullAsset.value = result
+    return result
+  } catch (error) {
+    if (controller.signal.aborted || isAbort(error)) return null
+    if (fullAbort === controller && fullForId.value === id) fullError.value = errorText(error)
+    return null
+  } finally {
+    if (fullAbort === controller) fullBusy.value = false
+  }
+}
+
+function retryDiagrams() {
+  const activity = selectedActivity.value
+  if (!activity) return
+  diagramCache.delete(`${cacheKey.value}|${activity.id}`)
+  diagramForId.value = ''
+  void loadDiagrams(activity)
+}
+
+function retryFull(asset: Asset | null) {
+  if (!asset) return
+  void loadFull(asset, true)
+}
+
+/* ---------- 基线 / 场景 / 刷新监听 ---------- */
+watch(() => props.baseline, (value, previous) => {
+  summaryAbort?.abort()
+  detailAbort?.abort()
+  resetTransientState()
+  summaryBusy.value = false
+  detailBusy.value = false
+  summaryError.value = ''
+  detailError.value = ''
+  detail.value = null
+  summary.value = summaryCache.get(value || '') || null
+  legacyMode.value = legacyKeys.has(value || '')
+  if (previous !== undefined) {
+    pendingRoleId.value = ''
+    if (scenarioParam.value) void loadScenario(scenarioParam.value)
+  }
+  void loadSummary(false)
+}, { immediate: true })
+
+watch(scenarioParam, (topic, previous) => {
+  if (previous !== undefined && previous !== topic) {
+    previewOpen.value = false
+    listQuery.value = ''
+    listType.value = 'all'
+    listStream.value = ''
+    taskFilter.value = ''
+    editError.value = ''
+    resetTransientState()
+  }
+  if (!topic) {
+    detailAbort?.abort()
+    detailBusy.value = false
+    detailError.value = ''
+    detail.value = null
+    return
+  }
+  void loadScenario(topic)
+}, { immediate: true })
+
+watch(() => props.refreshKey, (value, previous) => {
+  if (value === previous) return
+  const baseKey = cacheKey.value
+  summaryCache.delete(baseKey)
+  legacyKeys.delete(baseKey)
+  clearLegacyProcessCache(baseKey)
+  const prefix = `${baseKey}|`
+  for (const map of [detailCache, diagramCache, fullCache] as Map<string, unknown>[]) {
+    for (const key of [...map.keys()]) {
+      if (key.startsWith(prefix)) map.delete(key)
+    }
+  }
+  resetTransientState()
+  void loadSummary(true)
+  if (scenarioParam.value) void loadScenario(scenarioParam.value, true)
+})
+
+onBeforeUnmount(() => {
+  summaryAbort?.abort()
+  detailAbort?.abort()
+  diagramAbort?.abort()
+  fullAbort?.abort()
+  locateAbort?.abort()
+})
+
+/* ---------- 场景定位（/business?asset=...） ---------- */
+const locateBusy = ref(false)
+const locateError = ref('')
+let lastLocated = ''
+
+async function locateAsset(assetId: string) {
+  locateAbort?.abort()
+  const controller = new AbortController()
+  locateAbort = controller
+  locateBusy.value = true
+  locateError.value = ''
+  const baseKey = cacheKey.value
+  try {
+    let asset: Asset
+    try {
+      asset = await api<Asset>(`/modeling/process/assets/${segment(assetId)}${queryString()}`, { signal: controller.signal })
+    } catch (error) {
+      if (controller.signal.aborted || isAbort(error)) return
+      if (!(legacyMode.value || isMissingEndpoint(error))) throw error
+      asset = await legacyAsset(baseKey, assetId, controller.signal)
+      if (controller.signal.aborted) return
+      markLegacy(baseKey)
+    }
+    const topic = firstText(asset.attributes?.topic)
+    if (!topic) {
+      locateError.value = '该流程资产未归属到任何业务场景，无法在流程模型中定位。'
+      return
+    }
+    if (asset.type === 'PROCESS') {
+      const level = levelOf(asset)
+      if (level === 'L2' || level === 'L3' || level === 'L4') {
+        syncQuery({ scenario: topic, process: String(asset.id), view: viewParam.value })
+      } else {
+        syncQuery({ scenario: topic, view: viewParam.value })
+      }
+      return
+    }
+    syncQuery({ scenario: topic, view: viewParam.value })
+    if (asset.type === 'BUSINESS_ROLE') pendingRoleId.value = String(asset.id)
+  } catch (error) {
+    if (controller.signal.aborted || isAbort(error)) return
+    locateError.value = errorText(error)
+  } finally {
+    if (locateAbort === controller) locateBusy.value = false
+  }
+}
+
+watch([() => route.query.asset, () => props.baseline], ([rawAsset]) => {
+  if (typeof rawAsset !== 'string' || !rawAsset.trim()) return
+  const assetId = rawAsset.trim()
+  const stamp = `${props.baseline}|${assetId}`
+  if (stamp === lastLocated) return
+  lastLocated = stamp
+  void locateAsset(assetId)
+}, { immediate: true })
+
+watch(() => detail.value, (value) => {
+  if (!value || !pendingRoleId.value) return
+  const id = pendingRoleId.value
+  pendingRoleId.value = ''
+  const role = value.roles.find((item) => sameId(item.id, id))
+  if (role) openAssetPreview(role)
+})
+
+/* ---------- 数据派生 ---------- */
+const scenarios = computed(() => summary.value?.scenarios || [])
+const totals = computed(() => summary.value?.totals || null)
+const streamList = computed(() => detail.value?.valueStreams || [])
+const activityList = computed(() => detail.value?.activities || [])
+const taskList = computed(() => detail.value?.tasks || [])
+const roleList = computed(() => detail.value?.roles || [])
+
+const streamById = computed(() => new Map(streamList.value.map((item) => [String(item.id), item])))
+const activityById = computed(() => new Map(activityList.value.map((item) => [String(item.id), item])))
+
+const tasksByActivity = computed(() => {
+  const map = new Map<string, Asset[]>()
+  for (const task of taskList.value) {
+    const parentId = String(task.attributes?.parentId ?? '')
+    if (!map.has(parentId)) map.set(parentId, [])
+    map.get(parentId)!.push(task)
+  }
+  return map
+})
+
+const activitiesByStream = computed(() => {
+  const map = new Map<string, Asset[]>()
+  for (const activity of activityList.value) {
+    let streamId = String(activity.attributes?.valueStreamId ?? '')
+    if (!streamById.value.has(streamId)) {
+      const byName = streamList.value.find((stream) => stream.name === String(activity.attributes?.valueStreamName || ''))
+      streamId = byName ? String(byName.id) : ''
+    }
+    if (!map.has(streamId)) map.set(streamId, [])
+    map.get(streamId)!.push(activity)
+  }
+  return map
+})
+
+const scenarioTitle = computed(() => detail.value?.topic || scenarioParam.value)
+const scenarioOrder = computed(() => detail.value?.order || scenarios.value.find((item) => item.topic === scenarioParam.value)?.order || '')
+const activeScenarioSummary = computed(() => scenarios.value.find((item) => item.topic === scenarioParam.value) || null)
+
+const sourceAvailable = computed(() => Boolean(detail.value?.current && detail.value?.diagram?.available))
+
+function syntheticAsset(id: string, name: string, level: string, processKind: string): Asset {
+  const topic = detail.value?.topic || scenarioParam.value
+  return {
+    id,
+    code: id,
+    name,
+    domain: 'BUSINESS',
+    type: 'PROCESS',
+    status: 'ACTIVE',
+    version: 1,
+    orgId: '',
+    attributes: { topic, level, processKind, synthetic: true, orderNo: '' },
+  }
+}
+
+const SYNTHETIC_STREAM_ID = '__process_unassigned_stream__'
+const SYNTHETIC_ACTIVITY_ID = '__process_unassigned_activity__'
+
+const treeRows = computed<DirRow[]>(() => {
+  const data = detail.value
+  if (!data) return []
+  const rows: DirRow[] = []
+  const push = (asset: Asset, depth: number): number => {
+    rows.push({ a: asset, depth, count: 0, end: 0 })
+    return rows.length - 1
+  }
+  const close = (start: number, count: number) => {
+    rows[start].count = count
+    rows[start].end = rows.length
+  }
+  const byStream = new Map<string, Asset[]>()
+  const orphanActivities: Asset[] = []
+  for (const activity of data.activities) {
+    let streamId = String(activity.attributes?.valueStreamId ?? '')
+    if (!streamById.value.has(streamId)) {
+      const byName = streamList.value.find((stream) => stream.name === String(activity.attributes?.valueStreamName || ''))
+      streamId = byName ? String(byName.id) : ''
+    }
+    if (!streamId) {
+      orphanActivities.push(activity)
+      continue
+    }
+    if (!byStream.has(streamId)) byStream.set(streamId, [])
+    byStream.get(streamId)!.push(activity)
+  }
+  const assignedTaskIds = new Set<string>()
+  for (const activity of data.activities) {
+    for (const task of tasksByActivity.value.get(String(activity.id)) || []) assignedTaskIds.add(String(task.id))
+  }
+  const orphanTasks = data.tasks.filter((task) => !assignedTaskIds.has(String(task.id)))
+
+  const addActivity = (activity: Asset, depth: number) => {
+    const start = push(activity, depth)
+    const tasks = tasksByActivity.value.get(String(activity.id)) || []
+    for (const task of tasks) push(task, depth + 1)
+    close(start, tasks.length)
+  }
+
+  for (const stream of data.valueStreams) {
+    const start = push(stream, 0)
+    const activities = byStream.get(String(stream.id)) || []
+    for (const activity of activities) addActivity(activity, 1)
+    close(start, activities.length)
+  }
+  if (orphanActivities.length || orphanTasks.length) {
+    const syntheticStream = syntheticAsset(SYNTHETIC_STREAM_ID, '未归属流程节点', 'L2', 'VALUE_STREAM')
+    const start = push(syntheticStream, 0)
+    let children = 0
+    for (const activity of orphanActivities) {
+      addActivity(activity, 1)
+      children += 1
+    }
+    if (orphanTasks.length) {
+      const syntheticActivity = syntheticAsset(SYNTHETIC_ACTIVITY_ID, '未归属活动', 'L3', 'ACTIVITY')
+      const activityStart = push(syntheticActivity, 1)
+      for (const task of orphanTasks) push(task, 2)
+      close(activityStart, orphanTasks.length)
+      children += 1
+    }
+    close(start, children)
+  }
+  return rows
+})
+
+const allTreeAssets = computed(() => treeRows.value.map((row) => row.a))
+const treeTotal = computed(() => allTreeAssets.value.length)
+
+const selectedAsset = computed<Asset | null>(() => {
+  const data = detail.value
+  if (!data) return null
+  const key = processParam.value
+  if (key) {
+    const exact = allTreeAssets.value.find((item) => String(item.id) === key)
+    if (exact) return exact
+    const byCode = allTreeAssets.value.find((item) => item.code === key)
+    if (byCode) return byCode
+  }
+  return data.valueStreams[0] || data.activities[0] || data.tasks[0] || null
+})
+
+const selectedKey = computed(() => (selectedAsset.value ? String(selectedAsset.value.id) : ''))
+const selectedLevel = computed(() => levelOf(selectedAsset.value))
+
+const selectedActivity = computed<Asset | null>(() => {
+  const asset = selectedAsset.value
+  return asset && asset.type === 'PROCESS' && levelOf(asset) === 'L3' ? asset : null
+})
+
+const selectedTask = computed<Asset | null>(() => {
+  const asset = selectedAsset.value
+  return asset && asset.type === 'PROCESS' && levelOf(asset) === 'L4' ? asset : null
+})
+
+function activityParentOf(task: Asset | null): Asset | null {
+  if (!task) return null
+  const parentId = String(task.attributes?.parentId ?? '')
+  if (parentId && activityById.value.has(parentId)) return activityById.value.get(parentId)!
+  const order = String(task.attributes?.orderNo ?? '')
+  const cut = order.lastIndexOf('-')
+  if (cut > 0) {
+    const parentOrder = order.slice(0, cut)
+    return activityList.value.find((activity) => String(activity.attributes?.orderNo || '') === parentOrder) || null
+  }
+  return null
+}
+
+const taskActivity = computed<Asset | null>(() => activityParentOf(selectedTask.value))
+
+const selectedStream = computed<Asset | null>(() => {
+  const asset = selectedAsset.value
+  if (!asset) return null
+  if (levelOf(asset) === 'L2') return asset
+  let activity: Asset | null = null
+  if (levelOf(asset) === 'L3') activity = asset
+  else if (levelOf(asset) === 'L4') activity = taskActivity.value
+  if (!activity) return null
+  const streamId = String(activity.attributes?.valueStreamId ?? '')
+  return streamById.value.get(streamId)
+    || streamList.value.find((stream) => stream.name === String(activity?.attributes?.valueStreamName || ''))
+    || null
+})
+
+const taskStream = computed<Asset | null>(() => {
+  const activity = taskActivity.value
+  if (!activity) return null
+  const streamId = String(activity.attributes?.valueStreamId ?? '')
+  return streamById.value.get(streamId)
+    || streamList.value.find((stream) => stream.name === String(activity.attributes?.valueStreamName || ''))
+    || null
+})
+
+const siblingTasks = computed(() => {
+  const activity = taskActivity.value
+  if (!activity) return []
+  return naturalSortAssets(tasksByActivity.value.get(String(activity.id)) || [])
+})
+
+const selectedActivityTasks = computed(() => {
+  const activity = selectedActivity.value
+  if (!activity) return []
+  return naturalSortAssets(tasksByActivity.value.get(String(activity.id)) || [])
+})
+
+const streamActivities = computed(() => {
+  const stream = selectedStream.value
+  if (!stream || selectedLevel.value !== 'L2') return []
+  return naturalSortAssets(activitiesByStream.value.get(String(stream.id)) || [])
+})
+
+function diagramCountOf(asset: Asset | null | undefined): number {
+  const count = Number(asset?.attributes?.diagramCount ?? 0)
+  return Number.isFinite(count) && count > 0 ? count : 0
+}
+
+const selectedActivityDiagramCount = computed(() => diagramCountOf(selectedActivity.value))
+
+const streamCovered = computed(() => streamActivities.value.filter((activity) => diagramCountOf(activity) > 0).length)
+const streamCoverage = computed(() => {
+  if (!streamActivities.value.length) return 0
+  return Math.round((streamCovered.value / streamActivities.value.length) * 100)
+})
+
+/* ---------- 选定节点后的按需加载 ---------- */
+watch(() => selectedAsset.value?.id, () => {
+  diagramTab.value = ''
+  resetFullState()
+})
+
+watch(() => selectedTask.value?.id, (id) => {
+  if (!id) return
+  const task = selectedTask.value
+  if (task) void loadFull(task)
+})
+
+watch([
+  () => selectedActivity.value?.id,
+  () => sourceAvailable.value,
+  () => selectedActivityDiagramCount.value,
+  () => detail.value,
+], () => {
+  const activity = selectedActivity.value
+  if (!activity || !sourceAvailable.value || selectedActivityDiagramCount.value <= 0) {
+    resetDiagramState()
+    return
+  }
+  const key = `${cacheKey.value}|${activity.id}`
+  if (diagramForId.value === String(activity.id) && diagramCache.has(key)) {
+    diagrams.value = diagramCache.get(key)!
+    diagramError.value = ''
+    diagramBusy.value = false
+    return
+  }
+  void loadDiagrams(activity)
+}, { immediate: true })
+
+/* ---------- 泳道图标签页 ---------- */
+type ActivityTabKey = 'source' | 'structural' | 'model'
+
+const activityTabs = computed<{ key: ActivityTabKey; label: string; count?: number }[]>(() => {
+  const activity = selectedActivity.value
+  if (!activity) return []
+  const tabs: { key: ActivityTabKey; label: string; count?: number }[] = []
+  if (sourceAvailable.value && selectedActivityDiagramCount.value > 0) {
+    tabs.push({ key: 'source', label: '源泳道图', count: selectedActivityDiagramCount.value })
+  } else {
+    tabs.push({ key: 'structural', label: '结构泳道图' })
+  }
+  if (activity.attributes?.hasModelDiagram) tabs.push({ key: 'model', label: '模型图' })
+  return tabs
+})
+
+const activeActivityTab = computed<ActivityTabKey | ''>(() => {
+  const tabs = activityTabs.value
+  if (!tabs.length) return ''
+  const current = diagramTab.value
+  if (current && tabs.some((tab) => tab.key === current)) return current
+  return tabs[0].key
+})
+
+watch(activeActivityTab, (tab) => {
+  if (tab !== 'model') return
+  const activity = selectedActivity.value
+  if (activity) void loadFull(activity)
+})
+
+const structural = computed(() => {
+  const activity = selectedActivity.value
+  if (!activity) return null
+  const tasks = selectedActivityTasks.value
+  if (!tasks.length) return null
+  return buildStructuralFlow(activity, tasks)
+})
+
+const structuralDiagrams = computed<ProcessDiagram[]>(() => {
+  const activity = selectedActivity.value
+  const built = structural.value
+  if (!activity || !built) return []
+  return [{
+    id: `structural:${String(activity.id)}`,
+    title: `${activity.name} · 结构泳道图`,
+    topic: detail.value?.topic,
+    flow: built.flow,
+  }]
+})
+
+const structuralNotice = computed(() => {
+  if (!selectedActivity.value) return ''
+  const count = selectedActivityTasks.value.length
+  if (historicalView.value) {
+    return '历史基线只读视图：源资料泳道图不随基线版本化，以下由当前基线内的 L4 任务按「参与角色」拆分泳道、按「顺序号」排列自动生成结构泳道图。'
+  }
+  return `该活动暂无源资料泳道图，以下由 ${count} 个 L4 任务按「参与角色」拆分泳道、按「顺序号」排列自动生成结构泳道图（降级视图）。`
+})
+
+const bpmnModel = computed<Data>(() => {
+  const attrs = (fullAsset.value?.attributes || {}) as Data
+  return { ...attrs, flow: attrs.flow ?? null }
+})
+
+/* ---------- 字段展示 ---------- */
+const L2_PRIMARY = ['domainName', 'streamClass', 'purpose', 'definition', 'scope', 'activitiesText', 'scopeStart', 'scopeEnd']
+const L3_PRIMARY = [
+  'verbClass', 'verb', 'eventName', 'purpose', 'definition', 'scope', 'inputInfo', 'outputInfo',
+  'inputEntities', 'outputEntities', 'subdomain', 'customers', 'products', 'channels', 'partners',
+  'scopeStart', 'scopeEnd', 'scopeInclude', 'scopeExclude',
+]
+const L4_PRIMARY = [
+  'pds', 'businessRole', 'operationMode', 'primaryEntity', 'definition', 'scope', 'inputInfo', 'outputInfo',
+  'entities', 'businessComponent', 'customers', 'products', 'channels', 'partners', 'scopeInclude', 'scopeExclude',
+]
+const ROLE_PRIMARY = ['domainName', 'purpose', 'definition', 'scope']
+
+function primaryKeysFor(asset: Asset | null | undefined): string[] {
+  if (!asset) return []
+  if (asset.type === 'BUSINESS_ROLE') return ROLE_PRIMARY
+  const level = levelOf(asset)
+  if (level === 'L2') return L2_PRIMARY
+  if (level === 'L4') return L4_PRIMARY
+  return L3_PRIMARY
+}
+
+function splitAttrs(asset: Asset | null | undefined, primaryKeys: string[]): { primary: AttrRow[]; extra: AttrRow[] } {
+  const all = buildAttrRows(asset, null)
+  const primarySet = new Set(primaryKeys)
+  const primary: AttrRow[] = []
+  for (const key of primaryKeys) {
+    const found = all.find((row) => row.key === key)
+    if (found) primary.push(found)
+  }
+  return { primary, extra: all.filter((row) => !primarySet.has(row.key)) }
+}
+
+const taskDisplayAsset = computed<Asset | null>(() => {
+  const task = selectedTask.value
+  if (!task) return null
+  if (fullAsset.value && sameId(fullAsset.value.id, task.id)) {
+    return {
+      ...task,
+      name: fullAsset.value.name || task.name,
+      attributes: { ...task.attributes, ...(fullAsset.value.attributes || {}) },
+    }
+  }
+  return task
+})
+
+const selectedDisplayAsset = computed<Asset | null>(() => (selectedTask.value ? taskDisplayAsset.value : selectedAsset.value))
+const selectedFields = computed(() => splitAttrs(selectedDisplayAsset.value, primaryKeysFor(selectedDisplayAsset.value)))
+
+const filteredActivityTasks = computed(() => {
+  const needle = taskFilter.value.trim().toLowerCase()
+  if (!needle) return selectedActivityTasks.value
+  return selectedActivityTasks.value.filter((task) => {
+    const hay = [
+      firstText(task.attributes?.flowName, task.name),
+      task.attributes?.orderNo,
+      task.attributes?.pds,
+      task.attributes?.businessRole,
+      task.attributes?.operationMode,
+      task.code,
+    ].join(' ').toLowerCase()
+    return hay.includes(needle)
+  })
+})
+
+/* ---------- 场景总览 ---------- */
+type OverviewFilter = 'all' | 'covered' | 'complete' | 'missing'
+const overviewQuery = ref('')
+const overviewFilter = ref<OverviewFilter>('all')
+const overviewSort = ref<'order' | 'name' | 'scale'>('order')
+
+const scenarioIndexMap = computed(() => new Map(scenarios.value.map((item, index) => [item.topic, index])))
+
+function coverageKnown(item: Pick<ProcessScenarioSummary, 'activities' | 'coveredActivities'>): boolean {
+  return item.activities != null && item.coveredActivities != null
+}
+
+function coveragePercent(item: { activities: number; coveredActivities: number | null }): number {
+  if (!item.activities || item.coveredActivities == null) return 0
+  return Math.max(0, Math.min(100, Math.round((item.coveredActivities / item.activities) * 100)))
+}
+
+const totalCoverage = computed(() => {
+  const value = totals.value
+  if (!value || value.coveredActivities == null || !value.activities) return null
+  return {
+    covered: value.coveredActivities,
+    activities: value.activities,
+    missing: Math.max(0, value.activities - value.coveredActivities),
+    diagrams: value.diagrams ?? 0,
+    percent: coveragePercent({ activities: value.activities, coveredActivities: value.coveredActivities }),
+  }
+})
+
+const filterOptions = computed<{ key: OverviewFilter; label: string; count: number }[]>(() => {
+  const list = scenarios.value
+  const base = { key: 'all' as OverviewFilter, label: '全部场景', count: list.length }
+  if (historicalView.value || legacyMode.value) return [base]
+  return [
+    base,
+    { key: 'covered', label: '已有源图', count: list.filter((item) => (item.coveredActivities ?? 0) > 0).length },
+    { key: 'complete', label: '源图完整', count: list.filter((item) => item.activities > 0 && (item.missingDiagramActivities ?? 0) === 0).length },
+    { key: 'missing', label: '待补源图', count: list.filter((item) => (item.missingDiagramActivities ?? 0) > 0).length },
+  ]
+})
+
+const filteredScenarios = computed<ProcessScenarioSummary[]>(() => {
+  const needle = overviewQuery.value.trim().toLowerCase()
+  const filter = historicalView.value || legacyMode.value ? 'all' : overviewFilter.value
+  const list = scenarios.value.filter((item) => {
+    if (needle) {
+      const hay = `${item.topic} ${item.order || ''}`.toLowerCase()
+      if (!hay.includes(needle)) return false
+    }
+    if (filter === 'covered') return (item.coveredActivities ?? 0) > 0
+    if (filter === 'complete') return item.activities > 0 && (item.missingDiagramActivities ?? 0) === 0
+    if (filter === 'missing') return (item.missingDiagramActivities ?? 0) > 0
+    return true
+  })
+  const orderMap = scenarioIndexMap.value
+  const sorted = [...list]
+  if (overviewSort.value === 'name') {
+    sorted.sort((a, b) => a.topic.localeCompare(b.topic, 'zh-CN'))
+  } else if (overviewSort.value === 'scale') {
+    sorted.sort((a, b) => b.tasks - a.tasks || b.activities - a.activities || ((orderMap.get(a.topic) ?? 0) - (orderMap.get(b.topic) ?? 0)))
+  } else {
+    sorted.sort((a, b) => {
+      if (a.order && b.order) {
+        const compared = compareOrderNo(a.order, b.order)
+        if (compared !== 0) return compared
+      } else if (a.order) {
+        return -1
+      } else if (b.order) {
+        return 1
+      }
+      return (orderMap.get(a.topic) ?? 0) - (orderMap.get(b.topic) ?? 0)
+    })
+  }
+  return sorted
+})
+
+const hasActiveOverviewFilter = computed(() => Boolean(overviewQuery.value.trim())
+  || (!historicalView.value && !legacyMode.value && overviewFilter.value !== 'all'))
+
+function clearOverviewFilter() {
+  overviewQuery.value = ''
+  overviewFilter.value = 'all'
+}
+
+watch([historicalView, legacyMode], ([historical, legacy]) => {
+  if (historical || legacy) overviewFilter.value = 'all'
+})
+
+function qualityInfo(item: ProcessScenarioSummary): { label: string; tone: string } {
+  if (!item.activities) return { label: '无活动', tone: 'is-muted' }
+  const covered = item.coveredActivities ?? 0
+  const missing = item.missingDiagramActivities ?? 0
+  if (missing === 0) return { label: '源图完整', tone: 'is-ok' }
+  if (covered === 0) return { label: '待补源图', tone: 'is-warn' }
+  return { label: `待补 ${missing}`, tone: 'is-warn' }
+}
+
+/* ---------- 目录树元信息 ---------- */
+const dirHint = computed(() => (historicalView.value
+  ? '历史基线只读：点击节点查看基线内详情 · 右侧展示基于 L4 任务生成的结构泳道图'
+  : '点击节点查看右侧详情 · 源泳道图按需加载 · 点击行尾「⋯」查看属性与关联'))
+
+function dirMeta(asset: Asset): DirMeta {
+  const attrs = asset.attributes || {}
+  if (attrs.synthetic) return { level: String(attrs.level || 'L2'), tag: '未归属', code: '' }
+  const level = levelOf(asset)
+  if (level === 'L2') return { level: 'L2', tag: '价值流', code: firstText(attrs.standardCode, asset.code) }
+  if (level === 'L3') {
+    const count = diagramCountOf(asset)
+    const model = Boolean(attrs.hasModelDiagram)
+    const tag = sourceAvailable.value && count > 0 ? `${count} 张源图` : model ? '模型图' : '结构图'
+    return { level: 'L3', tag, code: asset.code }
+  }
+  if (level === 'L4') return { level: 'L4', tag: firstText(attrs.operationMode) || '任务', code: firstText(attrs.orderNo, asset.code) }
+  return { level, code: asset.code }
+}
+
+function onTreeSelect(asset: Asset) {
+  if (asset.attributes?.synthetic) {
+    const index = treeRows.value.findIndex((row) => sameId(row.a.id, asset.id))
+    if (index >= 0) {
+      const depth = treeRows.value[index].depth
+      const child = treeRows.value.slice(index + 1).find((row) => row.depth > depth)
+      if (child) chooseNode(child.a)
+    }
+    return
+  }
+  chooseNode(asset)
+}
+
+function onTreeOpenDetail(asset: Asset) {
+  if (asset.attributes?.synthetic) return
+  openAssetPreview(asset)
+}
+
+/* ---------- 场景流程清单与导出 ---------- */
+type ListRowKind = 'L3' | 'L4' | 'ROLE'
+interface ListRow {
+  key: string
+  kind: ListRowKind
+  asset: Asset
+  levelLabel: string
+  order: string
+  code: string
+  name: string
+  streamId: string
+  streamName: string
+  parentName: string
+  tag: string
+  summary: string
+}
+
+function diagramSummaryOf(asset: Asset): string {
+  const count = diagramCountOf(asset)
+  const model = Boolean(asset.attributes?.hasModelDiagram)
+  if (historicalView.value) return model ? '模型图 / 结构图' : '结构图'
+  if (count > 0) return `${count} 张源图${model ? ' · 模型图' : ''}`
+  return model ? '无源图 · 有模型图' : '无源图 · 结构降级'
+}
+
+const allListRows = computed<ListRow[]>(() => {
+  const data = detail.value
+  if (!data) return []
+  const rows: ListRow[] = []
+  const streamOf = (activity: Asset) => {
+    const streamId = String(activity.attributes?.valueStreamId ?? '')
+    const stream = streamById.value.get(streamId)
+      || streamList.value.find((item) => item.name === String(activity.attributes?.valueStreamName || ''))
+    return { streamId: stream ? String(stream.id) : '', streamName: stream?.name || String(activity.attributes?.valueStreamName || '') }
+  }
+  for (const activity of naturalSortAssets(data.activities)) {
+    const stream = streamOf(activity)
+    rows.push({
+      key: `act-${activity.id}`,
+      kind: 'L3',
+      asset: activity,
+      levelLabel: '活动',
+      order: String(activity.attributes?.orderNo ?? ''),
+      code: activity.code,
+      name: activity.name,
+      streamId: stream.streamId,
+      streamName: stream.streamName,
+      parentName: '',
+      tag: diagramSummaryOf(activity),
+      summary: firstText(activity.attributes?.definition, activity.attributes?.purpose, activity.attributes?.scope),
+    })
+    for (const task of naturalSortAssets(tasksByActivity.value.get(String(activity.id)) || [])) {
+      rows.push({
+        key: `task-${task.id}`,
+        kind: 'L4',
+        asset: task,
+        levelLabel: '任务',
+        order: String(task.attributes?.orderNo ?? ''),
+        code: task.code,
+        name: firstText(task.attributes?.flowName, task.name),
+        streamId: stream.streamId,
+        streamName: stream.streamName,
+        parentName: activity.name,
+        tag: [firstText(task.attributes?.businessRole), firstText(task.attributes?.operationMode)].filter(Boolean).join(' · '),
+        summary: firstText(task.attributes?.pds, task.attributes?.definition),
+      })
+    }
+  }
+  const assigned = new Set<string>()
+  for (const activity of data.activities) {
+    for (const task of tasksByActivity.value.get(String(activity.id)) || []) assigned.add(String(task.id))
+  }
+  for (const task of naturalSortAssets(data.tasks)) {
+    if (assigned.has(String(task.id))) continue
+    rows.push({
+      key: `orphan-${task.id}`,
+      kind: 'L4',
+      asset: task,
+      levelLabel: '任务',
+      order: String(task.attributes?.orderNo ?? ''),
+      code: task.code,
+      name: firstText(task.attributes?.flowName, task.name),
+      streamId: '',
+      streamName: '',
+      parentName: '',
+      tag: [firstText(task.attributes?.businessRole), firstText(task.attributes?.operationMode)].filter(Boolean).join(' · '),
+      summary: firstText(task.attributes?.pds, task.attributes?.definition),
+    })
+  }
+  for (const role of naturalSortAssets(data.roles, '')) {
+    rows.push({
+      key: `role-${role.id}`,
+      kind: 'ROLE',
+      asset: role,
+      levelLabel: '角色',
+      order: '',
+      code: role.code,
+      name: role.name,
+      streamId: '',
+      streamName: '',
+      parentName: firstText(role.attributes?.domainName),
+      tag: '参与角色',
+      summary: firstText(role.attributes?.purpose, role.attributes?.definition),
+    })
+  }
+  return rows
+})
+
+const filteredListRows = computed<ListRow[]>(() => {
+  const needle = listQuery.value.trim().toLowerCase()
+  return allListRows.value.filter((row) => {
+    if (listType.value !== 'all' && row.kind !== listType.value) return false
+    if (listStream.value && (row.kind === 'ROLE' || row.streamId !== listStream.value)) return false
+    if (!needle) return true
+    const hay = [
+      row.name, row.code, row.order, row.streamName, row.parentName, row.tag, row.summary, row.levelLabel,
+    ].join(' ').toLowerCase()
+    return hay.includes(needle)
+  })
+})
+
+const hasListFilter = computed(() => Boolean(listQuery.value.trim()) || listType.value !== 'all' || Boolean(listStream.value))
+
+function clearListFilter() {
+  listQuery.value = ''
+  listType.value = 'all'
+  listStream.value = ''
+}
+
+function onListRow(row: ListRow) {
+  if (row.kind === 'ROLE') {
+    openAssetPreview(row.asset)
+    return
+  }
+  chooseNode(row.asset, 'swimlane')
+}
+
+function exportListCsv() {
+  const rows = filteredListRows.value
+  if (!rows.length) return
+  const header = ['层级', '序号', '编码', '名称', '所属价值流', '所属活动 / 领域', '角色/操作方式', '说明']
+  const lines = [header.map(csvCell).join(',')]
+  for (const row of rows) {
+    lines.push([row.levelLabel, row.order, row.code, row.name, row.streamName, row.parentName, row.tag, row.summary].map(csvCell).join(','))
+  }
+  const content = `\uFEFF${lines.join('\r\n')}`
+  download(new Blob([content], { type: 'text/csv;charset=utf-8' }), `${safeFileName(`${scenarioTitle.value}-流程清单`)}.csv`)
+}
+
+function exportListJson() {
+  const rows = filteredListRows.value
+  if (!rows.length) return
+  const payload = {
+    scenario: scenarioTitle.value,
+    order: scenarioOrder.value || null,
+    baselineId: detail.value?.baselineId ?? null,
+    historical: historicalView.value,
+    exportedAt: new Date().toISOString(),
+    filter: {
+      type: listType.value,
+      query: listQuery.value.trim(),
+      valueStreamId: listStream.value || null,
+    },
+    counts: {
+      matched: rows.length,
+      total: allListRows.value.length,
+    },
+    rows: rows.map((row) => ({
+      kind: row.kind,
+      level: row.levelLabel,
+      orderNo: row.order || null,
+      code: row.code,
+      name: row.name,
+      valueStream: row.kind === 'ROLE' ? null : (row.streamName || null),
+      activity: row.kind === 'L4' ? (row.parentName || null) : null,
+      domain: row.kind === 'ROLE' ? (row.parentName || null) : null,
+      tag: row.tag || null,
+      summary: row.summary || null,
+      assetId: String(row.asset.id),
+    })),
+  }
+  download(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' }), `${safeFileName(`${scenarioTitle.value}-流程清单`)}.json`)
+}
+
+/* ---------- 浅层展开抽屉 ---------- */
+interface PreviewAssetState {
+  kind: 'asset'
+  asset: Asset
+  levelLabel: string
+  streamName: string
+  parentName: string
+  fields: AttrRow[]
+  extra: AttrRow[]
+  canOpen: boolean
+}
+
+interface PreviewNodeState {
+  kind: 'node'
+  node: FlowNode
+  diagramTitle: string
+  sourceFileName: string
+  slideNo: number | null
+  relativePath: string
+  pageKind: string
+  laneName: string
+  activity: Asset | null
+  streamName: string
+  task: Asset | null
+  taskExact: boolean
+  taskSummary: AttrRow[]
+  incoming: string[]
+  outgoing: string[]
+  annotations: string[]
+  relatedTasks: Asset[]
+  structural: boolean
+}
+
+type PreviewState = PreviewAssetState | PreviewNodeState
+
+const preview = ref<PreviewState | null>(null)
+const previewSeq = ref(0)
+const editingId = ref('')
+
+function openPreview(state: PreviewState) {
+  preview.value = state
+  previewSeq.value += 1
+  editError.value = ''
+  previewOpen.value = true
+}
+
+function closePreview() {
+  previewOpen.value = false
+}
+
+const previewTitle = computed(() => {
+  const state = preview.value
+  if (!state) return '浅层展开'
+  return state.kind === 'node' ? state.node.name : state.asset.name
+})
+
+function assetLevelLabel(asset: Asset): string {
+  if (asset.type === 'BUSINESS_ROLE') return '业务角色'
+  if (asset.type === 'DOMAIN') return '业务领域'
+  const level = levelOf(asset)
+  if (level === 'L2') return 'L2 价值流'
+  if (level === 'L3') return 'L3 活动'
+  if (level === 'L4') return 'L4 任务'
+  return PROCESS_LEVEL_LABELS[level] || '流程资产'
+}
+
+function lineageOfAsset(asset: Asset): { streamName: string; parentName: string } {
+  if (asset.type === 'BUSINESS_ROLE') return { streamName: firstText(asset.attributes?.domainName), parentName: '' }
+  const level = levelOf(asset)
+  if (level === 'L3') {
+    const streamId = String(asset.attributes?.valueStreamId ?? '')
+    const stream = streamById.value.get(streamId)
+      || streamList.value.find((item) => item.name === String(asset.attributes?.valueStreamName || ''))
+    return { streamName: stream?.name || firstText(asset.attributes?.valueStreamName), parentName: '' }
+  }
+  if (level === 'L4') {
+    const activity = activityParentOf(asset)
+    if (!activity) return { streamName: '', parentName: '' }
+    const streamId = String(activity.attributes?.valueStreamId ?? '')
+    const stream = streamById.value.get(streamId)
+      || streamList.value.find((item) => item.name === String(activity.attributes?.valueStreamName || ''))
+    return { streamName: stream?.name || '', parentName: activity.name }
+  }
+  return { streamName: '', parentName: '' }
+}
+
+function openAssetPreview(asset: Asset) {
+  const keys = primaryKeysFor(asset)
+  const { primary, extra } = splitAttrs(asset, keys)
+  const { streamName, parentName } = lineageOfAsset(asset)
+  const canOpen = asset.type === 'PROCESS'
+    && ['L2', 'L3', 'L4'].includes(levelOf(asset))
+    && !asset.attributes?.synthetic
+    && allTreeAssets.value.some((item) => sameId(item.id, asset.id))
+  openPreview({
+    kind: 'asset',
+    asset,
+    levelLabel: assetLevelLabel(asset),
+    streamName,
+    parentName,
+    fields: primary,
+    extra,
+    canOpen,
+  })
+}
+
+function normalizeNodeName(value: unknown): string {
+  return String(value ?? '').replace(/\s+/g, '').replace(/[（）()【】\[\]]/g, '').toLowerCase()
+}
+
+function onDiagramNodeClick(payload: { node: FlowNode; diagram: ProcessDiagram | null; lane: FlowLane | null }) {
+  const activity = selectedActivity.value
+  const sourceDiagram = payload.diagram
+  const flowDoc: FlowDoc = sourceDiagram?.flow || { width: 0, height: 0, nodes: [], edges: [], lanes: [], annotations: [] }
+  const rawId = String(payload.node.rawId ?? '')
+  const tasks = selectedActivityTasks.value
+  let task: Asset | null = rawId ? tasks.find((item) => sameId(item.id, rawId)) || null : null
+  let taskExact = Boolean(task)
+  if (!task) {
+    const exactName = String(payload.node.name ?? '').trim()
+    if (exactName) {
+      const byExactName = tasks.find((item) => String(item.attributes?.flowName || item.name || '').trim() === exactName)
+      if (byExactName) {
+        task = byExactName
+        taskExact = true
+      }
+    }
+  }
+  if (!task) {
+    const target = normalizeNodeName(payload.node.name)
+    if (target) {
+      const byNormalized = tasks.find((item) => {
+        const candidate = normalizeNodeName(firstText(item.attributes?.flowName, item.name))
+        return Boolean(candidate) && (candidate === target || candidate.includes(target) || target.includes(candidate))
+      })
+      if (byNormalized) task = byNormalized
+    }
+  }
+  const targetName = normalizeNodeName(payload.node.name)
+  const relatedTasks = task
+    ? []
+    : tasks.filter((item) => {
+      const candidate = normalizeNodeName(firstText(item.attributes?.flowName, item.name))
+      return Boolean(candidate && targetName) && (candidate.includes(targetName) || targetName.includes(candidate))
+    }).slice(0, 8)
+
+  const nodeById = new Map((flowDoc.nodes || []).map((item) => [item.id, item]))
+  const incoming = Array.from(new Set((flowDoc.edges || [])
+    .filter((edge) => edge.to === payload.node.id)
+    .map((edge) => firstText(nodeById.get(edge.from)?.name, edge.from))))
+  const outgoing = Array.from(new Set((flowDoc.edges || [])
+    .filter((edge) => edge.from === payload.node.id)
+    .map((edge) => firstText(nodeById.get(edge.to)?.name, edge.to))))
+
+  let laneName = payload.lane?.name || ''
+  if (!laneName && payload.node.laneId) {
+    laneName = (flowDoc.lanes || []).find((lane) => lane.id === payload.node.laneId)?.name || ''
+  }
+  const activityAttrs = activity?.attributes || {}
+  const streamId = String(activityAttrs.valueStreamId ?? '')
+  const stream = streamById.value.get(streamId)
+    || streamList.value.find((item) => item.name === String(activityAttrs.valueStreamName || ''))
+    || null
+  const taskSummary = task ? buildAttrRows(task, ['pds', 'businessRole', 'operationMode', 'primaryEntity', 'definition']) : []
+  const annotations = (flowDoc.annotations || [])
+    .map((item) => String(item.text ?? '').trim())
+    .filter(Boolean)
+
+  openPreview({
+    kind: 'node',
+    node: payload.node,
+    diagramTitle: firstText(sourceDiagram?.title, flowDoc.title, activity?.name) || '流程图',
+    sourceFileName: sourceDiagram?.sourceFileName ? String(sourceDiagram.sourceFileName) : '',
+    slideNo: sourceDiagram?.slideNo ?? null,
+    relativePath: sourceDiagram?.relativePath ? String(sourceDiagram.relativePath) : '',
+    pageKind: sourceDiagram?.pageKind ? String(sourceDiagram.pageKind) : '',
+    laneName: laneName || '未分泳道',
+    activity,
+    streamName: stream?.name || firstText(activityAttrs.valueStreamName),
+    task,
+    taskExact,
+    taskSummary,
+    incoming,
+    outgoing,
+    annotations,
+    relatedTasks,
+    structural: String(sourceDiagram?.id || '').startsWith('structural:'),
+  })
+}
+
+const previewGoLabel = computed(() => {
+  const state = preview.value
+  if (!state) return ''
+  if (state.kind === 'node') return state.task ? '查看任务详情' : state.activity ? '定位所属活动' : ''
+  return state.canOpen ? '查看详情' : ''
+})
+
+const previewEditTarget = computed<Asset | null>(() => {
+  if (!canEdit.value) return null
+  const state = preview.value
+  if (!state) return null
+  if (state.kind === 'node') return state.task || state.activity
+  return state.asset.type === 'PROCESS' && !state.asset.attributes?.synthetic ? state.asset : null
+})
+
+const previewEditLabel = computed(() => {
+  const state = preview.value
+  if (!state) return '编辑'
+  if (state.kind === 'node') return state.task ? '编辑任务' : '编辑活动'
+  return `编辑${PROCESS_LEVEL_LABELS[levelOf(state.asset)] || '资产'}`
+})
+
+function goFromPreview() {
+  const state = preview.value
+  if (!state) return
+  if (state.kind === 'node') {
+    const target = state.task || state.activity
+    previewOpen.value = false
+    if (target) chooseNode(target, 'swimlane')
+    return
+  }
+  if (!state.canOpen) return
+  previewOpen.value = false
+  chooseNode(state.asset)
+}
+
+function goTaskFromPreview(task: Asset) {
+  previewOpen.value = false
+  chooseNode(task, 'swimlane')
+}
+
+/* ---------- 编辑入口（创建草稿） ---------- */
+function isEditing(asset: Asset | null | undefined): boolean {
+  return Boolean(asset) && editingId.value === String(asset?.id)
+}
+
+async function editAsset(asset: Asset) {
+  if (!canEdit.value || !asset || asset.attributes?.synthetic) return
+  editingId.value = String(asset.id)
+  editError.value = ''
+  try {
+    const full = await loadFull(asset, false)
+    const latest = full
+    if (!latest) throw new Error(fullError.value || '无法读取流程资产最新版本。')
+    const created = await draft('PROCESS', latest.code, latest.name, latest.attributes || {}, latest)
+    previewOpen.value = false
+    await router.push({ path: '/modeling', query: { draft: String(created.id) } })
+  } catch (error) {
+    editError.value = errorText(error)
+  } finally {
+    editingId.value = ''
+  }
+}
+
+async function editFromPreview() {
+  const target = previewEditTarget.value
+  if (target) await editAsset(target)
+}
+</script>
+
+<template>
+  <div class="process-model">
+    <Transition name="pm-view" mode="out-in">
+      <!-- 场景总览 -->
+      <div v-if="!inWorkbench" key="overview" class="pm-overview">
+        <p v-if="historicalView" class="pm-banner is-readonly">
+          <Info :size="14" />
+          <span>历史基线只读视图：以下仅统计基线内流程模型资产；源资料泳道图不随基线版本化，已隐藏覆盖统计与源图入口。</span>
+        </p>
+        <p v-if="legacyMode && !historicalView" class="pm-banner is-legacy" role="status">
+          <Info :size="14" />
+          <span>当前后端尚未提供流程场景接口，已自动启用兼容模式：通过模型图谱实时聚合场景数据（首次加载约需数秒），源泳道图覆盖在进入场景后按需统计，模型图标记暂不可用；后端升级后刷新页面即可恢复完整模式。</span>
+        </p>
+        <p v-if="locateBusy" class="pm-banner is-info" role="status">
+          <Loader2 class="spin" :size="14" /><span>正在定位流程资产…</span>
+        </p>
+        <p v-if="locateError" class="inline-error" role="alert">{{ locateError }}</p>
+
+        <template v-if="summaryBusy && !summary">
+          <div class="pm-skeleton" role="status" aria-live="polite">
+            <div class="pm-sk-stats">
+              <div v-for="n in 5" :key="n" class="pm-sk-stat"><span class="pm-sk-line w-50" /><span class="pm-sk-line w-70 tall" /></div>
+            </div>
+            <div class="pm-sk-toolbar"><span class="pm-sk-line w-30 tall" /><span class="pm-sk-line w-20 tall" /><span class="pm-sk-line w-20 tall" /></div>
+            <div class="pm-sk-grid">
+              <div v-for="n in 6" :key="n" class="pm-sk-card">
+                <span class="pm-sk-line w-30" />
+                <span class="pm-sk-line w-80 tall" />
+                <span class="pm-sk-line w-60" />
+                <span class="pm-sk-line w-90" />
+              </div>
+            </div>
+            <span class="pm-sr">正在读取流程场景总览…</span>
+          </div>
+        </template>
+
+        <div v-else-if="summaryError && !summary" class="panel pm-state" role="alert">
+          <CircleAlert :size="24" />
+          <h3>流程场景总览加载失败</h3>
+          <p>{{ summaryError }}</p>
+          <div class="pm-state-actions">
+            <button type="button" class="button primary" @click="loadSummary(true)"><RefreshCw :size="14" />重新加载</button>
+          </div>
+        </div>
+
+        <template v-else-if="summary">
+          <section class="panel pm-stats">
+            <div class="pm-stat">
+              <span class="pm-stat-label">业务场景</span>
+              <strong>{{ totals?.scenarios ?? 0 }}</strong>
+              <small>按业务场景组织流程模型</small>
+            </div>
+            <div class="pm-stat">
+              <span class="pm-stat-label">价值流 L2</span>
+              <strong>{{ totals?.valueStreams ?? 0 }}</strong>
+              <small>端到端价值流</small>
+            </div>
+            <div class="pm-stat">
+              <span class="pm-stat-label">活动 L3</span>
+              <strong>{{ totals?.activities ?? 0 }}</strong>
+              <small>流程活动节点</small>
+            </div>
+            <div class="pm-stat">
+              <span class="pm-stat-label">任务 L4</span>
+              <strong>{{ totals?.tasks ?? 0 }}</strong>
+              <small>活动下业务任务</small>
+            </div>
+            <div class="pm-stat">
+              <span class="pm-stat-label">角色</span>
+              <strong>{{ totals?.roles ?? 0 }}</strong>
+              <small>业务角色资产</small>
+            </div>
+            <div v-if="totalCoverage" class="pm-stat pm-stat-cover">
+              <div class="pm-stat-cover-top">
+                <div>
+                  <span class="pm-stat-label">源泳道图覆盖</span>
+                  <strong>{{ totalCoverage.covered }}<em> / {{ totalCoverage.activities }}</em></strong>
+                </div>
+                <span class="pm-cover-percent">{{ totalCoverage.percent }}%</span>
+              </div>
+              <div class="pm-cover-track" role="img" :aria-label="`全部活动源泳道图覆盖率 ${totalCoverage.percent}%`">
+                <i :style="{ width: `${totalCoverage.percent}%` }"></i>
+              </div>
+              <small>{{ totalCoverage.diagrams }} 张源泳道图 · 待补 {{ totalCoverage.missing }} 个活动</small>
+            </div>
+            <div v-else class="pm-stat pm-stat-cover is-muted">
+              <span class="pm-stat-label">源泳道图覆盖</span>
+              <strong>—</strong>
+              <small>{{ historicalView ? '历史基线不包含源图覆盖统计' : legacyMode ? '兼容模式：进入场景后按场景统计源图覆盖' : '暂无源图覆盖统计' }}</small>
+            </div>
+          </section>
+
+          <div class="panel pm-toolbar">
+            <label class="search pm-overview-search">
+              <Search :size="15" />
+              <input v-model="overviewQuery" type="search" placeholder="搜索业务场景名称或目录序号" aria-label="搜索业务场景" />
+            </label>
+            <div class="pm-filter-chips" role="group" aria-label="按源图覆盖筛选场景">
+              <button
+                v-for="option in filterOptions"
+                :key="option.key"
+                type="button"
+                class="pm-filter-chip"
+                :class="{ 'is-on': overviewFilter === option.key }"
+                :aria-pressed="overviewFilter === option.key"
+                @click="overviewFilter = option.key"
+              >
+                {{ option.label }}<em>{{ option.count }}</em>
+              </button>
+            </div>
+            <label class="pm-sort">
+              <span>排序</span>
+              <select v-model="overviewSort" aria-label="场景排序方式">
+                <option value="order">按场景序号</option>
+                <option value="name">按场景名称</option>
+                <option value="scale">按模型规模</option>
+              </select>
+            </label>
+            <button v-if="hasActiveOverviewFilter" type="button" class="link pm-clear-filter" @click="clearOverviewFilter">清除筛选</button>
+            <span v-if="summaryBusy" class="pm-updating" role="status"><Loader2 class="spin" :size="13" />正在刷新…</span>
+          </div>
+
+          <p v-if="summaryError && summary" class="inline-error pm-inline-alert" role="alert">
+            {{ summaryError }}
+            <button type="button" class="link" @click="loadSummary(true)">重试</button>
+          </p>
+
+          <div class="pm-result-line" role="status">
+            <span>共显示 <b>{{ filteredScenarios.length }}</b> 个场景<template v-if="hasActiveOverviewFilter">（全部 {{ scenarios.length }} 个）</template></span>
+            <span v-if="!historicalView && !legacyMode" class="pm-legend">
+              <i class="pm-dot is-ok"></i>源图完整
+              <i class="pm-dot is-warn"></i>待补源图
+            </span>
+          </div>
+
+          <TransitionGroup v-if="filteredScenarios.length" name="pm-card" tag="div" class="pm-grid">
+            <button
+              v-for="(item, index) in filteredScenarios"
+              :key="item.topic"
+              type="button"
+              class="pm-card"
+              :style="{ '--i': Math.min(index, 12) }"
+              :aria-label="`进入业务场景 ${item.topic}`"
+              @click="enterScenario(item.topic)"
+            >
+              <div class="pm-card-top">
+                <span class="pm-order" :title="item.order ? `目录序号 ${item.order}` : '该场景在当前基线无来源目录序号'">{{ item.order || '—' }}</span>
+                <span class="pm-card-title">{{ item.topic }}</span>
+                <span v-if="!historicalView && coverageKnown(item)" class="pm-quality" :class="qualityInfo(item).tone">{{ qualityInfo(item).label }}</span>
+                <span v-else-if="historicalView" class="pm-quality is-muted">历史只读</span>
+                <span v-else class="pm-quality is-muted">覆盖待统计</span>
+              </div>
+              <div class="pm-card-metrics">
+                <span><b>{{ item.valueStreams }}</b>价值流</span>
+                <span><b>{{ item.activities }}</b>活动</span>
+                <span><b>{{ item.tasks }}</b>任务</span>
+                <span><b>{{ item.roles }}</b>角色</span>
+              </div>
+              <div v-if="!historicalView && item.activities > 0 && coverageKnown(item)" class="pm-card-cover">
+                <div class="pm-cover-head">
+                  <span>源泳道图覆盖</span>
+                  <b>{{ item.coveredActivities ?? 0 }} / {{ item.activities }} 个活动 · {{ coveragePercent(item) }}%</b>
+                </div>
+                <div class="pm-cover-track" role="img" :aria-label="`源泳道图覆盖率 ${coveragePercent(item)}%`">
+                  <i :style="{ width: `${coveragePercent(item)}%` }"></i>
+                </div>
+                <div class="pm-cover-foot">
+                  <span>{{ item.diagrams ?? 0 }} 张源图</span>
+                  <span v-if="(item.missingDiagramActivities ?? 0) > 0" class="pm-cover-missing">缺源图 {{ item.missingDiagramActivities }} 个活动</span>
+                  <span v-else class="pm-cover-ok">全部活动有源图</span>
+                </div>
+              </div>
+              <div v-else class="pm-card-cover is-hist">
+                <span>{{ historicalView ? '历史基线不包含源图覆盖统计' : legacyMode ? '兼容模式：进入场景后加载并统计源泳道图覆盖' : '该场景暂无活动，无法统计源图覆盖' }}</span>
+              </div>
+              <span class="pm-card-go">进入场景工作台 <ChevronRight :size="15" /></span>
+            </button>
+          </TransitionGroup>
+
+          <div v-else class="panel pm-empty">
+            <Search :size="24" />
+            <h3>{{ scenarios.length ? '没有符合筛选条件的业务场景' : '当前基线暂无业务流程场景' }}</h3>
+            <p v-if="scenarios.length">可调整搜索关键字或清除筛选条件后重试。</p>
+            <p v-else>请先在导入中心发布包含流程模型数据的基线。</p>
+            <button v-if="hasActiveOverviewFilter" type="button" class="button" @click="clearOverviewFilter">清除筛选</button>
+          </div>
+        </template>
+
+        <div v-else class="panel pm-empty">
+          <Layers :size="24" />
+          <h3>暂无流程场景数据</h3>
+          <p>未读取到业务流程场景，请刷新后重试。</p>
+          <button type="button" class="button" @click="loadSummary(true)"><RefreshCw :size="14" />刷新</button>
+        </div>
+      </div>
+
+      <!-- 场景工作台 -->
+      <div v-else key="workbench" class="pm-workbench">
+        <div class="panel pm-wb-head">
+          <button type="button" class="button pm-back" @click="backToOverview">
+            <ArrowLeft :size="15" />场景总览
+          </button>
+          <div class="pm-wb-title">
+            <span class="pm-order pm-order-lg">{{ scenarioOrder || '—' }}</span>
+            <div class="pm-wb-title-text">
+              <h2>{{ scenarioTitle }}</h2>
+              <small v-if="detail && !detailBusy">
+                价值流 {{ streamList.length }} · 活动 {{ activityList.length }} · 任务 {{ taskList.length }} · 角色 {{ roleList.length }}
+                <template v-if="sourceAvailable"> · 源图覆盖 {{ detail.diagram.coveredActivities ?? 0 }} / {{ activityList.length }}</template>
+              </small>
+              <small v-else-if="detail?.order">目录序号 {{ detail.order }}</small>
+            </div>
+          </div>
+          <label class="pm-scenario-switch">
+            <span>切换场景</span>
+            <select :value="scenarioParam" aria-label="切换业务场景" :disabled="!scenarios.length || summaryBusy" @change="onSwitchScenario">
+              <option v-if="!scenarios.some((item) => item.topic === scenarioParam)" :value="scenarioParam">{{ scenarioParam }}</option>
+              <option v-for="item in scenarios" :key="item.topic" :value="item.topic">
+                {{ item.order ? `${item.order} · ` : '' }}{{ item.topic }}
+              </option>
+            </select>
+          </label>
+          <div class="segmented pm-view-tabs" role="group" aria-label="场景视图切换">
+            <button type="button" :aria-pressed="viewParam === 'swimlane'" @click="setView('swimlane')">
+              <Workflow :size="15" />泳道工作台
+            </button>
+            <button type="button" :aria-pressed="viewParam === 'list'" @click="setView('list')">
+              <ListTree :size="15" />场景清单
+            </button>
+          </div>
+        </div>
+
+        <p v-if="historicalView" class="pm-banner is-readonly">
+          <Info :size="14" />
+          <span>历史基线只读视图：展示基线内价值流 / 活动 / 任务，源资料泳道图不随基线版本化，右侧以结构泳道图呈现。</span>
+        </p>
+        <p v-if="legacyMode && !historicalView" class="pm-banner is-legacy" role="status">
+          <Info :size="14" />
+          <span>兼容模式：已通过模型图谱实时聚合当前场景，并按活动统计源泳道图；模型图标记暂不可用，后端升级后刷新页面即可恢复。</span>
+        </p>
+        <p v-if="locateBusy" class="pm-banner is-info" role="status"><Loader2 class="spin" :size="14" /><span>正在定位流程资产…</span></p>
+        <p v-if="locateError" class="inline-error" role="alert">{{ locateError }}</p>
+
+        <div v-if="!detail && detailBusy" class="pm-layout pm-layout-skeleton" role="status" aria-live="polite">
+          <div class="panel pm-tree-panel pm-sk-tree">
+            <span class="pm-sk-line w-40 tall" />
+            <span v-for="n in 7" :key="n" class="pm-sk-line" :style="{ width: `${82 - (n % 3) * 13}%` }" />
+            <span class="pm-sr">正在读取场景流程目录…</span>
+          </div>
+          <div class="panel pm-sk-detail">
+            <span class="pm-sk-line w-30" />
+            <span class="pm-sk-line w-60 tall" />
+            <span class="pm-sk-line w-90" />
+            <div class="pm-sk-canvas">
+              <Loader2 class="spin" :size="22" /><span>正在读取场景流程模型…</span>
+            </div>
+          </div>
+        </div>
+
+        <div v-else-if="!detail && detailError" class="panel pm-state" role="alert">
+          <CircleAlert :size="24" />
+          <h3>场景流程模型读取失败</h3>
+          <p>{{ detailError }}</p>
+          <div class="pm-state-actions">
+            <button type="button" class="button primary" @click="loadScenario(scenarioParam, true)"><RefreshCw :size="14" />重新加载</button>
+            <button type="button" class="button" @click="backToOverview">返回场景总览</button>
+          </div>
+        </div>
+
+        <template v-else-if="detail">
+          <p v-if="detailError" class="inline-error" role="alert">
+            {{ detailError }}
+            <button type="button" class="link" @click="loadScenario(scenarioParam, true)">重试</button>
+          </p>
+
+          <!-- 场景流程清单 -->
+          <section v-if="viewParam === 'list'" class="panel pm-list-panel">
+            <div class="pm-list-tools">
+              <label class="search pm-list-search">
+                <Search :size="15" />
+                <input v-model="listQuery" type="search" placeholder="搜索名称、编码、序号、角色、价值流或说明" aria-label="搜索场景流程清单" />
+              </label>
+              <div class="segmented pm-list-types" role="group" aria-label="按类型筛选">
+                <button type="button" :aria-pressed="listType === 'all'" @click="listType = 'all'">全部</button>
+                <button type="button" :aria-pressed="listType === 'L3'" @click="listType = 'L3'">活动</button>
+                <button type="button" :aria-pressed="listType === 'L4'" @click="listType = 'L4'">任务</button>
+                <button type="button" :aria-pressed="listType === 'ROLE'" @click="listType = 'ROLE'">角色</button>
+              </div>
+              <label class="pm-stream-filter">
+                <span>价值流</span>
+                <select v-model="listStream" aria-label="按价值流筛选">
+                  <option value="">全部价值流</option>
+                  <option v-for="stream in streamList" :key="stream.id" :value="String(stream.id)">{{ stream.name }}</option>
+                </select>
+              </label>
+              <button v-if="hasListFilter" type="button" class="link" @click="clearListFilter">清除筛选</button>
+              <div class="pm-list-export">
+                <button type="button" class="button" :disabled="!filteredListRows.length" @click="exportListCsv">
+                  <FileSpreadsheet :size="14" />导出 CSV · {{ filteredListRows.length }}
+                </button>
+                <button type="button" class="button" :disabled="!filteredListRows.length" @click="exportListJson">
+                  <FileJson :size="14" />导出 JSON
+                </button>
+              </div>
+            </div>
+            <div class="pm-list-summary">
+              <span>共 {{ allListRows.length }} 条流程清单，当前筛选后 <b>{{ filteredListRows.length }}</b> 条</span>
+              <small>角色（{{ roleList.length }} 个）不归属具体价值流；选定价值流后仅显示该价值流下的活动与任务。</small>
+            </div>
+            <div v-if="allListRows.length" class="pm-list-scroll">
+              <div class="pm-list-table" role="table" aria-label="场景流程清单">
+                <div class="pm-list-row pm-list-head" role="row">
+                  <span role="columnheader">层级</span>
+                  <span role="columnheader">序号</span>
+                  <span role="columnheader">名称 / 编码</span>
+                  <span role="columnheader">所属价值流</span>
+                  <span role="columnheader">所属活动 / 领域</span>
+                  <span role="columnheader">角色 / 操作方式 / 图</span>
+                  <span role="columnheader">说明</span>
+                  <span role="columnheader" aria-hidden="true"></span>
+                </div>
+                <button
+                  v-for="row in filteredListRows"
+                  :key="row.key"
+                  type="button"
+                  class="pm-list-row pm-list-item"
+                  role="row"
+                  @click="onListRow(row)"
+                >
+                  <span role="cell"><i class="pm-level-tag" :class="row.kind === 'L4' ? 'is-l4' : row.kind === 'ROLE' ? 'is-role' : 'is-l3'">{{ row.levelLabel }}</i></span>
+                  <span role="cell" class="pm-list-order">{{ row.order || '—' }}</span>
+                  <span role="cell" class="pm-list-name">
+                    <strong>{{ row.name }}</strong>
+                    <small>{{ row.code }}</small>
+                  </span>
+                  <span role="cell" class="pm-list-text">{{ row.streamName || '—' }}</span>
+                  <span role="cell" class="pm-list-text">{{ row.parentName || '—' }}</span>
+                  <span role="cell" class="pm-list-text">{{ row.tag || '—' }}</span>
+                  <span role="cell" class="pm-list-text pm-list-desc" :title="row.summary">{{ row.summary || '—' }}</span>
+                  <span role="cell" class="pm-list-go"><ChevronRight :size="15" /></span>
+                </button>
+              </div>
+            </div>
+            <div v-else class="pm-empty pm-empty-inline">
+              <ListTree :size="24" />
+              <h3>当前场景暂无流程清单数据</h3>
+              <p>价值流、活动、任务与角色均为空，可能该基线尚未导入该场景的流程模型。</p>
+            </div>
+            <div v-if="allListRows.length && !filteredListRows.length" class="pm-empty pm-empty-inline">
+              <Search :size="24" />
+              <h3>没有匹配当前筛选条件的流程项</h3>
+              <button type="button" class="button" @click="clearListFilter">清除筛选</button>
+            </div>
+          </section>
+
+          <!-- 泳道工作台 -->
+          <div v-else class="pm-layout">
+            <DirectoryTree
+              class="panel tree-panel pm-tree-panel"
+              title="流程目录"
+              :rows="treeRows"
+              :total="treeTotal"
+              :selected-id="selectedKey"
+              :editor="false"
+              :historical="true"
+              :meta="dirMeta"
+              :hint="dirHint"
+              empty-text="当前场景暂无流程节点。"
+              search-placeholder="查找价值流、活动或任务"
+              @select="onTreeSelect"
+              @locate="onTreeSelect"
+              @open-detail="onTreeOpenDetail"
+            />
+
+            <div class="pm-main">
+              <Transition name="pm-panel" mode="out-in">
+                <!-- L2 价值流 -->
+                <section v-if="selectedAsset && selectedLevel === 'L2' && !selectedAsset.attributes?.synthetic" :key="`l2-${selectedAsset.id}`" class="panel pm-detail pm-l2">
+                  <header class="pm-detail-head">
+                    <nav class="pm-crumbs" aria-label="流程层级路径">
+                      <button type="button" class="pm-crumb" @click="backToOverview">{{ scenarioTitle }}</button>
+                      <ChevronRight :size="13" />
+                      <span class="pm-crumb is-cur">价值流</span>
+                    </nav>
+                    <div class="pm-title-row">
+                      <span class="pm-level-pill is-l2">L2 价值流</span>
+                      <h3>{{ selectedAsset.name }}</h3>
+                      <span v-if="selectedAsset.attributes.orderNo" class="pm-chip">{{ selectedAsset.attributes.orderNo }}</span>
+                      <button v-if="canEdit" type="button" class="button pm-edit-btn" :disabled="isEditing(selectedAsset)" @click="editAsset(selectedAsset)">
+                        <Pencil :size="14" />{{ isEditing(selectedAsset) ? '正在创建草稿…' : '编辑价值流' }}
+                      </button>
+                    </div>
+                    <p class="pm-code-line">
+                      编码 <code>{{ selectedAsset.code }}</code>
+                      <template v-if="selectedAsset.attributes.standardCode"> · 标准编码 {{ selectedAsset.attributes.standardCode }}</template>
+                      <template v-if="selectedAsset.attributes.domainName"> · 业务领域 {{ selectedAsset.attributes.domainName }}</template>
+                    </p>
+                    <p v-if="editError" class="inline-error" role="alert">{{ editError }}</p>
+                  </header>
+
+                  <div class="pm-detail-body">
+                    <section class="pm-subpanel">
+                      <div class="pm-sec-head"><h4>价值流定义</h4><span class="pm-sec-count">{{ selectedFields.primary.length }} 项</span></div>
+                      <dl v-if="selectedFields.primary.length" class="pm-def-grid">
+                        <div v-for="row in selectedFields.primary" :key="row.key" class="pm-def-row">
+                          <dt>{{ row.label }}</dt>
+                          <dd>{{ row.value }}</dd>
+                        </div>
+                      </dl>
+                      <p v-else class="pm-muted-note">该价值流暂未维护定义、目的与范围等属性。</p>
+                      <details v-if="selectedFields.extra.length" class="pm-details">
+                        <summary>查看全部字段（{{ selectedFields.extra.length }}）</summary>
+                        <dl class="pm-def-grid">
+                          <div v-for="row in selectedFields.extra" :key="row.key" class="pm-def-row">
+                            <dt>{{ row.label }}</dt>
+                            <dd>{{ row.value }}</dd>
+                          </div>
+                        </dl>
+                      </details>
+                    </section>
+
+                    <section class="pm-subpanel">
+                      <div class="pm-sec-head">
+                        <h4>包含活动</h4>
+                        <span class="pm-sec-count">
+                          {{ streamActivities.length }} 个活动
+                          <template v-if="sourceAvailable && streamActivities.length"> · 有源图 {{ streamCovered }} / {{ streamActivities.length }}</template>
+                        </span>
+                      </div>
+                      <div v-if="sourceAvailable && streamActivities.length" class="pm-stream-cover">
+                        <div class="pm-cover-track" role="img" :aria-label="`当前价值流源泳道图覆盖率 ${streamCoverage}%`">
+                          <i :style="{ width: `${streamCoverage}%` }"></i>
+                        </div>
+                        <span>{{ streamCoverage }}% 活动已关联源泳道图</span>
+                      </div>
+                      <ul v-if="streamActivities.length" class="pm-flow-list">
+                        <li v-for="activity in streamActivities" :key="activity.id">
+                          <button type="button" class="pm-flow-row" @click="chooseNode(activity, 'swimlane')">
+                            <span class="pm-flow-order">{{ activity.attributes.orderNo || '—' }}</span>
+                            <span class="pm-flow-body">
+                              <strong>{{ activity.name }}</strong>
+                              <small>{{ firstText(activity.attributes.definition, activity.attributes.purpose, activity.attributes.scope) || '暂未维护活动定义' }}</small>
+                            </span>
+                            <span v-if="sourceAvailable" class="pm-flow-pill" :class="diagramCountOf(activity) > 0 ? 'is-ok' : (activity.attributes.hasModelDiagram ? 'is-info' : 'is-warn')">
+                              {{ diagramCountOf(activity) > 0 ? `${diagramCountOf(activity)} 张源图` : (activity.attributes.hasModelDiagram ? '模型图' : '结构图') }}
+                            </span>
+                            <span v-else-if="activity.attributes.hasModelDiagram" class="pm-flow-pill is-info">模型图</span>
+                            <ChevronRight :size="15" class="pm-flow-arrow" />
+                          </button>
+                        </li>
+                      </ul>
+                      <p v-else class="pm-muted-note">该价值流下暂无活动。可切换到其他价值流，或在场景清单中查看全部资产。</p>
+                    </section>
+
+                    <section v-if="roleList.length" class="pm-subpanel">
+                      <div class="pm-sec-head"><h4>场景角色</h4><span class="pm-sec-count">{{ roleList.length }} 个角色 · 点击浅层展开</span></div>
+                      <div class="pm-role-chips">
+                        <button
+                          v-for="role in roleList"
+                          :key="role.id"
+                          type="button"
+                          class="pm-role-chip"
+                          :title="firstText(role.attributes.purpose, role.attributes.definition) || role.name"
+                          @click="openAssetPreview(role)"
+                        >
+                          <Users :size="13" />{{ role.name }}
+                        </button>
+                      </div>
+                    </section>
+                  </div>
+                </section>
+
+                <!-- L3 活动 -->
+                <section v-else-if="selectedActivity" :key="`l3-${selectedActivity.id}`" class="panel pm-detail pm-l3">
+                  <header class="pm-detail-head">
+                    <nav class="pm-crumbs" aria-label="流程层级路径">
+                      <button type="button" class="pm-crumb" @click="backToOverview">{{ scenarioTitle }}</button>
+                      <ChevronRight :size="13" />
+                      <button v-if="selectedStream" type="button" class="pm-crumb" @click="chooseNode(selectedStream)">{{ selectedStream.name }}</button>
+                      <ChevronRight v-if="selectedStream" :size="13" />
+                      <span class="pm-crumb is-cur">活动</span>
+                    </nav>
+                    <div class="pm-title-row">
+                      <span class="pm-level-pill is-l3">L3 活动</span>
+                      <h3>{{ selectedActivity.name }}</h3>
+                      <span v-if="selectedActivity.attributes.orderNo" class="pm-chip">{{ selectedActivity.attributes.orderNo }}</span>
+                      <span v-if="sourceAvailable" class="pm-quality" :class="selectedActivityDiagramCount > 0 ? 'is-ok' : 'is-warn'">
+                        {{ selectedActivityDiagramCount > 0 ? `${selectedActivityDiagramCount} 张源泳道图` : '无源泳道图' }}
+                      </span>
+                      <span v-if="selectedActivity.attributes.hasModelDiagram" class="pm-quality is-info">含模型图</span>
+                      <button v-if="canEdit" type="button" class="button pm-edit-btn" :disabled="isEditing(selectedActivity)" @click="editAsset(selectedActivity)">
+                        <Pencil :size="14" />{{ isEditing(selectedActivity) ? '正在创建草稿…' : '编辑活动' }}
+                      </button>
+                    </div>
+                    <p class="pm-code-line">
+                      编码 <code>{{ selectedActivity.code }}</code>
+                      <template v-if="selectedStream"> · 所属价值流 <button type="button" class="link pm-inline-link" @click="chooseNode(selectedStream)">{{ selectedStream.name }}</button></template>
+                      <template v-if="selectedActivityTasks.length"> · 关联 {{ selectedActivityTasks.length }} 个 L4 任务</template>
+                    </p>
+                    <p v-if="editError" class="inline-error" role="alert">{{ editError }}</p>
+                  </header>
+
+                  <div class="pm-detail-body">
+                    <section class="pm-subpanel pm-diagram-panel">
+                      <div class="pm-sec-head">
+                        <h4>流程泳道图</h4>
+                        <div v-if="activityTabs.length" class="segmented pm-diagram-tabs" role="tablist" aria-label="活动流程图类型">
+                          <button
+                            v-for="tab in activityTabs"
+                            :key="tab.key"
+                            type="button"
+                            role="tab"
+                            :aria-selected="activeActivityTab === tab.key"
+                            :aria-pressed="activeActivityTab === tab.key"
+                            @click="diagramTab = tab.key"
+                          >
+                            <Workflow v-if="tab.key === 'source'" :size="14" />
+                            <RouteIcon v-else-if="tab.key === 'structural'" :size="14" />
+                            <Network v-else :size="14" />
+                            {{ tab.label }}<em v-if="tab.count != null">{{ tab.count }}</em>
+                          </button>
+                        </div>
+                      </div>
+
+                      <template v-if="activeActivityTab === 'source'">
+                        <p v-if="diagramError" class="inline-error" role="alert">
+                          源资料泳道图加载失败：{{ diagramError }}
+                          <button type="button" class="link" @click="retryDiagrams">重试</button>
+                        </p>
+                        <div v-else-if="diagramBusy" class="pm-skeleton pm-canvas-skeleton" role="status" aria-live="polite">
+                          <div class="pm-sk-tools"><span class="pm-sk-line w-40 tall" /><span class="pm-sk-line w-25 tall" /></div>
+                          <div class="pm-sk-canvas"><Loader2 class="spin" :size="22" /><span>正在加载源资料泳道图…</span></div>
+                          <span class="pm-sk-line w-60" />
+                        </div>
+                        <div v-else-if="diagrams.length">
+                          <ProcessFlowViewer
+                            :key="`src-${selectedActivity.id}`"
+                            :diagrams="diagrams"
+                            :title="selectedActivity.name"
+                            @node-click="onDiagramNodeClick"
+                          />
+                        </div>
+                        <div v-else class="pm-diagram-empty">
+                          <Info :size="20" />
+                          <p>该活动标记包含源泳道图，但未读取到可展示的图页数据。</p>
+                          <button type="button" class="button" @click="diagramTab = 'structural'"><RouteIcon :size="14" />查看结构泳道图</button>
+                        </div>
+                      </template>
+
+                      <template v-else-if="activeActivityTab === 'structural'">
+                        <ProcessFlowViewer
+                          v-if="structuralDiagrams.length"
+                          :key="`struct-${selectedActivity.id}`"
+                          :diagrams="structuralDiagrams"
+                          :title="selectedActivity.name"
+                          :notice="structuralNotice"
+                          @node-click="onDiagramNodeClick"
+                        />
+                        <div v-else class="pm-diagram-empty">
+                          <RouteIcon :size="20" />
+                          <p>{{ historicalView ? '该活动在历史基线中未关联可用于生成结构泳道图的 L4 任务。' : '该活动暂无源资料泳道图，且尚未关联 L4 任务，无法生成结构泳道图。' }}</p>
+                        </div>
+                      </template>
+
+                      <template v-else-if="activeActivityTab === 'model'">
+                        <p class="pm-diagram-notice">
+                          <Info :size="14" />
+                          <span>模型图来自流程资产 attributes.flow，只读展示；如需调整请使用「编辑活动」创建草稿。</span>
+                        </p>
+                        <p v-if="fullError" class="inline-error" role="alert">
+                          模型图加载失败：{{ fullError }}
+                          <button type="button" class="link" @click="retryFull(selectedActivity)">重试</button>
+                        </p>
+                        <div v-else-if="fullBusy" class="pm-canvas-skeleton pm-canvas-skeleton-simple" role="status" aria-live="polite">
+                          <div class="pm-sk-canvas"><Loader2 class="spin" :size="22" /><span>正在读取活动模型图…</span></div>
+                        </div>
+                        <div v-else-if="fullAsset" class="pm-model-wrap">
+                          <BpmnEditor :key="String(fullAsset.id)" :model-value="bpmnModel" readonly />
+                        </div>
+                        <div v-else class="pm-diagram-empty">
+                          <Network :size="20" />
+                          <p>该活动暂无人工维护的模型图。</p>
+                        </div>
+                      </template>
+
+                      <div v-else class="pm-diagram-empty">
+                        <RouteIcon :size="20" />
+                        <p>当前活动暂无可展示的泳道图。</p>
+                      </div>
+                    </section>
+
+                    <div class="pm-l3-lower">
+                      <section class="pm-subpanel">
+                        <div class="pm-sec-head"><h4>流程属性</h4><span class="pm-sec-count">{{ selectedFields.primary.length }} 项</span></div>
+                        <dl v-if="selectedFields.primary.length" class="pm-def-grid">
+                          <div v-for="row in selectedFields.primary" :key="row.key" class="pm-def-row">
+                            <dt>{{ row.label }}</dt>
+                            <dd>{{ row.value }}</dd>
+                          </div>
+                        </dl>
+                        <p v-else class="pm-muted-note">该活动暂未维护属性字段。</p>
+                        <details v-if="selectedFields.extra.length" class="pm-details">
+                          <summary>查看全部字段（{{ selectedFields.extra.length }}）</summary>
+                          <dl class="pm-def-grid">
+                            <div v-for="row in selectedFields.extra" :key="row.key" class="pm-def-row">
+                              <dt>{{ row.label }}</dt>
+                              <dd>{{ row.value }}</dd>
+                            </div>
+                          </dl>
+                        </details>
+                      </section>
+
+                      <section class="pm-subpanel">
+                        <div class="pm-sec-head"><h4>关联 L4 任务</h4><span class="pm-sec-count">{{ selectedActivityTasks.length }} 个任务</span></div>
+                        <template v-if="selectedActivityTasks.length">
+                          <label class="search pm-task-search">
+                            <Search :size="14" />
+                            <input v-model="taskFilter" type="search" placeholder="筛选任务：名称、序号、角色或操作方式" aria-label="筛选关联 L4 任务" />
+                          </label>
+                          <ul v-if="filteredActivityTasks.length" class="pm-task-list">
+                            <li v-for="task in filteredActivityTasks" :key="task.id">
+                              <button type="button" class="pm-task-row" @click="chooseNode(task)">
+                                <span class="pm-task-order">{{ task.attributes.orderNo || '—' }}</span>
+                                <span class="pm-task-body">
+                                  <strong>{{ firstText(task.attributes.flowName, task.name) }}</strong>
+                                  <small>{{ [firstText(task.attributes.businessRole), firstText(task.attributes.operationMode)].filter(Boolean).join(' · ') || firstText(task.attributes.pds) || '暂未维护任务摘要' }}</small>
+                                </span>
+                                <ChevronRight :size="15" />
+                              </button>
+                            </li>
+                          </ul>
+                          <p v-else class="pm-muted-note">没有匹配「{{ taskFilter }}」的 L4 任务。</p>
+                        </template>
+                        <p v-else class="pm-muted-note">该活动未关联 L4 任务，泳道图可能仅来自源资料。</p>
+                      </section>
+                    </div>
+                  </div>
+                </section>
+
+                <!-- L4 任务 -->
+                <section v-else-if="selectedTask" :key="`l4-${selectedTask.id}`" class="panel pm-detail pm-l4">
+                  <header class="pm-detail-head">
+                    <nav class="pm-crumbs" aria-label="流程层级路径">
+                      <button type="button" class="pm-crumb" @click="backToOverview">{{ scenarioTitle }}</button>
+                      <ChevronRight :size="13" />
+                      <button v-if="taskStream" type="button" class="pm-crumb" @click="chooseNode(taskStream)">{{ taskStream.name }}</button>
+                      <ChevronRight v-if="taskStream" :size="13" />
+                      <button v-if="taskActivity" type="button" class="pm-crumb" @click="chooseNode(taskActivity)">{{ taskActivity.name }}</button>
+                      <ChevronRight v-if="taskActivity" :size="13" />
+                      <span class="pm-crumb is-cur">任务</span>
+                    </nav>
+                    <div class="pm-title-row">
+                      <span class="pm-level-pill is-l4">L4 任务</span>
+                      <h3>{{ firstText(selectedTask.attributes.flowName, selectedTask.name) }}</h3>
+                      <span v-if="selectedTask.attributes.orderNo" class="pm-chip">{{ selectedTask.attributes.orderNo }}</span>
+                      <button v-if="taskActivity" type="button" class="button primary pm-edit-btn" @click="chooseNode(taskActivity, 'swimlane')">
+                        <Workflow :size="14" />查看所属活动泳道图
+                      </button>
+                      <button v-if="canEdit" type="button" class="button pm-edit-btn" :disabled="isEditing(selectedTask)" @click="editAsset(selectedTask)">
+                        <Pencil :size="14" />{{ isEditing(selectedTask) ? '正在创建草稿…' : '编辑任务' }}
+                      </button>
+                    </div>
+                    <p class="pm-code-line">
+                      编码 <code>{{ selectedTask.code }}</code>
+                      <template v-if="taskActivity"> · 所属活动 <button type="button" class="link pm-inline-link" @click="chooseNode(taskActivity)">{{ taskActivity.name }}</button></template>
+                      <template v-if="taskStream"> · 所属价值流 {{ taskStream.name }}</template>
+                    </p>
+                    <p v-if="editError" class="inline-error" role="alert">{{ editError }}</p>
+                  </header>
+
+                  <div class="pm-detail-body pm-l4-body">
+                    <section class="pm-subpanel">
+                      <div class="pm-sec-head">
+                        <h4>任务属性</h4>
+                        <span class="pm-sec-count">{{ taskDisplayAsset && fullAsset && sameId(fullAsset.id, selectedTask.id) ? '完整字段' : '概要字段（按需加载）' }}</span>
+                      </div>
+                      <dl v-if="selectedFields.primary.length" class="pm-def-grid">
+                        <div v-for="row in selectedFields.primary" :key="row.key" class="pm-def-row">
+                          <dt>{{ row.label }}</dt>
+                          <dd>{{ row.value }}</dd>
+                        </div>
+                      </dl>
+                      <p v-else class="pm-muted-note">该任务暂未维护任务目的、参与角色等属性。</p>
+                      <div v-if="fullBusy" class="pm-inline-loading" role="status"><Loader2 class="spin" :size="14" />正在加载任务完整属性…</div>
+                      <p v-else-if="fullError" class="inline-error" role="alert">
+                        任务完整属性加载失败：{{ fullError }}
+                        <button type="button" class="link" @click="retryFull(selectedTask)">重试</button>
+                      </p>
+                      <details v-if="selectedFields.extra.length" class="pm-details">
+                        <summary>查看全部字段（{{ selectedFields.extra.length }}）</summary>
+                        <dl class="pm-def-grid">
+                          <div v-for="row in selectedFields.extra" :key="row.key" class="pm-def-row">
+                            <dt>{{ row.label }}</dt>
+                            <dd>{{ row.value }}</dd>
+                          </div>
+                        </dl>
+                      </details>
+                    </section>
+
+                    <section class="pm-subpanel">
+                      <div class="pm-sec-head"><h4>同活动任务</h4><span class="pm-sec-count">{{ siblingTasks.length }} 个任务</span></div>
+                      <p v-if="taskActivity" class="pm-muted-note pm-sibling-note">
+                        所属活动：<button type="button" class="link" @click="chooseNode(taskActivity)">{{ taskActivity.name }}</button>
+                        <span v-if="taskStream"> · {{ taskStream.name }}</span>
+                      </p>
+                      <ul v-if="siblingTasks.length" class="pm-task-list pm-task-list-compact">
+                        <li v-for="task in siblingTasks" :key="task.id">
+                          <button
+                            type="button"
+                            class="pm-task-row"
+                            :class="{ 'is-cur': sameId(task.id, selectedTask.id) }"
+                            :aria-current="sameId(task.id, selectedTask.id) ? 'true' : undefined"
+                            @click="chooseNode(task)"
+                          >
+                            <span class="pm-task-order">{{ task.attributes.orderNo || '—' }}</span>
+                            <span class="pm-task-body">
+                              <strong>{{ firstText(task.attributes.flowName, task.name) }}</strong>
+                              <small>{{ [firstText(task.attributes.businessRole), firstText(task.attributes.operationMode)].filter(Boolean).join(' · ') || '—' }}</small>
+                            </span>
+                            <ChevronRight :size="15" />
+                          </button>
+                        </li>
+                      </ul>
+                      <p v-else class="pm-muted-note">未找到同一活动下的其他任务。</p>
+                    </section>
+                  </div>
+                </section>
+
+                <section v-else key="empty" class="panel pm-empty">
+                  <Layers :size="24" />
+                  <h3>当前场景暂无可展示的流程节点</h3>
+                  <p>可切换场景，或在场景总览查看其他业务场景。</p>
+                  <button type="button" class="button" @click="backToOverview">返回场景总览</button>
+                </section>
+              </Transition>
+            </div>
+          </div>
+        </template>
+
+        <div v-else class="panel pm-empty">
+          <Layers :size="24" />
+          <h3>正在等待场景数据…</h3>
+          <button type="button" class="button" @click="loadScenario(scenarioParam, true)"><RefreshCw :size="14" />重新加载</button>
+        </div>
+      </div>
+    </Transition>
+
+    <!-- 浅层展开抽屉 -->
+    <el-drawer
+      v-model="previewOpen"
+      :with-header="false"
+      :title="previewTitle"
+      size="min(540px, 94vw)"
+      class="pp-drawer"
+      modal-class="pp-overlay"
+      body-class="pp-host"
+    >
+      <div v-if="preview" :key="previewSeq" class="pp" :class="preview.kind === 'node' ? 'is-node' : 'is-asset'">
+        <header class="pp-head">
+          <div class="pp-head-top">
+            <nav class="pp-crumbs" aria-label="流程模型路径">
+              <template v-if="preview.kind === 'node'">
+                <span class="pp-crumb">{{ scenarioTitle }}</span>
+                <span class="pp-crumb-sep">›</span>
+                <template v-if="preview.streamName">
+                  <span class="pp-crumb">{{ preview.streamName }}</span>
+                  <span class="pp-crumb-sep">›</span>
+                </template>
+                <span class="pp-crumb">{{ preview.activity?.name || '流程节点' }}</span>
+                <span class="pp-crumb-sep">›</span>
+                <span class="pp-crumb is-cur">节点浅层展开</span>
+              </template>
+              <template v-else>
+                <span class="pp-crumb">{{ scenarioTitle }}</span>
+                <span class="pp-crumb-sep">›</span>
+                <span class="pp-crumb">{{ preview.levelLabel }}</span>
+                <span class="pp-crumb-sep">›</span>
+                <span class="pp-crumb is-cur">浅层展开</span>
+              </template>
+            </nav>
+            <button type="button" class="pp-close" title="关闭浅层展开" aria-label="关闭浅层展开" @click="closePreview">
+              <X :size="16" />
+            </button>
+          </div>
+          <div class="pp-title-row">
+            <h3 class="pp-title">{{ preview.kind === 'node' ? preview.node.name : preview.asset.name }}</h3>
+            <span class="pp-badge">{{ preview.kind === 'node' ? flowNodeTypeLabel(preview.node.type) : preview.levelLabel }}</span>
+            <template v-if="preview.kind === 'node'">
+              <span v-if="preview.structural" class="pp-badge is-soft">结构泳道图任务</span>
+              <span v-else-if="preview.taskExact" class="pp-badge is-soft">已关联 L4 任务</span>
+              <span v-else-if="preview.task" class="pp-badge is-soft">名称匹配 L4 任务</span>
+            </template>
+          </div>
+          <div class="pp-meta">
+            <template v-if="preview.kind === 'node'">
+              <span>泳道 <b>{{ preview.laneName }}</b></span>
+              <span>所属活动 <b>{{ preview.activity?.name || '—' }}</b></span>
+              <span v-if="preview.streamName">所属价值流 <b>{{ preview.streamName }}</b></span>
+              <span v-if="preview.slideNo != null">来源第 {{ preview.slideNo }} 页</span>
+            </template>
+            <template v-else>
+              <span>编码 <b class="pp-code">{{ preview.asset.code }}</b></span>
+              <span v-if="preview.asset.attributes?.orderNo">序号 <b>{{ preview.asset.attributes.orderNo }}</b></span>
+              <span v-if="preview.streamName">{{ preview.asset.type === 'BUSINESS_ROLE' ? '业务领域' : '价值流' }} <b>{{ preview.streamName }}</b></span>
+              <span v-if="preview.parentName">所属活动 <b>{{ preview.parentName }}</b></span>
+            </template>
+          </div>
+        </header>
+
+        <div class="pp-scroll">
+          <template v-if="preview.kind === 'node'">
+            <section class="pp-sec">
+              <div class="pp-sec-head"><span class="pp-ico"><RouteIcon :size="14" /></span><h4>节点上下文</h4></div>
+              <dl class="pp-summary">
+                <div><dt>节点名称</dt><dd>{{ preview.node.name }}</dd></div>
+                <div><dt>节点类型</dt><dd>{{ flowNodeTypeLabel(preview.node.type) }}</dd></div>
+                <div><dt>所属泳道</dt><dd>{{ preview.laneName }}</dd></div>
+                <div><dt>所属活动</dt><dd>{{ preview.activity ? preview.activity.name : '—' }}<template v-if="preview.activity?.attributes?.orderNo">（{{ preview.activity.attributes.orderNo }}）</template></dd></div>
+                <div v-if="preview.streamName"><dt>所属价值流</dt><dd>{{ preview.streamName }}</dd></div>
+                <div v-if="preview.node.rawId"><dt>节点标识</dt><dd class="pp-mono">{{ preview.node.rawId }}</dd></div>
+              </dl>
+            </section>
+
+            <section v-if="preview.incoming.length || preview.outgoing.length" class="pp-sec">
+              <div class="pp-sec-head"><span class="pp-ico"><ArrowRight :size="14" /></span><h4>连接关系</h4></div>
+              <div class="pp-link-group">
+                <span class="pp-link-label">上游节点</span>
+                <div v-if="preview.incoming.length" class="pp-link-chips">
+                  <span v-for="name in preview.incoming.slice(0, 8)" :key="`in-${name}`" class="pp-link-chip">{{ name }}</span>
+                  <span v-if="preview.incoming.length > 8" class="pp-link-more">+{{ preview.incoming.length - 8 }}</span>
+                </div>
+                <span v-else class="pp-muted">无直接上游连线</span>
+              </div>
+              <div class="pp-link-group">
+                <span class="pp-link-label">下游节点</span>
+                <div v-if="preview.outgoing.length" class="pp-link-chips">
+                  <span v-for="name in preview.outgoing.slice(0, 8)" :key="`out-${name}`" class="pp-link-chip">{{ name }}</span>
+                  <span v-if="preview.outgoing.length > 8" class="pp-link-more">+{{ preview.outgoing.length - 8 }}</span>
+                </div>
+                <span v-else class="pp-muted">无直接下游连线</span>
+              </div>
+            </section>
+
+            <section class="pp-sec">
+              <div class="pp-sec-head">
+                <span class="pp-ico"><ListTree :size="14" /></span>
+                <h4>关联 L4 任务</h4>
+                <span v-if="preview.task" class="pp-sec-tag">{{ preview.taskExact ? '直接关联' : '名称匹配' }}</span>
+              </div>
+              <template v-if="preview.task">
+                <button type="button" class="pp-task-card" @click="goTaskFromPreview(preview.task)">
+                  <div class="pp-task-title">
+                    <strong>{{ firstText(preview.task.attributes.flowName, preview.task.name) }}</strong>
+                    <ChevronRight :size="15" />
+                  </div>
+                  <small>{{ [preview.task.attributes.orderNo ? `序号 ${preview.task.attributes.orderNo}` : '', preview.task.code].filter(Boolean).join(' · ') }}</small>
+                  <dl v-if="preview.taskSummary.length" class="pp-summary pp-summary-compact">
+                    <div v-for="row in preview.taskSummary" :key="row.key"><dt>{{ row.label }}</dt><dd>{{ row.value }}</dd></div>
+                  </dl>
+                </button>
+              </template>
+              <template v-else-if="preview.relatedTasks.length">
+                <p class="pp-muted">未找到完全同名的 L4 任务，以下按名称相似度列出可能的关联任务：</p>
+                <div class="pp-related-list">
+                  <button v-for="task in preview.relatedTasks" :key="task.id" type="button" class="pp-related-item" @click="goTaskFromPreview(task)">
+                    <span>{{ firstText(task.attributes.flowName, task.name) }}</span>
+                    <small>{{ task.attributes.orderNo || task.code }}</small>
+                  </button>
+                </div>
+              </template>
+              <p v-else class="pp-muted">{{ preview.structural ? '结构泳道图节点未能映射到任务资产。' : '未匹配到同名或近似的 L4 任务，可在所属活动的任务清单中继续查找。' }}</p>
+            </section>
+
+            <section v-if="preview.annotations.length" class="pp-sec">
+              <div class="pp-sec-head"><span class="pp-ico"><Info :size="14" /></span><h4>本页注释</h4><span class="pp-sec-tag">{{ preview.annotations.length }} 条</span></div>
+              <ul class="pp-note-list">
+                <li v-for="(note, index) in preview.annotations" :key="`note-${index}`">{{ note }}</li>
+              </ul>
+            </section>
+
+            <section class="pp-sec">
+              <div class="pp-sec-head"><span class="pp-ico"><MapPin :size="14" /></span><h4>来源页信息</h4></div>
+              <dl class="pp-summary">
+                <div><dt>图页标题</dt><dd>{{ preview.diagramTitle }}</dd></div>
+                <div v-if="preview.sourceFileName"><dt>来源文件</dt><dd>{{ preview.sourceFileName }}</dd></div>
+                <div v-if="preview.slideNo != null"><dt>页码</dt><dd>第 {{ preview.slideNo }} 页</dd></div>
+                <div v-if="preview.relativePath"><dt>相对路径</dt><dd class="pp-mono">{{ preview.relativePath }}</dd></div>
+                <div v-if="preview.pageKind"><dt>图页类型</dt><dd>{{ preview.pageKind }}</dd></div>
+                <div><dt>图数据来源</dt><dd>{{ preview.structural ? '结构泳道图（由 L4 任务自动生成）' : '源资料泳道图（eam_process_diagram.flow）' }}</dd></div>
+              </dl>
+            </section>
+          </template>
+
+          <template v-else>
+            <section class="pp-sec">
+              <div class="pp-sec-head"><span class="pp-ico"><Layers :size="14" /></span><h4>关键属性</h4><span v-if="preview.fields.length" class="pp-sec-tag">{{ preview.fields.length }} 项</span></div>
+              <dl v-if="preview.fields.length" class="pp-summary">
+                <div v-for="row in preview.fields" :key="row.key"><dt>{{ row.label }}</dt><dd>{{ row.value }}</dd></div>
+              </dl>
+              <p v-else class="pp-muted">该资产暂无可展示的属性字段。</p>
+            </section>
+            <section v-if="preview.extra.length" class="pp-sec">
+              <div class="pp-sec-head"><span class="pp-ico"><ListTree :size="14" /></span><h4>其他字段</h4><span class="pp-sec-tag">{{ preview.extra.length }} 项</span></div>
+              <dl class="pp-summary">
+                <div v-for="row in preview.extra" :key="row.key"><dt>{{ row.label }}</dt><dd>{{ row.value }}</dd></div>
+              </dl>
+            </section>
+            <section v-if="preview.asset.type === 'BUSINESS_ROLE'" class="pp-sec">
+              <div class="pp-sec-head"><span class="pp-ico"><Users :size="14" /></span><h4>角色说明</h4></div>
+              <p class="pp-remark">业务角色作为独立资产维护在干系人 / 角色视图中；此处展示其用途、定义与适用范围，便于对照泳道与任务中的参与角色。</p>
+            </section>
+          </template>
+        </div>
+
+        <footer class="pp-foot">
+          <p v-if="editError" class="pp-edit-error" role="alert">{{ editError }}</p>
+          <span class="pp-foot-note">浅层展开仅呈现当前上下文，不直接跳转；完整属性、关联与编辑请在内容页继续。</span>
+          <div class="pp-foot-actions">
+            <button type="button" class="button pp-cancel" @click="closePreview">关闭</button>
+            <button v-if="previewEditTarget" type="button" class="button" :disabled="Boolean(editingId)" @click="editFromPreview">
+              <Pencil :size="14" />{{ editingId ? '正在创建草稿…' : previewEditLabel }}
+            </button>
+            <button v-if="previewGoLabel" type="button" class="button primary pp-go" @click="goFromPreview">
+              <ListTree :size="14" />{{ previewGoLabel }}
+            </button>
+          </div>
+        </footer>
+      </div>
+    </el-drawer>
+  </div>
+</template>
+
+<style scoped>
+.process-model {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+}
+
+.pm-overview,
+.pm-workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  align-content: start;
+}
+
+.pm-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  border: 1px solid transparent;
+}
+
+.pm-banner svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.pm-banner.is-readonly {
+  background: #fdf8ef;
+  border-color: #f0dfc0;
+  color: #7a5b23;
+}
+
+.pm-banner.is-info {
+  background: #f2f8ff;
+  border-color: #d6e6f7;
+  color: #36587a;
+}
+
+.pm-banner.is-legacy {
+  background: #f4f9f5;
+  border-color: #d4e7d8;
+  color: #3f6144;
+}
+
+.pm-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---------- 骨架 ---------- */
+.pm-skeleton {
+  display: grid;
+  gap: 12px;
+}
+
+.pm-sk-line {
+  display: block;
+  height: 10px;
+  border-radius: 5px;
+  background: linear-gradient(90deg, #edf0f4 25%, #f7f9fb 37%, #edf0f4 63%);
+  background-size: 400% 100%;
+  animation: pm-shimmer 1.3s ease infinite;
+}
+
+.pm-sk-line.tall {
+  height: 22px;
+}
+
+.pm-sk-line.w-20 { width: 20%; }
+.pm-sk-line.w-25 { width: 25%; }
+.pm-sk-line.w-30 { width: 30%; }
+.pm-sk-line.w-40 { width: 40%; }
+.pm-sk-line.w-50 { width: 50%; }
+.pm-sk-line.w-60 { width: 60%; }
+.pm-sk-line.w-70 { width: 70%; }
+.pm-sk-line.w-80 { width: 80%; }
+.pm-sk-line.w-90 { width: 90%; }
+
+.pm-sk-stats {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr)) minmax(220px, 1.4fr);
+  gap: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.pm-sk-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-right: 1px solid #eef1f4;
+}
+
+.pm-sk-toolbar {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+}
+
+.pm-sk-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(286px, 1fr));
+  gap: 12px;
+}
+
+.pm-sk-card {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 15px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+}
+
+.pm-layout-skeleton {
+  display: grid;
+  grid-template-columns: clamp(300px, 28%, 400px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.pm-sk-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 16px;
+  min-height: 420px;
+}
+
+.pm-sk-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px;
+  min-height: 420px;
+}
+
+.pm-sk-canvas {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 300px;
+  margin-top: 4px;
+  border-radius: 8px;
+  background: #f7f9fb;
+  color: #7c8797;
+  font-size: 12.5px;
+}
+
+.pm-canvas-skeleton {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fbfcfd;
+}
+
+.pm-canvas-skeleton .pm-sk-canvas {
+  min-height: 420px;
+  margin-top: 0;
+}
+
+.pm-canvas-skeleton-simple {
+  padding: 12px;
+}
+
+.pm-canvas-skeleton-simple .pm-sk-canvas {
+  min-height: 360px;
+}
+
+.pm-sk-tools {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+@keyframes pm-shimmer {
+  0% { background-position: 100% 50%; }
+  100% { background-position: 0 50%; }
+}
+
+/* ---------- 状态与空态 ---------- */
+.pm-state,
+.pm-empty {
+  align-items: center;
+  text-align: center;
+  padding: 38px 20px;
+  gap: 8px;
+  color: var(--muted);
+}
+
+.pm-state {
+  align-items: center;
+}
+
+.pm-state h3,
+.pm-empty h3 {
+  margin: 0;
+  font-size: 15px;
+  color: var(--ink);
+}
+
+.pm-state p,
+.pm-empty p {
+  margin: 0;
+  max-width: 480px;
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.pm-state > svg,
+.pm-empty > svg {
+  color: #92a0ab;
+}
+
+.pm-state-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+  margin-top: 4px;
+}
+
+.pm-empty-inline {
+  padding: 26px 18px;
+  border-top: 1px solid #eef1f4;
+}
+
+/* ---------- 总览统计 ---------- */
+.pm-stats {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr)) minmax(230px, 1.5fr);
+  overflow: hidden;
+}
+
+.pm-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 15px 16px;
+  border-right: 1px solid #eef1f4;
+  min-width: 0;
+}
+
+.pm-stat:last-child {
+  border-right: 0;
+}
+
+.pm-stat-label {
+  font-size: 11.5px;
+  color: #8590a0;
+  letter-spacing: 0.02em;
+}
+
+.pm-stat strong {
+  font-size: 26px;
+  line-height: 1.2;
+  font-weight: 700;
+  color: #26303c;
+  font-variant-numeric: tabular-nums;
+}
+
+.pm-stat strong em {
+  font-style: normal;
+  font-size: 15px;
+  font-weight: 500;
+  color: #7c8797;
+}
+
+.pm-stat small {
+  font-size: 11.5px;
+  color: #96a0ae;
+  line-height: 1.45;
+}
+
+.pm-stat-cover {
+  gap: 6px;
+  background: linear-gradient(160deg, #fffafa, #fff5f2);
+}
+
+.pm-stat-cover.is-muted {
+  background: #fafbfc;
+}
+
+.pm-stat-cover-top {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pm-stat-cover-top > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pm-cover-percent {
+  font-size: 17px;
+  font-weight: 700;
+  color: #a00000;
+  font-variant-numeric: tabular-nums;
+}
+
+.pm-cover-track {
+  height: 6px;
+  border-radius: 999px;
+  background: #f0e2e2;
+  overflow: hidden;
+}
+
+.pm-cover-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #b95a44, #8f3030);
+  transition: width 0.32s cubic-bezier(0.2, 0.75, 0.25, 1);
+}
+
+/* ---------- 工具栏 ---------- */
+.pm-toolbar {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+}
+
+.pm-overview-search {
+  flex: 1 1 260px;
+  max-width: 420px;
+}
+
+.pm-filter-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pm-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 1px solid #dde3ea;
+  border-radius: 999px;
+  background: #fff;
+  color: #5d6877;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease, transform 0.12s ease;
+}
+
+.pm-filter-chip em {
+  font-style: normal;
+  font-size: 11px;
+  padding: 0 5px;
+  min-width: 18px;
+  text-align: center;
+  border-radius: 999px;
+  background: #f0f3f6;
+  color: #6e7988;
+  font-variant-numeric: tabular-nums;
+}
+
+.pm-filter-chip:hover {
+  border-color: #c4a3a3;
+  color: #8f2020;
+}
+
+.pm-filter-chip:active {
+  transform: scale(0.97);
+}
+
+.pm-filter-chip.is-on {
+  border-color: #d9a3a3;
+  background: #fff3f1;
+  color: #8f2020;
+  font-weight: 600;
+}
+
+.pm-filter-chip.is-on em {
+  background: #f6dede;
+  color: #8f2020;
+}
+
+.pm-sort,
+.pm-scenario-switch,
+.pm-stream-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #7c8797;
+  white-space: nowrap;
+}
+
+.pm-sort select,
+.pm-scenario-switch select,
+.pm-stream-filter select {
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid #d9dee6;
+  border-radius: 7px;
+  background: #fff;
+  color: #333b47;
+  font-size: 12.5px;
+}
+
+.pm-scenario-switch select {
+  max-width: 230px;
+}
+
+.pm-stream-filter select {
+  max-width: 230px;
+}
+
+.pm-clear-filter {
+  margin-left: auto;
+  font-size: 12.5px;
+}
+
+.pm-updating {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: #7c8797;
+}
+
+.pm-inline-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.pm-result-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 0 3px;
+  font-size: 12.5px;
+  color: #7c8797;
+}
+
+.pm-result-line b {
+  color: #333c48;
+  font-variant-numeric: tabular-nums;
+}
+
+.pm-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+}
+
+.pm-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+  margin-left: 8px;
+}
+
+.pm-dot:first-child {
+  margin-left: 0;
+}
+
+.pm-dot.is-ok { background: #2f8f6b; }
+.pm-dot.is-warn { background: #c58c2c; }
+
+/* ---------- 场景卡片 ---------- */
+.pm-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(292px, 1fr));
+  gap: 12px;
+}
+
+.pm-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  width: 100%;
+  padding: 15px 16px 13px;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(20, 30, 50, 0.03);
+  animation: pm-card-in 0.26s cubic-bezier(0.2, 0.75, 0.25, 1) both;
+  animation-delay: calc(var(--i, 0) * 18ms);
+  transition: border-color 0.18s ease, box-shadow 0.2s ease, transform 0.18s ease;
+}
+
+.pm-card:hover {
+  border-color: #d2aeae;
+  box-shadow: 0 8px 22px rgba(86, 40, 34, 0.1);
+  transform: translateY(-2px);
+}
+
+.pm-card:active {
+  transform: translateY(0);
+}
+
+.pm-card:focus-visible {
+  outline: 2px solid rgba(143, 48, 48, 0.45);
+  outline-offset: 2px;
+}
+
+.pm-card-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pm-order {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: #fbf0ee;
+  color: #8f3030;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+.pm-order-lg {
+  min-width: 40px;
+  height: 34px;
+  font-size: 15px;
+  border-radius: 8px;
+}
+
+.pm-card-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: #232b36;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pm-quality {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  line-height: 1.5;
+}
+
+.pm-quality.is-ok {
+  background: #eaf6f0;
+  color: #25734f;
+}
+
+.pm-quality.is-warn {
+  background: #fdf3e2;
+  color: #9a6616;
+}
+
+.pm-quality.is-info {
+  background: #ebf3fb;
+  color: #2f6596;
+}
+
+.pm-quality.is-muted {
+  background: #eff2f5;
+  color: #707b8a;
+}
+
+.pm-card-metrics {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: #8b95a4;
+}
+
+.pm-card-metrics span {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+}
+
+.pm-card-metrics b {
+  font-size: 14px;
+  font-weight: 700;
+  color: #3b4553;
+  font-variant-numeric: tabular-nums;
+}
+
+.pm-card-cover {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: #fafbfc;
+  border: 1px solid #eef1f4;
+}
+
+.pm-card-cover.is-hist {
+  color: #8b95a4;
+  font-size: 11.5px;
+  min-height: 64px;
+  justify-content: center;
+}
+
+.pm-cover-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: #7c8797;
+}
+
+.pm-cover-head b {
+  font-weight: 600;
+  color: #4a5361;
+  font-variant-numeric: tabular-nums;
+}
+
+.pm-cover-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: #8b95a4;
+}
+
+.pm-cover-missing {
+  color: #a5711f;
+}
+
+.pm-cover-ok {
+  color: #2c7d5b;
+}
+
+.pm-card-go {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  align-self: flex-end;
+  margin-top: auto;
+  font-size: 12px;
+  color: #8f3030;
+  font-weight: 600;
+  transition: gap 0.16s ease;
+}
+
+.pm-card:hover .pm-card-go {
+  gap: 5px;
+}
+
+/* TransitionGroup 列表动画 */
+.pm-card-move {
+  transition: transform 0.24s cubic-bezier(0.2, 0.75, 0.25, 1);
+}
+
+.pm-card-enter-active {
+  transition: opacity 0.22s ease, transform 0.22s ease;
+}
+
+.pm-card-leave-active {
+  position: absolute;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+.pm-card-enter-from,
+.pm-card-leave-to {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+@keyframes pm-card-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ---------- 工作台头部 ---------- */
+.pm-wb-head {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+}
+
+.pm-back {
+  flex: none;
+}
+
+.pm-wb-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.pm-wb-title-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.pm-wb-title-text h2 {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.35;
+  font-weight: 700;
+  color: #222a35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pm-wb-title-text small {
+  font-size: 11.5px;
+  color: #8590a0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pm-view-tabs {
+  flex: none;
+}
+
+.pm-view-tabs button {
+  transition: background-color 0.16s ease, color 0.16s ease;
+  cursor: pointer;
+}
+
+/* ---------- 工作台布局 ---------- */
+.pm-layout {
+  display: grid;
+  grid-template-columns: clamp(290px, 27%, 390px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+  min-width: 0;
+  animation: pm-view-in 0.2s ease both;
+}
+
+.pm-tree-panel {
+  position: sticky;
+  top: 72px;
+  max-height: calc(100dvh - 96px);
+  min-height: 420px;
+}
+
+.pm-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pm-detail {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.pm-detail-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px 13px;
+  border-bottom: 1px solid #eef1f4;
+  background: linear-gradient(180deg, #fdfdfe, #ffffff);
+}
+
+.pm-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: #9099a8;
+}
+
+.pm-crumb {
+  border: 0;
+  background: none;
+  padding: 1px 3px;
+  border-radius: 4px;
+  color: #788394;
+  font-size: 12px;
+  cursor: pointer;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color 0.16s ease, background-color 0.16s ease;
+}
+
+button.pm-crumb:hover {
+  color: #8f3030;
+  background: #fbf1ef;
+}
+
+.pm-crumb.is-cur {
+  color: #566171;
+  cursor: default;
+  font-weight: 600;
+}
+
+.pm-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pm-title-row h3 {
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.35;
+  font-weight: 700;
+  color: #202834;
+  overflow-wrap: anywhere;
+}
+
+.pm-level-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.pm-level-pill.is-l2 {
+  background: #fbeceb;
+  color: #963535;
+}
+
+.pm-level-pill.is-l3 {
+  background: #fdf3e2;
+  color: #96621b;
+}
+
+.pm-level-pill.is-l4 {
+  background: #eaf2fb;
+  color: #2f6394;
+}
+
+.pm-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid #e2e7ee;
+  background: #f8fafc;
+  color: #667182;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pm-edit-btn {
+  margin-left: auto;
+  flex: none;
+}
+
+.pm-code-line {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.65;
+  color: #7c8797;
+  overflow-wrap: anywhere;
+}
+
+.pm-code-line code {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #f1f4f7;
+  color: #4a5361;
+}
+
+.pm-inline-link {
+  display: inline;
+  font-size: 12px;
+  vertical-align: baseline;
+}
+
+.pm-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 13px 14px 15px;
+  min-width: 0;
+}
+
+.pm-subpanel {
+  min-width: 0;
+  padding: 12px 13px 13px;
+  border: 1px solid #e7ebf1;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(20, 30, 50, 0.03);
+}
+
+.pm-diagram-panel {
+  padding: 11px 12px 12px;
+  background: #fcfdfe;
+}
+
+.pm-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 9px;
+}
+
+.pm-sec-head h4 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #2f3946;
+}
+
+.pm-sec-count {
+  font-size: 11.5px;
+  color: #8b95a4;
+  font-variant-numeric: tabular-nums;
+}
+
+.pm-def-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+  margin: 0;
+}
+
+.pm-def-row {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  min-width: 0;
+}
+
+.pm-def-row dt {
+  margin: 0;
+  padding-top: 1px;
+  font-size: 11.5px;
+  line-height: 1.7;
+  font-weight: 600;
+  color: #8d97a7;
+  overflow-wrap: anywhere;
+}
+
+.pm-def-row dd {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: #3c4553;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.pm-details {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed #e6ebf1;
+}
+
+.pm-details summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: #6f7b8c;
+  user-select: none;
+  margin-bottom: 8px;
+}
+
+.pm-details summary:hover {
+  color: #8f3030;
+}
+
+.pm-muted-note {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: #8b95a4;
+}
+
+.pm-inline-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  font-size: 12px;
+  color: #7c8797;
+}
+
+/* ---------- L2 活动列表 / 角色 ---------- */
+.pm-stream-cover {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 9px;
+  font-size: 11.5px;
+  color: #7c8797;
+}
+
+.pm-stream-cover .pm-cover-track {
+  flex: 1 1 auto;
+  max-width: 320px;
+}
+
+.pm-flow-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pm-flow-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 1px solid #edf0f4;
+  border-radius: 8px;
+  background: #fff;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.14s ease;
+}
+
+.pm-flow-row:hover {
+  border-color: #e1c3c0;
+  background: #fffaf9;
+  transform: translateX(2px);
+}
+
+.pm-flow-order {
+  flex: none;
+  min-width: 62px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: #f5f7fa;
+  color: #6f7b8c;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.pm-flow-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.pm-flow-body strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: #2c3542;
+  overflow-wrap: anywhere;
+}
+
+.pm-flow-body small {
+  font-size: 11.5px;
+  color: #8b95a4;
+  line-height: 1.5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+}
+
+.pm-flow-pill {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pm-flow-pill.is-ok { background: #eaf6f0; color: #25734f; }
+.pm-flow-pill.is-warn { background: #fdf3e2; color: #9a6616; }
+.pm-flow-pill.is-info { background: #ebf3fb; color: #2f6596; }
+.pm-flow-pill.is-muted { background: #eff2f5; color: #707b8a; }
+
+.pm-flow-arrow {
+  flex: none;
+  color: #a5aebb;
+  transition: transform 0.16s ease, color 0.16s ease;
+}
+
+.pm-flow-row:hover .pm-flow-arrow {
+  color: #8f3030;
+  transform: translateX(2px);
+}
+
+.pm-role-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 168px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.pm-role-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border: 1px solid #e2e7ee;
+  border-radius: 999px;
+  background: #fafbfc;
+  color: #4f5a69;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease;
+}
+
+.pm-role-chip:hover {
+  border-color: #d3b2ad;
+  background: #fff7f5;
+  color: #8f3030;
+}
+
+/* ---------- L3 泳道与下半区 ---------- */
+.pm-diagram-tabs button {
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.pm-diagram-tabs em {
+  font-style: normal;
+  font-size: 11px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.06);
+  font-variant-numeric: tabular-nums;
+}
+
+.pm-diagram-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f2f8ff;
+  color: #36587a;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.pm-diagram-notice svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.pm-diagram-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 240px;
+  padding: 22px 18px;
+  border: 1px dashed #d9e0e8;
+  border-radius: 10px;
+  background: #fbfcfd;
+  color: #8b95a4;
+  text-align: center;
+}
+
+.pm-diagram-empty p {
+  margin: 0;
+  max-width: 420px;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.pm-model-wrap {
+  border: 1px solid #e3e8ef;
+  border-radius: 10px;
+  padding: 10px;
+  background: #fff;
+  overflow: auto;
+}
+
+.pm-l3-lower,
+.pm-l4-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.pm-l4-body {
+  padding: 13px 14px 15px;
+}
+
+.pm-task-search {
+  margin-bottom: 8px;
+  flex: none;
+}
+
+.pm-task-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.pm-task-list-compact {
+  max-height: 440px;
+}
+
+.pm-task-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: #fafbfc;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.pm-task-row:hover {
+  border-color: #e3c7c4;
+  background: #fffaf9;
+}
+
+.pm-task-row.is-cur {
+  border-color: #d9a3a3;
+  background: #fff4f2;
+  box-shadow: inset 3px 0 0 #a43c3c;
+}
+
+.pm-task-order {
+  flex: none;
+  max-width: 108px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: #f0f3f7;
+  color: #647084;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pm-task-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.pm-task-body strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #2f3845;
+  overflow-wrap: anywhere;
+}
+
+.pm-task-body small {
+  font-size: 11px;
+  color: #8b95a4;
+  line-height: 1.45;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pm-task-row > svg {
+  flex: none;
+  color: #a5aebb;
+}
+
+.pm-sibling-note {
+  margin-bottom: 8px;
+}
+
+/* ---------- 场景清单 ---------- */
+.pm-list-panel {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.pm-list-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-bottom: 1px solid #eef1f4;
+}
+
+.pm-list-search {
+  flex: 1 1 260px;
+  max-width: 420px;
+}
+
+.pm-list-types button {
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.pm-list-export {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+.pm-list-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 9px 15px;
+  background: #fafbfc;
+  border-bottom: 1px solid #eef1f4;
+  font-size: 12px;
+  color: #7c8797;
+}
+
+.pm-list-summary b {
+  color: #333c48;
+  font-variant-numeric: tabular-nums;
+}
+
+.pm-list-summary small {
+  font-size: 11.5px;
+  color: #929cab;
+}
+
+.pm-list-scroll {
+  overflow: auto;
+  max-height: 66vh;
+}
+
+.pm-list-table {
+  min-width: 960px;
+}
+
+.pm-list-row {
+  display: grid;
+  grid-template-columns: 72px 112px minmax(170px, 1.5fr) minmax(130px, 1fr) minmax(130px, 1fr) minmax(150px, 1.15fr) minmax(160px, 1.2fr) 22px;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  padding: 9px 14px;
+  border: 0;
+  border-bottom: 1px solid #eef1f4;
+  background: #fff;
+  text-align: left;
+  font-size: 12px;
+  color: #4d5868;
+}
+
+.pm-list-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #fafbfc;
+  color: #7d8898;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.pm-list-item {
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+.pm-list-item:hover {
+  background: #fffaf9;
+}
+
+.pm-list-item:focus-visible {
+  outline: none;
+  background: #fff4f2;
+  box-shadow: inset 3px 0 0 #a43c3c;
+}
+
+.pm-list-order {
+  font-variant-numeric: tabular-nums;
+  color: #647084;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pm-list-name {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.pm-list-name strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #2b3441;
+  overflow-wrap: anywhere;
+}
+
+.pm-list-name small {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 10.5px;
+  color: #909aa9;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pm-list-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+.pm-list-desc {
+  color: #7c8797;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.pm-list-go {
+  color: #a5aebb;
+  display: inline-flex;
+  justify-content: center;
+  transition: transform 0.16s ease, color 0.16s ease;
+}
+
+.pm-list-item:hover .pm-list-go {
+  color: #8f3030;
+  transform: translateX(2px);
+}
+
+.pm-level-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pm-level-tag.is-l3 { background: #fdf3e2; color: #96621b; }
+.pm-level-tag.is-l4 { background: #eaf2fb; color: #2f6394; }
+.pm-level-tag.is-role { background: #f1ecf8; color: #6943a1; }
+
+/* ---------- 视图切换动效 ---------- */
+.pm-view-enter-active,
+.pm-view-leave-active {
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+.pm-view-enter-from {
+  opacity: 0;
+  transform: translateY(4px);
+}
+
+.pm-view-leave-to {
+  opacity: 0;
+  transform: translateY(-3px);
+}
+
+.pm-panel-enter-active,
+.pm-panel-leave-active {
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+.pm-panel-enter-from {
+  opacity: 0;
+  transform: translateY(4px);
+}
+
+.pm-panel-leave-to {
+  opacity: 0;
+  transform: translateY(-3px);
+}
+
+@keyframes pm-view-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* ---------- 浅层展开抽屉 ---------- */
+:global(.pp-overlay) {
+  background-color: rgba(20, 29, 38, 0.42);
+}
+
+:global(.el-drawer.pp-drawer) {
+  border-radius: 14px 0 0 14px;
+  overflow: hidden;
+  box-shadow: 0 22px 60px rgba(20, 30, 48, 0.24);
+}
+
+:global(.el-drawer__body.pp-host) {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.pp {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: #f5f7fb;
+  color: #2b313b;
+  --lc: #8f3030;
+  --lc2: #b95a44;
+}
+
+.pp.is-asset {
+  --lc: #3f566b;
+  --lc2: #668097;
+}
+
+.pp-head {
+  position: relative;
+  flex: none;
+  padding: 14px 18px 15px;
+  color: #fff;
+  background: linear-gradient(135deg, var(--lc), var(--lc2));
+  overflow: hidden;
+}
+
+.pp-head::after {
+  content: '';
+  position: absolute;
+  right: -46px;
+  top: -56px;
+  width: 170px;
+  height: 170px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  pointer-events: none;
+}
+
+.pp-head > * {
+  position: relative;
+  z-index: 1;
+}
+
+.pp-head-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.pp-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: rgba(255, 255, 255, 0.72);
+  min-width: 0;
+}
+
+.pp-crumb {
+  overflow-wrap: anywhere;
+}
+
+.pp-crumb.is-cur {
+  color: rgba(255, 255, 255, 0.92);
+  font-weight: 600;
+}
+
+.pp-crumb-sep {
+  opacity: 0.55;
+}
+
+.pp-close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  cursor: pointer;
+  transition: background-color 0.16s ease, transform 0.12s ease;
+}
+
+.pp-close:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.pp-close:active {
+  transform: scale(0.94);
+}
+
+.pp-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.pp-title {
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.4;
+  font-weight: 700;
+  color: #fff;
+  overflow-wrap: anywhere;
+}
+
+.pp-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.pp-badge.is-soft {
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+.pp-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  margin-top: 9px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: rgba(255, 255, 255, 0.76);
+}
+
+.pp-meta b {
+  color: #fff;
+  font-weight: 600;
+}
+
+.pp-code {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 11px;
+}
+
+.pp-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pp-sec {
+  min-width: 0;
+  padding: 11px 13px 12px;
+  background: #fff;
+  border: 1px solid #e3e8ef;
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgba(20, 30, 50, 0.04);
+  animation: pp-in 0.26s cubic-bezier(0.2, 0.75, 0.25, 1) both;
+}
+
+.pp-sec:nth-child(1) { animation-delay: 0.03s; }
+.pp-sec:nth-child(2) { animation-delay: 0.08s; }
+.pp-sec:nth-child(3) { animation-delay: 0.13s; }
+.pp-sec:nth-child(4) { animation-delay: 0.18s; }
+.pp-sec:nth-child(5) { animation-delay: 0.23s; }
+.pp-sec:nth-child(6) { animation-delay: 0.28s; }
+
+.pp-sec-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 8px;
+}
+
+.pp-sec-head h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: #303946;
+}
+
+.pp-ico {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 23px;
+  height: 23px;
+  border-radius: 6px;
+  background: #fbf0ee;
+  color: var(--lc);
+}
+
+.pp.is-asset .pp-ico {
+  background: #edf2f6;
+}
+
+.pp-sec-tag {
+  margin-left: auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #f1f4f7;
+  color: #7c8797;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.pp-summary {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pp-summary > div {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr);
+  gap: 8px;
+}
+
+.pp-summary dt {
+  font-size: 11.5px;
+  line-height: 1.75;
+  font-weight: 600;
+  color: #8d97a7;
+}
+
+.pp-summary dd {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.75;
+  color: #3c4453;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-align: justify;
+}
+
+.pp-summary-compact {
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px dashed #e7ebf1;
+}
+
+.pp-summary-compact > div {
+  grid-template-columns: 68px minmax(0, 1fr);
+}
+
+.pp-mono {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 11px !important;
+  color: #667182 !important;
+}
+
+.pp-muted {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: #8b95a4;
+}
+
+.pp-remark {
+  margin: 0;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #5f6b7c;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.pp-link-group {
+  display: grid;
+  grid-template-columns: 68px minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  padding: 4px 0;
+}
+
+.pp-link-group + .pp-link-group {
+  border-top: 1px dashed #edf0f4;
+  margin-top: 4px;
+  padding-top: 7px;
+}
+
+.pp-link-label {
+  font-size: 11.5px;
+  line-height: 1.8;
+  font-weight: 600;
+  color: #8d97a7;
+}
+
+.pp-link-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.pp-link-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid #e1e7ee;
+  background: #f8fafc;
+  color: #485360;
+  font-size: 11.5px;
+  line-height: 1.55;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.pp-link-more {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  color: #8b95a4;
+  font-size: 11.5px;
+}
+
+.pp-task-card {
+  display: block;
+  width: 100%;
+  padding: 10px 11px;
+  border: 1px solid #ead6d3;
+  border-radius: 9px;
+  background: #fffaf9;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, box-shadow 0.18s ease, transform 0.16s ease;
+}
+
+.pp-task-card:hover {
+  border-color: #d6a6a0;
+  box-shadow: 0 4px 12px rgba(120, 45, 35, 0.1);
+  transform: translateY(-1px);
+}
+
+.pp-task-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: #2e3642;
+}
+
+.pp-task-title strong {
+  font-size: 13px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.pp-task-title svg {
+  flex: none;
+  color: #a06a66;
+}
+
+.pp-task-card > small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: #8b95a4;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.pp-related-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.pp-related-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid #e6ebf1;
+  border-radius: 7px;
+  background: #fafbfc;
+  text-align: left;
+  color: #3f4957;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.pp-related-item:hover {
+  border-color: #d6a6a0;
+  background: #fff8f7;
+}
+
+.pp-related-item span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pp-related-item small {
+  flex: none;
+  font-size: 11px;
+  color: #8b95a4;
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-note-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pp-note-list li {
+  position: relative;
+  padding: 6px 9px 6px 18px;
+  border-radius: 7px;
+  background: #f8fafc;
+  color: #586373;
+  font-size: 12px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.pp-note-list li::before {
+  content: '';
+  position: absolute;
+  left: 8px;
+  top: 12px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #b06a64;
+}
+
+.pp-foot {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 16px 13px;
+  background: #fff;
+  border-top: 1px solid #e3e8ef;
+  box-shadow: 0 -4px 14px rgba(20, 30, 50, 0.05);
+  animation: pp-foot-in 0.26s ease 0.1s both;
+}
+
+.pp-foot-note {
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: #8b95a4;
+}
+
+.pp-edit-error {
+  margin: 0;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: var(--danger-soft, #fdecea);
+  color: var(--danger, #b42318);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.pp-foot-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pp-foot-actions .button {
+  transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.12s ease;
+}
+
+.pp-foot-actions .button:active {
+  transform: scale(0.97);
+}
+
+.pp-go {
+  min-width: 128px;
+}
+
+@keyframes pp-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes pp-foot-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ---------- 响应式 ---------- */
+@media (max-width: 1100px) {
+  .pm-stats,
+  .pm-sk-stats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .pm-stat,
+  .pm-sk-stat {
+    border-bottom: 1px solid #eef1f4;
+  }
+
+  .pm-stat-cover,
+  .pm-sk-stat:last-child {
+    grid-column: span 3;
+    border-right: 0;
+  }
+
+  .pm-stat:nth-child(3n),
+  .pm-sk-stat:nth-child(3n) {
+    border-right: 0;
+  }
+
+  .pm-layout,
+  .pm-layout-skeleton {
+    grid-template-columns: clamp(260px, 32%, 320px) minmax(0, 1fr);
+  }
+
+  .pm-l3-lower,
+  .pm-l4-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 900px) {
+  .pm-layout,
+  .pm-layout-skeleton {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pm-tree-panel {
+    position: static;
+    max-height: 360px;
+    min-height: 280px;
+  }
+
+  .pm-view-tabs {
+    margin-left: 0;
+  }
+
+  .pm-def-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .pm-stats,
+  .pm-sk-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .pm-stat-cover,
+  .pm-sk-stat:last-child {
+    grid-column: span 2;
+  }
+
+  .pm-stat:nth-child(3n),
+  .pm-sk-stat:nth-child(3n) {
+    border-right: 1px solid #eef1f4;
+  }
+
+  .pm-stat:nth-child(2n),
+  .pm-sk-stat:nth-child(2n) {
+    border-right: 0;
+  }
+
+  .pm-toolbar {
+    gap: 8px;
+  }
+
+  .pm-sort {
+    margin-left: 0;
+  }
+
+  .pm-clear-filter {
+    margin-left: 0;
+  }
+
+  .pm-list-export {
+    margin-left: 0;
+    width: 100%;
+  }
+
+  .pm-wb-title-text small {
+    white-space: normal;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pm-sk-line,
+  .pm-card,
+  .pm-sec,
+  .pm-foot,
+  .pm-layout {
+    animation: none !important;
+  }
+
+  .pm-card,
+  .pm-card-go,
+  .pm-flow-row,
+  .pm-flow-arrow,
+  .pm-filter-chip,
+  .pm-task-row,
+  .pm-role-chip,
+  .pm-list-item,
+  .pm-list-go,
+  .pm-cover-track i,
+  .pm-card-move,
+  .pm-card-enter-active,
+  .pm-card-leave-active,
+  .pm-view-enter-active,
+  .pm-view-leave-active,
+  .pm-panel-enter-active,
+  .pm-panel-leave-active,
+  .pp-close,
+  .pp-task-card,
+  .pp-related-item,
+  .pp-foot-actions .button {
+    transition: none !important;
+  }
+}
+</style>
