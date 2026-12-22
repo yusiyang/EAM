@@ -19,6 +19,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      - uses: actions/checkout@v4
+        id: checkout
+
       - name: Notify pipeline start
         env:
           FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
@@ -32,9 +35,6 @@ jobs:
           FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
           FEISHU_CHAT_ID: ${{ secrets.FEISHU_CHAT_ID }}
         run: python3 deploy/feishu-notify.py --event stage-start --stage "环境准备" --key prepare
-
-      - uses: actions/checkout@v4
-        id: checkout
 
       - uses: actions/setup-java@v4
         id: java
