@@ -1,0 +1,372 @@
+<script setup lang="ts">
+import { computed, nextTick, ref, watch } from 'vue'
+import { Info, Pencil, Trash2, Upload } from 'lucide-vue-next'
+import type { Asset } from './api'
+import ProcessFlowViewer from './ProcessFlowViewer.vue'
+import SourceSwimlaneEditor from './SourceSwimlaneEditor.vue'
+import {
+  SOURCE_SUPPLEMENT_FORMAT,
+  validateSourceFlow,
+  type SourceSupplement,
+  type SourceSupplementInput,
+} from './sourceSupplements'
+import type { FlowDoc, ProcessDiagram } from './processModel'
+
+const props = defineProps<{
+  modelValue: boolean
+  activity: Asset | null
+  existing?: SourceSupplement | null
+  starterFlow?: FlowDoc | null
+  error?: string
+}>()
+
+const emit = defineEmits<{
+  'update:modelValue': [value: boolean]
+  save: [input: SourceSupplementInput]
+  remove: []
+}>()
+
+type Tab = 'upload' | 'draw'
+const tab = ref<Tab>('upload')
+const title = ref('')
+const fileName = ref('')
+const mimeType = ref('')
+const dataUrl = ref('')
+const uploadedFlow = ref<FlowDoc | null>(null)
+const drawFlow = ref<FlowDoc | null>(null)
+const drawEditorKey = ref(0)
+const localError = ref('')
+const imageBusy = ref(false)
+const fileInput = ref<HTMLInputElement>()
+
+const visible = computed({
+  get: () => props.modelValue,
+  set: (value: boolean) => emit('update:modelValue', value),
+})
+const shownError = computed(() => localError.value || props.error || '')
+const uploadPreview = computed<ProcessDiagram[]>(() => {
+  if (!uploadedFlow.value || !props.activity) return []
+  return [{
+    id: 'upload-preview',
+    title: title.value.trim() || props.activity.name,
+    flow: uploadedFlow.value,
+  }]
+})
+
+function cloneFlow(flow?: FlowDoc | null): FlowDoc | null {
+  if (!flow || typeof flow !== 'object') return null
+  try {
+    return JSON.parse(JSON.stringify(flow)) as FlowDoc
+  } catch {
+    return null
+  }
+}
+
+function blankFlow(): FlowDoc {
+  return {
+    title: '',
+    width: 920,
+    height: 140,
+    lanes: [{ id: 'lane-1', name: '主责角色', x: 0, y: 18, w: 920, h: 104, labelX: 0, labelW: 128 }],
+    nodes: [],
+    edges: [],
+    annotations: [],
+  }
+}
+
+function resetFromProps() {
+  localError.value = ''
+  imageBusy.value = false
+  const existing = props.existing
+  tab.value = existing?.mode || 'upload'
+  title.value = existing?.title || (props.activity ? `${props.activity.name} · 源泳道图` : '')
+  fileName.value = existing?.fileName || ''
+  mimeType.value = existing?.mimeType || ''
+  dataUrl.value = existing?.kind === 'image' ? existing.dataUrl || '' : ''
+  uploadedFlow.value = existing?.kind === 'flow' ? cloneFlow(existing.flow) : null
+  drawFlow.value = cloneFlow(existing?.flow) || cloneFlow(props.starterFlow) || blankFlow()
+  drawEditorKey.value += 1
+}
+
+watch(
+  () => props.modelValue,
+  (open) => {
+    if (!open) return
+    nextTick(resetFromProps)
+  },
+  { immediate: true },
+)
+
+function readAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(new Error('读取图片失败，请更换文件后重试。'))
+    reader.readAsDataURL(file)
+  })
+}
+
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image()
+    img.onload = () => resolve(img)
+    img.onerror = () => reject(new Error('无法解析该图片文件。'))
+    img.src = src
+  })
+}
+
+async function prepareImage(file: File): Promise<{ dataUrl: string; mimeType: string }> {
+  const name = file.name.toLowerCase()
+  if (file.type === 'image/svg+xml' || name.endsWith('.svg')) {
+    if (file.size > 1.5 * 1024 * 1024) throw new Error('SVG 文件过大，请缩小后重试。')
+    return { dataUrl: await readAsDataUrl(file), mimeType: 'image/svg+xml' }
+  }
+  const original = await readAsDataUrl(file)
+  const img = await loadImage(original)
+  if (!img.width || !img.height) throw new Error('图片尺寸无效。')
+  const scale = Math.min(1, 1800 / img.width, 1800 / img.height)
+  if (scale >= 1 && file.size <= 1.5 * 1024 * 1024) {
+    return { dataUrl: original, mimeType: file.type || 'image/png' }
+  }
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, Math.round(img.width * scale))
+  canvas.height = Math.max(1, Math.round(img.height * scale))
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('当前浏览器无法压缩图片，请更换较小图片。')
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, canvas.width, canvas.height)
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+  const compressed = canvas.toDataURL('image/jpeg', 0.86)
+  if (compressed.length > 2_800_000) throw new Error('图片压缩后仍过大，请截取更小的页面后重试。')
+  return { dataUrl: compressed, mimeType: 'image/jpeg' }
+}
+
+function normalizeUploadedFlow(value: unknown): FlowDoc | null {
+  if (!value || typeof value !== 'object') return null
+  const record = value as Record<string, unknown>
+  const raw = record.format === SOURCE_SUPPLEMENT_FORMAT && record.flow
+    ? record.flow
+    : record.flow && typeof record.flow === 'object'
+      ? record.flow
+      : record
+  return cloneFlow(raw as FlowDoc)
+}
+
+async function onFileChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  localError.value = ''
+  if (!file) return
+  fileName.value = file.name
+  try {
+    if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|svg)$/i.test(file.name)) {
+      if (file.size > 8 * 1024 * 1024) throw new Error('图片文件不能超过 8 MB。')
+      imageBusy.value = true
+      const prepared = await prepareImage(file)
+      dataUrl.value = prepared.dataUrl
+      mimeType.value = prepared.mimeType
+      uploadedFlow.value = null
+      if (!title.value.trim()) title.value = `${props.activity?.name || '活动'} · 源泳道图`
+    } else if (/\.json$/i.test(file.name)) {
+      if (file.size > 4 * 1024 * 1024) throw new Error('JSON 文件不能超过 4 MB。')
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(await file.text())
+      } catch {
+        throw new Error('JSON 解析失败，请确认文件内容完整。')
+      }
+      const flow = normalizeUploadedFlow(parsed)
+      if (!flow) throw new Error('JSON 中未找到泳道图数据。')
+      const error = validateSourceFlow(flow)
+      if (error) throw new Error(`JSON 校验未通过：${error}`)
+      uploadedFlow.value = flow
+      dataUrl.value = ''
+      mimeType.value = 'application/json'
+      if (!title.value.trim()) title.value = flow.title || `${props.activity?.name || '活动'} · 上传源泳道图`
+    } else {
+      throw new Error('仅支持 PNG / JPG / WebP / SVG 图片，或本工具导出的泳道图 JSON。')
+    }
+  } catch (error) {
+    dataUrl.value = ''
+    uploadedFlow.value = null
+    localError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    imageBusy.value = false
+    input.value = ''
+  }
+}
+
+function switchTab(next: Tab) {
+  localError.value = ''
+  tab.value = next
+}
+
+function submit() {
+  const activity = props.activity
+  if (!activity) return
+  localError.value = ''
+  const finalTitle = title.value.trim() || `${activity.name} · 源泳道图`
+  if (tab.value === 'upload') {
+    if (dataUrl.value) {
+      emit('save', {
+        mode: 'upload',
+        kind: 'image',
+        title: finalTitle,
+        fileName: fileName.value || '上传源泳道图',
+        mimeType: mimeType.value || 'image/png',
+        dataUrl: dataUrl.value,
+      })
+      return
+    }
+    if (uploadedFlow.value) {
+      const error = validateSourceFlow(uploadedFlow.value)
+      if (error) {
+        localError.value = `已上传 JSON 校验未通过：${error}`
+        return
+      }
+      emit('save', {
+        mode: 'upload',
+        kind: 'flow',
+        title: finalTitle,
+        fileName: fileName.value || '上传源泳道图.json',
+        mimeType: 'application/json',
+        flow: uploadedFlow.value,
+      })
+      return
+    }
+    localError.value = '请先选择要上传的源泳道图文件，或切换到「直接绘制」。'
+    return
+  }
+  const flow = drawFlow.value || blankFlow()
+  const error = validateSourceFlow(flow)
+  if (error) {
+    localError.value = `绘制结果校验未通过：${error}`
+    return
+  }
+  emit('save', {
+    mode: 'draw',
+    kind: 'flow',
+    title: finalTitle,
+    fileName: '直接绘制',
+    mimeType: 'application/json',
+    flow: { ...flow, title: finalTitle },
+  })
+}
+</script>
+
+<template>
+  <el-dialog
+    v-model="visible"
+    :title="existing ? '管理补充源图' : '补齐源泳道图'"
+    width="min(1180px, 96vw)"
+    top="4vh"
+    :close-on-click-modal="false"
+    class="source-supp-dialog"
+  >
+    <div v-if="activity" class="ssd">
+      <div class="ssd-target">
+        <span class="ssd-target-label">补齐对象</span>
+        <strong>{{ activity.name }}</strong>
+        <code>{{ activity.code }}</code>
+        <span v-if="activity.attributes?.orderNo" class="ssd-order">{{ activity.attributes.orderNo }}</span>
+        <span v-if="existing" class="ssd-existing">已在本机补齐</span>
+      </div>
+      <div class="ssd-tabs segmented" role="tablist" aria-label="补充源泳道图方式">
+        <button type="button" role="tab" :aria-selected="tab === 'upload'" :aria-pressed="tab === 'upload'" @click="switchTab('upload')">
+          <Upload :size="14" aria-hidden="true" />上传导入
+        </button>
+        <button type="button" role="tab" :aria-selected="tab === 'draw'" :aria-pressed="tab === 'draw'" @click="switchTab('draw')">
+          <Pencil :size="14" aria-hidden="true" />直接绘制
+        </button>
+      </div>
+
+      <div v-if="tab === 'upload'" class="ssd-panel">
+        <div class="ssd-upload-row">
+          <input
+            ref="fileInput"
+            class="ssd-file"
+            type="file"
+            accept=".png,.jpg,.jpeg,.webp,.svg,.json,image/png,image/jpeg,image/webp,image/svg+xml,application/json"
+            aria-label="选择源泳道图文件"
+            @change="onFileChange"
+          />
+          <button type="button" class="button" :disabled="imageBusy" @click="fileInput?.click()">
+            <Upload :size="14" aria-hidden="true" />{{ imageBusy ? '正在处理图片…' : '选择文件' }}
+          </button>
+          <span class="ssd-file-name">{{ fileName || '尚未选择文件' }}</span>
+        </div>
+        <p class="ssd-hint">支持 PNG / JPG / WebP / SVG 截图，或直接绘制后导出的泳道图 JSON；较大图片会自动压缩。</p>
+        <div v-if="dataUrl" class="ssd-preview is-image">
+          <img :src="dataUrl" :alt="`${activity.name} 的补充源泳道图预览`" />
+        </div>
+        <div v-else-if="uploadedFlow" class="ssd-preview is-flow">
+          <ProcessFlowViewer :diagrams="uploadPreview" :title="activity.name" />
+        </div>
+        <div v-else class="ssd-upload-empty">
+          <Upload :size="20" aria-hidden="true" />
+          <span>还没有选择源泳道图文件。上传一张已有的泳道图截图即可补齐。</span>
+        </div>
+      </div>
+
+      <div v-else class="ssd-panel">
+        <SourceSwimlaneEditor
+          :key="drawEditorKey"
+          :initial-flow="drawFlow"
+          :starter-flow="starterFlow"
+          :title="title.trim() || activity.name"
+          @change="drawFlow = $event"
+        />
+      </div>
+
+      <label class="ssd-title-field">
+        <span>展示名称</span>
+        <input v-model="title" maxlength="80" placeholder="补充源图的展示名称" />
+      </label>
+      <p v-if="shownError" class="inline-error" role="alert">{{ shownError }}</p>
+      <p class="ssd-prototype-note">
+        <Info :size="12" aria-hidden="true" />
+        <span>原型阶段：补充结果保存在当前浏览器，不修改云端基线；刷新后仍保留，可随时修改或移除。</span>
+      </p>
+    </div>
+    <template #footer>
+      <div class="ssd-footer">
+        <button v-if="existing" type="button" class="button ssd-remove" @click="emit('remove')">
+          <Trash2 :size="14" aria-hidden="true" />移除补齐
+        </button>
+        <span class="ssd-footer-spacer"></span>
+        <button type="button" class="button" @click="visible = false">取消</button>
+        <button type="button" class="button primary" :disabled="imageBusy" @click="submit">
+          {{ existing ? '保存修改' : '保存并补齐' }}
+        </button>
+      </div>
+    </template>
+  </el-dialog>
+</template>
+
+<style scoped>
+.ssd { display: grid; gap: 10px; min-width: 0; }
+.ssd-target { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 9px 11px; border: 1px solid #e4e9f0; border-radius: 8px; background: #f8fafc; font-size: 12.5px; }
+.ssd-target-label { color: #7c899a; }
+.ssd-target code { font-family: var(--font-mono); font-size: 11.5px; color: #8a4b4b; }
+.ssd-order { padding: 1px 6px; border-radius: 999px; background: #eaf0f8; color: #476381; font-size: 11px; font-variant-numeric: tabular-nums; }
+.ssd-existing { margin-left: auto; padding: 2px 8px; border-radius: 999px; background: #e9f6ee; color: #1b7f45; font-size: 11.5px; font-weight: 600; }
+.ssd-tabs { justify-self: start; }
+.ssd-tabs button { display: inline-flex; align-items: center; gap: 5px; }
+.ssd-panel { min-width: 0; }
+.ssd-upload-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ssd-file { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; pointer-events: none; }
+.ssd-file-name { color: #52627a; font-size: 12.5px; overflow-wrap: anywhere; }
+.ssd-hint { margin: 6px 0 8px; color: #8390a2; font-size: 12px; line-height: 1.6; }
+.ssd-preview { border: 1px solid #dce4ee; border-radius: 9px; background: #f7f9fc; overflow: auto; min-width: 0; }
+.ssd-preview.is-image { max-height: 46vh; padding: 10px; text-align: center; }
+.ssd-preview.is-image img { display: inline-block; max-width: 100%; height: auto; max-height: 43vh; border-radius: 4px; background: #fff; }
+.ssd-preview.is-flow { max-height: 46vh; padding: 8px; }
+.ssd-upload-empty { display: flex; align-items: center; gap: 8px; padding: 28px 16px; border: 1px dashed #c8d3e0; border-radius: 9px; color: #8390a2; font-size: 12.5px; background: #fbfcfe; }
+.ssd-title-field { display: grid; gap: 4px; font-size: 12.5px; color: #5d6d81; }
+.ssd-title-field input { min-height: 32px; padding: 4px 8px; border: 1px solid #dbe2eb; border-radius: 6px; font-size: 13px; color: #2e3a49; background: #fff; }
+.ssd-prototype-note { display: flex; align-items: flex-start; gap: 5px; margin: 0; color: #8390a2; font-size: 11.5px; line-height: 1.65; }
+.ssd-prototype-note svg { flex: none; margin-top: 3px; }
+.ssd-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ssd-footer-spacer { flex: 1; }
+.ssd-remove { color: #a42a2a; }
+</style>

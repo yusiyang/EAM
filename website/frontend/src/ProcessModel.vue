@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowLeft,
@@ -34,8 +34,19 @@ import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import BpmnEditor from './BpmnEditor.vue'
 import FieldEditor from './FieldEditor.vue'
 import ProcessFlowViewer from './ProcessFlowViewer.vue'
+import SourceImagePreview from './SourceImagePreview.vue'
+import SourceSupplementDialog from './SourceSupplementDialog.vue'
 import { assetFields } from './fields'
 import { levelClass } from './levels'
+import {
+  SOURCE_SUPPLEMENT_STORAGE_KEY,
+  loadSourceSupplements,
+  newSourceSupplementId,
+  persistSourceSupplements,
+  supplementToDiagram,
+  type SourceSupplement,
+  type SourceSupplementInput,
+} from './sourceSupplements'
 import {
   clearLegacyProcessCache,
   isMissingEndpoint,
@@ -532,9 +543,118 @@ watch(() => detail.value, (value) => {
   if (role) openAssetPreview(role)
 })
 
+/* ---------- 本机补充源图（原型阶段：仅保存在当前浏览器） ---------- */
+const sourceSupplements = ref<SourceSupplement[]>(loadSourceSupplements())
+const supplementByActivityId = computed(() => new Map(sourceSupplements.value.map((row) => [String(row.activityId), row])))
+const supplementsByTopic = computed(() => {
+  const map = new Map<string, Set<string>>()
+  for (const row of sourceSupplements.value) {
+    if (!row.topic) continue
+    if (!map.has(row.topic)) map.set(row.topic, new Set())
+    map.get(row.topic)!.add(String(row.activityId))
+  }
+  return map
+})
+function localSupplementOf(asset: Asset | null | undefined): SourceSupplement | undefined {
+  return asset ? supplementByActivityId.value.get(String(asset.id)) : undefined
+}
+const selectedActivitySupplement = computed(() => localSupplementOf(selectedActivity.value))
+const sourceDialogOpen = ref(false)
+const sourceDialogActivity = ref<Asset | null>(null)
+const sourceDialogExisting = ref<SourceSupplement | null>(null)
+const sourceDialogError = ref('')
+
+function openSourceSupplement(activity?: Asset | null) {
+  const target = activity || selectedActivity.value
+  if (!target || historicalView.value) return
+  sourceDialogActivity.value = target
+  sourceDialogExisting.value = localSupplementOf(target) || null
+  sourceDialogError.value = ''
+  sourceDialogOpen.value = true
+}
+
+function saveSourceSupplement(input: SourceSupplementInput) {
+  const activity = sourceDialogActivity.value
+  if (!activity) return
+  const existing = localSupplementOf(activity)
+  const record: SourceSupplement = {
+    id: existing?.id || newSourceSupplementId(),
+    activityId: String(activity.id),
+    activityCode: activity.code,
+    activityName: activity.name,
+    topic: detail.value?.topic || scenarioParam.value,
+    createdAt: existing?.createdAt || new Date().toISOString(),
+    ...input,
+  }
+  const next = existing
+    ? sourceSupplements.value.map((row) => (row.id === existing.id ? record : row))
+    : [...sourceSupplements.value, record]
+  try {
+    persistSourceSupplements(next)
+    sourceSupplements.value = next
+    sourceDialogExisting.value = record
+    sourceDialogError.value = ''
+    sourceDialogOpen.value = false
+    diagramTab.value = 'source'
+  } catch (error) {
+    sourceDialogError.value = errorText(error)
+  }
+}
+
+function removeSourceSupplement() {
+  const activity = sourceDialogActivity.value
+  const existing = activity ? localSupplementOf(activity) : undefined
+  if (!existing) {
+    sourceDialogOpen.value = false
+    return
+  }
+  const next = sourceSupplements.value.filter((row) => row.id !== existing.id)
+  try {
+    persistSourceSupplements(next)
+    sourceSupplements.value = next
+    sourceDialogExisting.value = null
+    sourceDialogError.value = ''
+    sourceDialogOpen.value = false
+    diagramTab.value = ''
+  } catch (error) {
+    sourceDialogError.value = errorText(error)
+  }
+}
+
+function onSourceSupplementsStorage(event: StorageEvent) {
+  if (event.key === SOURCE_SUPPLEMENT_STORAGE_KEY) sourceSupplements.value = loadSourceSupplements()
+}
+onMounted(() => window.addEventListener('storage', onSourceSupplementsStorage))
+onBeforeUnmount(() => window.removeEventListener('storage', onSourceSupplementsStorage))
+
 /* ---------- 数据派生 ---------- */
-const scenarios = computed(() => summary.value?.scenarios || [])
-const totals = computed(() => summary.value?.totals || null)
+const scenarios = computed<ProcessScenarioSummary[]>(() => {
+  const base = summary.value?.scenarios || []
+  if (historicalView.value || !base.length || !supplementsByTopic.value.size) return base
+  return base.map((item) => {
+    const extra = supplementsByTopic.value.get(item.topic)?.size || 0
+    if (!extra || item.coveredActivities == null || item.activities == null) return item
+    const added = Math.min(extra, Math.max(0, item.activities - item.coveredActivities))
+    if (!added) return item
+    return {
+      ...item,
+      coveredActivities: item.coveredActivities + added,
+      missingDiagramActivities: Math.max(0, (item.missingDiagramActivities ?? 0) - added),
+      diagrams: (item.diagrams ?? 0) + added,
+    }
+  })
+})
+const totals = computed(() => {
+  const base = summary.value?.totals || null
+  if (!base || historicalView.value || base.coveredActivities == null || !supplementsByTopic.value.size) return base
+  let covered = 0
+  let diagrams = 0
+  for (const item of scenarios.value) {
+    covered += item.coveredActivities ?? 0
+    diagrams += item.diagrams ?? 0
+  }
+  return { ...base, coveredActivities: Math.min(base.activities ?? covered, covered), diagrams }
+})
 const streamList = computed(() => detail.value?.valueStreams || [])
 const activityList = computed(() => detail.value?.activities || [])
 const taskList = computed(() => detail.value?.tasks || [])
@@ -744,10 +864,30 @@ const streamActivities = computed(() => {
 
 function diagramCountOf(asset: Asset | null | undefined): number {
   const count = Number(asset?.attributes?.diagramCount ?? 0)
-  return Number.isFinite(count) && count > 0 ? count : 0
+  const server = Number.isFinite(count) && count > 0 ? count : 0
+  const local = !historicalView.value && asset && localSupplementOf(asset) ? 1 : 0
+  return server + local
 }
 
 const selectedActivityDiagramCount = computed(() => diagramCountOf(selectedActivity.value))
+const detailCoveredCount = computed(() => activityList.value.filter((activity) => diagramCountOf(activity) > 0).length)
+
+const selectedSupplementDiagram = computed<ProcessDiagram | null>(() => {
+  const record = selectedActivitySupplement.value
+  if (!record || historicalView.value) return null
+  return supplementToDiagram(record)
+})
+const selectedSupplementImage = computed(() => {
+  const record = selectedActivitySupplement.value
+  if (!record || record.kind !== 'image' || historicalView.value) return null
+  return record
+})
+const viewerDiagrams = computed<ProcessDiagram[]>(() => {
+  const list: ProcessDiagram[] = []
+  if (selectedSupplementDiagram.value) list.push(selectedSupplementDiagram.value)
+  list.push(...diagrams.value)
+  return list
+})
 
 const streamCovered = computed(() => streamActivities.value.filter((activity) => diagramCountOf(activity) > 0).length)
 const streamCoverage = computed(() => {
@@ -1812,7 +1952,7 @@ async function createDomain() {
               <h2>{{ scenarioTitle }}</h2>
               <small v-if="detail && !detailBusy">
                 价值流 {{ streamList.length }} · 活动 {{ activityList.length }} · 任务 {{ taskList.length }} · 角色 {{ roleList.length }}
-                <template v-if="sourceAvailable"> · 源图覆盖 {{ detail.diagram.coveredActivities ?? 0 }} / {{ activityList.length }}<template v-if="missingDiagramItems.length">（待补 {{ missingDiagramItems.length }}）</template></template>
+                <template v-if="sourceAvailable"> · 源图覆盖 {{ detailCoveredCount }} / {{ activityList.length }}<template v-if="missingDiagramItems.length">（待补 {{ missingDiagramItems.length }}）</template></template>
               </small>
               <small v-else-if="detail?.order">目录序号 {{ detail.order }}</small>
             </div>
@@ -1851,7 +1991,7 @@ async function createDomain() {
           <button type="button" class="pm-missing-head" :aria-expanded="!missingListCollapsed" @click="missingListCollapsed = !missingListCollapsed">
             <CircleAlert :size="15" class="pm-missing-icon" />
             <strong class="pm-missing-title">待补源泳道图 <em>{{ missingDiagramItems.length }}</em> 个活动</strong>
-            <span class="pm-missing-sub">分布在 {{ missingStreamCount }} 个价值流 · 点击活动直接跳转</span>
+            <span class="pm-missing-sub">分布在 {{ missingStreamCount }} 个价值流 · 点击活动查看并补齐</span>
             <ChevronDown :size="15" class="pm-missing-caret" />
           </button>
           <div class="pm-missing-fold">
@@ -1871,7 +2011,7 @@ async function createDomain() {
                   <small>{{ item.streamName }}</small>
                 </button>
               </div>
-              <p class="pm-missing-note"><RouteIcon :size="12" /> 待补活动当前展示结构泳道图；补齐源资料并发布基线后自动切换为源泳道图。</p>
+              <p class="pm-missing-note"><RouteIcon :size="12" /> 待补活动当前展示结构泳道图；点击活动后可通过「上传导入」或「直接绘制」补齐源泳道图，保存后即切换为源泳道图并计入覆盖。</p>
             </div>
           </div>
         </section>
@@ -2153,10 +2293,41 @@ async function createDomain() {
                             {{ tab.label }}<em v-if="tab.count != null">{{ tab.count }}</em>
                           </button>
                         </div>
+                        <button
+                          v-if="canEdit && selectedActivity && !historicalView && (selectedActivitySupplement || selectedActivityDiagramCount === 0)"
+                          type="button"
+                          class="button pm-supplement-btn"
+                          :class="{ primary: !selectedActivitySupplement }"
+                          data-testid="supplement-source-trigger"
+                          @click="openSourceSupplement(selectedActivity)"
+                        >
+                          <Pencil v-if="selectedActivitySupplement" :size="14" aria-hidden="true" />
+                          <Plus v-else :size="14" aria-hidden="true" />
+                          {{ selectedActivitySupplement ? '管理补充源图' : '补齐源泳道图' }}
+                        </button>
                       </div>
 
                       <template v-if="activeActivityTab === 'source'">
-                        <p v-if="diagramError" class="inline-error" role="alert">
+                        <SourceImagePreview
+                          v-if="selectedSupplementImage"
+                          :src="selectedSupplementImage.dataUrl || ''"
+                          :title="selectedActivity.name"
+                          :file-name="selectedSupplementImage.fileName"
+                        />
+                        <div v-else-if="selectedActivitySupplement && selectedSupplementDiagram">
+                          <p class="pm-local-source-note">
+                            <Info :size="14" aria-hidden="true" />
+                            <span>本机补充源图（{{ selectedActivitySupplement.mode === 'draw' ? '直接绘制' : '上传导入' }}）· {{ selectedActivitySupplement.title }}</span>
+                            <button type="button" class="link" @click="openSourceSupplement(selectedActivity)">修改或移除</button>
+                          </p>
+                          <ProcessFlowViewer
+                            :key="`src-${selectedActivity.id}-${selectedActivitySupplement.id}`"
+                            :diagrams="viewerDiagrams"
+                            :title="selectedActivity.name"
+                            @node-click="onDiagramNodeClick"
+                          />
+                        </div>
+                        <p v-else-if="diagramError" class="inline-error" role="alert">
                           源资料泳道图加载失败：{{ diagramError }}
                           <button type="button" class="link" @click="retryDiagrams">重试</button>
                         </p>
@@ -2165,10 +2336,10 @@ async function createDomain() {
                           <div class="pm-sk-canvas"><Loader2 class="spin" :size="22" /><span>正在加载源资料泳道图…</span></div>
                           <span class="pm-sk-line w-60" />
                         </div>
-                        <div v-else-if="diagrams.length">
+                        <div v-else-if="viewerDiagrams.length">
                           <ProcessFlowViewer
                             :key="`src-${selectedActivity.id}`"
-                            :diagrams="diagrams"
+                            :diagrams="viewerDiagrams"
                             :title="selectedActivity.name"
                             @node-click="onDiagramNodeClick"
                           />
@@ -2592,6 +2763,16 @@ async function createDomain() {
         </div>
       </template>
     </el-dialog>
+
+    <SourceSupplementDialog
+      v-model="sourceDialogOpen"
+      :activity="sourceDialogActivity"
+      :existing="sourceDialogExisting"
+      :starter-flow="structural?.flow || null"
+      :error="sourceDialogError"
+      @save="saveSourceSupplement"
+      @remove="removeSourceSupplement"
+    />
   </div>
 </template>
 
@@ -3624,6 +3805,33 @@ button.pm-crumb:hover {
   font-size: 11.5px;
   color: #8b95a4;
   font-variant-numeric: tabular-nums;
+}
+
+.pm-supplement-btn {
+  flex: none;
+  min-height: 28px;
+  padding: 3px 10px;
+  font-size: 12px;
+}
+
+.pm-local-source-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 7px;
+  margin: 0 0 7px;
+  padding: 5px 9px;
+  border: 1px solid #cfe4d8;
+  border-radius: 7px;
+  background: #f3faf5;
+  color: #476958;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.pm-local-source-note svg {
+  flex: none;
+  color: #2e8b58;
 }
 
 .pm-def-grid {
