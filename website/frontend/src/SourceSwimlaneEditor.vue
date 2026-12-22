@@ -1,12 +1,15 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { ArrowLeft, ArrowRight, Download, Plus, RotateCcw, Trash2 } from 'lucide-vue-next'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ArrowLeft, ArrowRight, Download, GitBranch, Plus, RotateCcw, Trash2 } from 'lucide-vue-next'
 import type { FlowDoc, FlowEdge, FlowLane, FlowNode } from './processModel'
+
+type NodeKind = 'task' | 'gateway' | 'start' | 'end' | 'event'
 
 const props = defineProps<{
   initialFlow?: FlowDoc | null
   starterFlow?: FlowDoc | null
   title?: string
+  active?: boolean
 }>()
 
 const emit = defineEmits<{ change: [flow: FlowDoc] }>()
@@ -20,12 +23,29 @@ interface EditorNode {
   id: string
   name: string
   laneId: string
+  type: NodeKind
 }
 
-const NODE_W = 168
-const NODE_H = 52
-const NODE_GAP = 44
-const LANE_H = 104
+interface EditorEdge {
+  id: string
+  from: string
+  to: string
+  label: string
+}
+
+const NODE_KIND_OPTIONS: { value: NodeKind; label: string; defaultName: string }[] = [
+  { value: 'task', label: '任务', defaultName: '新任务' },
+  { value: 'gateway', label: '判断（网关）', defaultName: '条件判断' },
+  { value: 'start', label: '起点', defaultName: '开始' },
+  { value: 'end', label: '终点', defaultName: '新终点' },
+  { value: 'event', label: '事件', defaultName: '事件' },
+]
+const NODE_KIND_MAP = new Map(NODE_KIND_OPTIONS.map((option) => [option.value, option]))
+
+const NODE_W = 176
+const NODE_H = 56
+const NODE_GAP = 36
+const LANE_H = 112
 const TOP = 18
 const BOTTOM = 18
 const LABEL_W = 128
@@ -33,8 +53,14 @@ const LEFT = LABEL_W + 28
 
 const lanes = ref<EditorLane[]>([])
 const nodes = ref<EditorNode[]>([])
-const selectedId = ref('')
+const edges = ref<EditorEdge[]>([])
+const selectedNodeId = ref('')
+const selectedEdgeId = ref('')
+const connectFromId = ref('')
+const editorMessage = ref('')
 const svgRef = ref<SVGSVGElement>()
+const canvasWrap = ref<HTMLElement>()
+const zoom = ref(1)
 const dragId = ref('')
 const dragPreview = ref<{ x: number; y: number; laneIndex: number; target: number } | null>(null)
 let sequence = 0
@@ -42,6 +68,17 @@ let sequence = 0
 function uid(prefix: string): string {
   sequence += 1
   return `${prefix}-${Date.now().toString(36)}-${sequence}`
+}
+
+function normalizeKind(value: unknown): NodeKind {
+  const t = String(value || 'task').toLowerCase()
+  if (t === 'start' || t === 'end' || t === 'event' || t === 'task') return t
+  if (t === 'gateway' || t === 'decision') return 'gateway'
+  return 'task'
+}
+
+function kindOption(kind: NodeKind) {
+  return NODE_KIND_MAP.get(kind) || NODE_KIND_MAP.get('task')!
 }
 
 function loadFrom(flow: FlowDoc | null | undefined) {
@@ -52,48 +89,123 @@ function loadFrom(flow: FlowDoc | null | undefined) {
       }))
     : [{ id: uid('lane'), name: '主责角色' }]
   const laneIds = new Set(inputLanes.map((lane) => lane.id))
-  const seen = new Set<string>()
-  const inputNodes = (Array.isArray(flow?.nodes) ? flow.nodes : []).map((node, index) => {
-    let id = String(node.id || uid('node'))
-    while (seen.has(id)) id = uid('node')
-    seen.add(id)
+  const usedNodeIds = new Set<string>()
+  const idMap = new Map<string, string>()
+  const rawNodes = Array.isArray(flow?.nodes) ? flow.nodes : []
+  const nextNodes: EditorNode[] = rawNodes.map((node, index) => {
+    const originalId = String(node.id || uid('node'))
+    let id = originalId
+    while (usedNodeIds.has(id)) id = uid('node')
+    if (!idMap.has(originalId)) idMap.set(originalId, id)
+    usedNodeIds.add(id)
     return {
       id,
       name: String(node.name || ''),
+      type: normalizeKind(node.type),
       laneId: laneIds.has(String(node.laneId)) ? String(node.laneId) : inputLanes[index % inputLanes.length].id,
     }
   })
+  const usedEdgeIds = new Set<string>()
+  const nextEdges: EditorEdge[] = []
+  for (const raw of Array.isArray(flow?.edges) ? flow.edges : []) {
+    const from = idMap.get(String(raw.from)) ?? String(raw.from)
+    const to = idMap.get(String(raw.to)) ?? String(raw.to)
+    if (!usedNodeIds.has(from) || !usedNodeIds.has(to) || from === to) continue
+    let id = String(raw.id || uid('edge'))
+    while (usedEdgeIds.has(id)) id = uid('edge')
+    usedEdgeIds.add(id)
+    nextEdges.push({ id, from, to, label: String(raw.label || '') })
+  }
   lanes.value = inputLanes
-  nodes.value = inputNodes
-  selectedId.value = inputNodes[0]?.id || ''
+  nodes.value = nextNodes
+  edges.value = nextEdges
+  selectedNodeId.value = nextNodes[0]?.id || ''
+  selectedEdgeId.value = ''
+  connectFromId.value = ''
+  editorMessage.value = ''
   dragId.value = ''
   dragPreview.value = null
 }
 
 loadFrom(props.initialFlow)
 
-const nodeLayouts = computed(() =>
+function wrapRows(text: string, maxChars: number, maxRows: number): string[] {
+  const rows: string[] = []
+  const clean = text.trim()
+  for (let i = 0; i < clean.length && rows.length < maxRows; i += maxChars) rows.push(clean.slice(i, i + maxChars))
+  if (clean.length > maxChars * maxRows && rows.length) rows[rows.length - 1] = `${rows[rows.length - 1].slice(0, Math.max(1, maxChars - 1))}…`
+  return rows.length ? rows : ['未命名']
+}
+
+interface NodeLayoutItem {
+  id: string
+  index: number
+  laneIndex: number
+  kind: NodeKind
+  text: string
+  rows: string[]
+  slotX: number
+  slotY: number
+  shapeCenterX: number
+  shapeCenterY: number
+  shapeW: number
+  shapeH: number
+  centerY: number
+  portLeft: number
+  portRight: number
+  labelX: number
+  labelY: number
+  labelAnchor: 'start' | 'middle'
+  labelSize: number
+}
+
+const nodeLayouts = computed<NodeLayoutItem[]>(() =>
   nodes.value.map((node, index) => {
+    const kind = node.type
     const laneIndex = Math.max(0, lanes.value.findIndex((lane) => lane.id === node.laneId))
-    const text = node.name.trim() || `步骤${index + 1}`
-    const rows: string[] = []
-    for (let i = 0; i < text.length && rows.length < 2; i += 10) rows.push(text.slice(i, i + 10))
-    if (text.length > 20 && rows.length === 2) rows[1] = `${rows[1].slice(0, 9)}…`
+    const slotX = LEFT + index * (NODE_W + NODE_GAP)
+    const slotY = TOP + laneIndex * LANE_H + (LANE_H - NODE_H) / 2
+    const shapeCenterX = kind === 'task' || kind === 'gateway' ? NODE_W / 2 : 27
+    const shapeCenterY = NODE_H / 2
+    const shapeW = kind === 'task' ? NODE_W : kind === 'gateway' ? 112 : kind === 'event' ? 32 : 36
+    const shapeH = kind === 'task' ? NODE_H : kind === 'gateway' ? 50 : kind === 'event' ? 32 : 36
+    const text = node.name.trim() || kindOption(kind).defaultName
+    const rows = kind === 'task'
+      ? wrapRows(text, 10, 2)
+      : kind === 'gateway'
+        ? wrapRows(text, 6, 2)
+        : wrapRows(text, 10, 1)
+    const labelX = kind === 'task' || kind === 'gateway' ? slotX + shapeCenterX : slotX + 51
+    const labelY = kind === 'task' || kind === 'gateway'
+      ? slotY + shapeCenterY + 4
+      : slotY + shapeCenterY + 4
     return {
       id: node.id,
       index,
       laneIndex,
+      kind,
       text,
-      rows: rows.length ? rows : ['未命名步骤'],
-      x: LEFT + index * (NODE_W + NODE_GAP),
-      y: TOP + laneIndex * LANE_H + (LANE_H - NODE_H) / 2,
+      rows,
+      slotX,
+      slotY,
+      shapeCenterX,
+      shapeCenterY,
+      shapeW,
+      shapeH,
+      centerY: slotY + shapeCenterY,
+      portLeft: slotX + shapeCenterX - shapeW / 2,
+      portRight: slotX + shapeCenterX + shapeW / 2,
+      labelX,
+      labelY,
+      labelAnchor: kind === 'task' || kind === 'gateway' ? 'middle' : 'start',
+      labelSize: kind === 'gateway' ? 10.5 : 12.5,
     }
   }),
 )
 
 const flow = computed<FlowDoc>(() => {
   const count = Math.max(1, nodeLayouts.value.length)
-  const width = Math.max(920, LEFT + count * (NODE_W + NODE_GAP) - NODE_GAP + 32)
+  const width = Math.max(960, LEFT + count * (NODE_W + NODE_GAP) - NODE_GAP + 32)
   const height = TOP + Math.max(1, lanes.value.length) * LANE_H + BOTTOM
   const laneOut: FlowLane[] = lanes.value.map((lane, index) => ({
     id: lane.id,
@@ -107,22 +219,26 @@ const flow = computed<FlowDoc>(() => {
   }))
   const nodeOut: FlowNode[] = nodeLayouts.value.map((item) => ({
     id: item.id,
-    type: 'task',
+    type: item.kind,
     name: item.text,
-    x: item.x,
-    y: item.y,
-    w: NODE_W,
-    h: NODE_H,
-    shape: 'round',
+    x: item.slotX + item.shapeCenterX - item.shapeW / 2,
+    y: item.slotY + item.shapeCenterY - item.shapeH / 2,
+    w: item.shapeW,
+    h: item.shapeH,
+    shape: item.kind === 'task' ? 'round' : item.kind === 'gateway' ? 'diamond' : 'circle',
     laneId: lanes.value[item.laneIndex]?.id || lanes.value[0]?.id,
   }))
-  const edgeOut: FlowEdge[] = nodeOut.slice(1).map((node, index) => ({
-    id: `draw-edge-${index + 1}`,
-    from: nodeOut[index].id,
-    to: node.id,
-    arrowEnd: true,
-    type: 'sequence',
-  }))
+  const validIds = new Set(nodeOut.map((node) => node.id))
+  const edgeOut: FlowEdge[] = edges.value
+    .filter((edge) => validIds.has(edge.from) && validIds.has(edge.to) && edge.from !== edge.to)
+    .map((edge, index) => ({
+      id: edge.id || `draw-edge-${index + 1}`,
+      from: edge.from,
+      to: edge.to,
+      arrowEnd: true,
+      type: 'sequence',
+      ...(edge.label.trim() ? { label: edge.label.trim() } : {}),
+    }))
   return {
     title: props.title?.trim() || '源泳道图',
     width,
@@ -135,23 +251,58 @@ const flow = computed<FlowDoc>(() => {
 })
 
 const edgePaths = computed(() => {
-  const items = nodeLayouts.value
-  return items.slice(1).map((to, index) => {
-    const from = items[index]
-    const x1 = from.x + NODE_W
-    const y1 = from.y + NODE_H / 2
-    const x2 = to.x
-    const y2 = to.y + NODE_H / 2
+  const byId = new Map(nodeLayouts.value.map((item) => [item.id, item]))
+  const result: { id: string; d: string; labelX: number; labelY: number; label: string }[] = []
+  for (const edge of edges.value) {
+    const from = byId.get(edge.from)
+    const to = byId.get(edge.to)
+    if (!from || !to) continue
+    const x1 = from.portRight
+    const y1 = from.centerY
+    const x2 = to.portLeft
+    const y2 = to.centerY
     const midX = x1 + (x2 - x1) / 2
-    return { id: `${from.id}-${to.id}`, d: `M ${x1} ${y1} H ${midX} V ${y2} H ${x2}` }
-  })
+    result.push({
+      id: edge.id,
+      d: `M ${x1} ${y1} H ${midX} V ${y2} H ${x2}`,
+      labelX: midX,
+      labelY: (y1 + y2) / 2 - 5,
+      label: edge.label.trim(),
+    })
+  }
+  return result
 })
 
-const selectedNode = computed(() => nodes.value.find((node) => node.id === selectedId.value) || null)
-const selectedIndex = computed(() => nodes.value.findIndex((node) => node.id === selectedId.value))
+const selectedNode = computed(() => nodes.value.find((node) => node.id === selectedNodeId.value) || null)
+const selectedEdge = computed(() => edges.value.find((edge) => edge.id === selectedEdgeId.value) || null)
+const selectedIndex = computed(() => nodes.value.findIndex((node) => node.id === selectedNodeId.value))
+const connectFromNode = computed(() => nodes.value.find((node) => node.id === connectFromId.value) || null)
+
+function nodeName(id: string): string {
+  const node = nodes.value.find((item) => item.id === id)
+  return node?.name.trim() || '未命名节点'
+}
+
+function nodeFill(kind: NodeKind): string {
+  if (kind === 'start') return '#e8f6ef'
+  if (kind === 'end') return '#fdeeee'
+  if (kind === 'gateway') return '#fff5dc'
+  if (kind === 'event') return '#eef2f8'
+  return '#ffffff'
+}
 
 function selectNode(id: string) {
-  selectedId.value = id
+  selectedNodeId.value = id
+  selectedEdgeId.value = ''
+  connectFromId.value = ''
+  editorMessage.value = ''
+}
+
+function selectEdge(id: string) {
+  selectedEdgeId.value = id
+  selectedNodeId.value = ''
+  connectFromId.value = ''
+  editorMessage.value = ''
 }
 
 function addLane() {
@@ -165,19 +316,35 @@ function removeLane(id: string) {
   for (const node of nodes.value) if (node.laneId === id) node.laneId = fallback
 }
 
-function addNode() {
+function addNode(kind: NodeKind) {
   const laneId = selectedNode.value?.laneId || lanes.value[0]?.id
   if (!laneId) return
-  const node: EditorNode = { id: uid('node'), name: `步骤${nodes.value.length + 1}`, laneId }
+  const node: EditorNode = { id: uid('node'), name: kindOption(kind).defaultName, laneId, type: kind }
   nodes.value.push(node)
-  selectedId.value = node.id
+  selectedNodeId.value = node.id
+  selectedEdgeId.value = ''
+  connectFromId.value = ''
+  editorMessage.value = ''
 }
 
 function removeNode(id: string) {
   const index = nodes.value.findIndex((node) => node.id === id)
   if (index < 0) return
   nodes.value = nodes.value.filter((node) => node.id !== id)
-  if (selectedId.value === id) selectedId.value = nodes.value[Math.min(index, nodes.value.length - 1)]?.id || ''
+  edges.value = edges.value.filter((edge) => edge.from !== id && edge.to !== id)
+  if (connectFromId.value === id) connectFromId.value = ''
+  if (selectedNodeId.value === id) selectedNodeId.value = nodes.value[Math.min(index, nodes.value.length - 1)]?.id || ''
+  if (selectedEdgeId.value && !edges.value.some((edge) => edge.id === selectedEdgeId.value)) selectedEdgeId.value = ''
+}
+
+function removeEdge(id: string) {
+  edges.value = edges.value.filter((edge) => edge.id !== id)
+  if (selectedEdgeId.value === id) selectedEdgeId.value = ''
+}
+
+function deleteSelection() {
+  if (selectedEdgeId.value) removeEdge(selectedEdgeId.value)
+  else if (selectedNodeId.value) removeNode(selectedNodeId.value)
 }
 
 function moveSelected(offset: number) {
@@ -189,26 +356,80 @@ function moveSelected(offset: number) {
   nodes.value = next
 }
 
+function beginConnect() {
+  if (!selectedNodeId.value) return
+  connectFromId.value = selectedNodeId.value
+  selectedEdgeId.value = ''
+  editorMessage.value = ''
+}
+
+function cancelConnect() {
+  connectFromId.value = ''
+  editorMessage.value = ''
+}
+
+function addEdge(fromId: string, toId: string) {
+  if (fromId === toId) return
+  if (edges.value.some((edge) => edge.from === fromId && edge.to === toId)) {
+    connectFromId.value = ''
+    editorMessage.value = '这两个节点之间已有同向连线，已取消本次连线。'
+    return
+  }
+  const edge: EditorEdge = { id: uid('edge'), from: fromId, to: toId, label: '' }
+  edges.value = [...edges.value, edge]
+  connectFromId.value = ''
+  selectedNodeId.value = ''
+  selectedEdgeId.value = edge.id
+  editorMessage.value = ''
+}
+
 function loadStarter() {
-  if (props.starterFlow) loadFrom(props.starterFlow)
+  if (props.starterFlow) {
+    loadFrom(props.starterFlow)
+    void nextTick(fitWidthIfNeeded)
+  }
 }
 
 function clearAll() {
   loadFrom(null)
+  void nextTick(() => { zoom.value = 1 })
+}
+
+function setZoom(value: number) {
+  zoom.value = Math.max(0.2, Math.min(1.6, Math.round(value * 100) / 100))
+}
+
+function fitWidth() {
+  const wrap = canvasWrap.value
+  if (!wrap) return
+  setZoom((wrap.clientWidth - 28) / flow.value.width)
+}
+
+function fitWidthIfNeeded() {
+  const wrap = canvasWrap.value
+  if (wrap && flow.value.width * zoom.value > wrap.clientWidth - 28) fitWidth()
 }
 
 function nodeTransform(id: string): string {
   const item = nodeLayouts.value.find((node) => node.id === id)
   if (!item) return ''
   if (dragId.value === id && dragPreview.value) {
-    return `translate(${dragPreview.value.x - NODE_W / 2} ${dragPreview.value.y - NODE_H / 2})`
+    return `translate(${dragPreview.value.x - item.shapeCenterX} ${dragPreview.value.y - item.shapeCenterY})`
   }
-  return `translate(${item.x} ${item.y})`
+  return `translate(${item.slotX} ${item.slotY})`
 }
 
-function startDrag(id: string, event: PointerEvent) {
+function onNodePointerDown(id: string, event: PointerEvent) {
   if (event.button !== 0 && event.pointerType === 'mouse') return
-  selectNode(id)
+  if (connectFromId.value) {
+    if (connectFromId.value !== id) addEdge(connectFromId.value, id)
+    else editorMessage.value = '请点击另一个节点作为连线目标。'
+    event.preventDefault()
+    return
+  }
+  selectedNodeId.value = id
+  selectedEdgeId.value = ''
+  editorMessage.value = ''
   dragId.value = id
   dragPreview.value = null
   try {
@@ -222,8 +443,9 @@ function startDrag(id: string, event: PointerEvent) {
 function onPointerMove(event: PointerEvent) {
   if (!dragId.value || !svgRef.value) return
   const rect = svgRef.value.getBoundingClientRect()
-  const x = event.clientX - rect.left
-  const y = event.clientY - rect.top
+  const scale = flow.value.width ? rect.width / flow.value.width : 1
+  const x = (event.clientX - rect.left) / scale
+  const y = (event.clientY - rect.top) / scale
   dragPreview.value = {
     x,
     y,
@@ -243,8 +465,7 @@ function onPointerUp() {
   const moved: EditorNode = { ...nodes.value[fromIndex], laneId: lanes.value[preview.laneIndex]?.id || nodes.value[fromIndex].laneId }
   const next = nodes.value.filter((node) => node.id !== id)
   next.splice(Math.max(0, Math.min(next.length, preview.target)), 0, moved)
-  const laneChanged = moved.laneId !== nodes.value[fromIndex].laneId
-  if (laneChanged || preview.target !== fromIndex) nodes.value = next
+  if (moved.laneId !== nodes.value[fromIndex].laneId || preview.target !== fromIndex) nodes.value = next
 }
 
 function exportJson() {
@@ -263,26 +484,77 @@ function exportJson() {
   URL.revokeObjectURL(url)
 }
 
-watch([lanes, nodes], () => emit('change', flow.value), { deep: true })
+function isTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  if (!el) return false
+  return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (!props.active) return
+  if (event.key === 'Escape' && connectFromId.value) {
+    event.preventDefault()
+    event.stopPropagation()
+    cancelConnect()
+    return
+  }
+  if ((event.key === 'Delete' || event.key === 'Backspace') && !isTypingTarget(event.target)) {
+    if (selectedNodeId.value || selectedEdgeId.value) {
+      event.preventDefault()
+      event.stopPropagation()
+      deleteSelection()
+    }
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown, true)
+  void nextTick(fitWidthIfNeeded)
+})
+onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
+
+watch([lanes, nodes, edges], () => emit('change', flow.value), { deep: true })
 </script>
 
 <template>
   <div class="swe">
     <div class="swe-toolbar">
-      <button type="button" class="button" @click="addNode"><Plus :size="14" />添加步骤</button>
+      <span class="swe-tool-label">添加</span>
+      <button type="button" class="swe-palette" title="添加任务节点" @click="addNode('task')"><Plus :size="13" />任务</button>
+      <button type="button" class="swe-palette" title="添加判断（网关）节点" @click="addNode('gateway')"><Plus :size="13" />判断</button>
+      <button type="button" class="swe-palette is-start" title="添加起点" @click="addNode('start')"><Plus :size="13" />起点</button>
+      <button type="button" class="swe-palette is-end" title="添加终点" @click="addNode('end')"><Plus :size="13" />终点</button>
+      <span class="swe-tool-sep" aria-hidden="true"></span>
       <button type="button" class="button" @click="addLane"><Plus :size="14" />添加泳道</button>
       <button type="button" class="button" :disabled="!starterFlow" @click="loadStarter"><RotateCcw :size="14" />载入结构泳道图</button>
+      <button type="button" class="button" :disabled="!selectedNodeId && !selectedEdgeId" title="删除选中的节点或连线（Delete）" @click="deleteSelection">
+        <Trash2 :size="14" />删除选中
+      </button>
       <button type="button" class="button" @click="clearAll">清空</button>
       <button type="button" class="button" @click="exportJson"><Download :size="14" />导出 JSON</button>
-      <span class="swe-count">{{ lanes.length }} 条泳道 · {{ nodes.length }} 个步骤</span>
+      <span class="swe-zoom" role="group" aria-label="画布缩放">
+        <button type="button" title="缩小画布" aria-label="缩小画布" @click="setZoom(zoom - 0.1)">−</button>
+        <b>{{ Math.round(zoom * 100) }}%</b>
+        <button type="button" title="放大画布" aria-label="放大画布" @click="setZoom(zoom + 0.1)">＋</button>
+        <button type="button" class="swe-zoom-fit" @click="fitWidth">适应宽度</button>
+      </span>
+      <span class="swe-count">{{ lanes.length }} 条泳道 · {{ nodes.length }} 个节点 · {{ edges.length }} 条连线</span>
     </div>
+    <div v-if="connectFromId" class="swe-connect-banner" role="status">
+      <GitBranch :size="14" aria-hidden="true" />
+      <span>正在从「{{ nodeName(connectFromId) }}」连线：点击画布中的目标节点完成</span>
+      <button type="button" class="link" @click="cancelConnect">取消连线（Esc）</button>
+    </div>
+    <p v-if="editorMessage" class="swe-message" role="status">{{ editorMessage }}</p>
     <div class="swe-body">
-      <div class="swe-canvas-wrap">
+      <div ref="canvasWrap" class="swe-canvas-wrap">
         <svg
           ref="svgRef"
           class="swe-canvas"
+          :class="{ 'is-connecting': !!connectFromId }"
           :width="flow.width"
           :height="flow.height"
+          :style="{ width: `${flow.width * zoom}px`, height: `${flow.height * zoom}px` }"
           :viewBox="`0 0 ${flow.width} ${flow.height}`"
           role="img"
           aria-label="直接绘制源泳道图"
@@ -293,6 +565,9 @@ watch([lanes, nodes], () => emit('change', flow.value), { deep: true })
           <defs>
             <marker id="swe-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
               <path d="M0 0 L10 5 L0 10 Z" fill="#65758b" />
+            </marker>
+            <marker id="swe-arrow-selected" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0 0 L10 5 L0 10 Z" fill="#c95a16" />
             </marker>
           </defs>
           <rect x="0" y="0" :width="flow.width" :height="flow.height" fill="#ffffff" />
@@ -311,33 +586,71 @@ watch([lanes, nodes], () => emit('change', flow.value), { deep: true })
               {{ lane.name.length > 8 ? `${lane.name.slice(0, 7)}…` : lane.name }}
             </text>
           </g>
-          <path
-            v-for="edge in edgePaths"
-            :key="edge.id"
-            :d="edge.d"
-            fill="none"
-            stroke="#65758b"
-            stroke-width="1.5"
-            marker-end="url(#swe-arrow)"
-          />
+          <g v-for="edge in edgePaths" :key="`line-${edge.id}`">
+            <path
+              :d="edge.d"
+              fill="none"
+              :stroke="edge.id === selectedEdgeId ? '#c95a16' : '#65758b'"
+              :stroke-width="edge.id === selectedEdgeId ? 2.2 : 1.5"
+              :marker-end="edge.id === selectedEdgeId ? 'url(#swe-arrow-selected)' : 'url(#swe-arrow)'"
+              pointer-events="none"
+            />
+            <text
+              v-if="edge.label"
+              :x="edge.labelX"
+              :y="edge.labelY"
+              text-anchor="middle"
+              font-size="10.5"
+              fill="#4d6079"
+              pointer-events="none"
+            >{{ edge.label }}</text>
+            <path :d="edge.d" class="swe-edge-hit" @pointerdown.stop="selectEdge(edge.id)" />
+          </g>
           <g
             v-for="item in nodeLayouts"
             :key="item.id"
             class="swe-node"
-            :class="{ 'is-selected': item.id === selectedId, 'is-dragging': item.id === dragId }"
+            :class="[
+              `kind-${item.kind}`,
+              { 'is-selected': item.id === selectedNodeId, 'is-dragging': item.id === dragId, 'is-connect-target': !!connectFromId },
+            ]"
             :transform="nodeTransform(item.id)"
-            @pointerdown.stop="startDrag(item.id, $event)"
+            @pointerdown.stop="onNodePointerDown(item.id, $event)"
           >
-            <rect :width="NODE_W" :height="NODE_H" rx="9" :fill="item.id === selectedId ? '#fff4ed' : '#ffffff'" :stroke="item.id === selectedId ? '#c95a16' : '#b9c6d8'" stroke-width="1.5" />
+            <rect
+              v-if="item.kind === 'task'"
+              :width="item.shapeW"
+              :height="item.shapeH"
+              rx="10"
+              :fill="nodeFill(item.kind)"
+              :stroke="item.id === selectedNodeId ? '#c95a16' : '#9fb2c8'"
+              :stroke-width="item.id === selectedNodeId ? 2 : 1.4"
+            />
+            <polygon
+              v-else-if="item.kind === 'gateway'"
+              :points="`${item.shapeCenterX},${item.shapeCenterY - item.shapeH / 2} ${item.shapeCenterX + item.shapeW / 2},${item.shapeCenterY} ${item.shapeCenterX},${item.shapeCenterY + item.shapeH / 2} ${item.shapeCenterX - item.shapeW / 2},${item.shapeCenterY}`"
+              :fill="nodeFill(item.kind)"
+              :stroke="item.id === selectedNodeId ? '#c95a16' : '#c8a24a'"
+              :stroke-width="item.id === selectedNodeId ? 2 : 1.4"
+            />
+            <circle
+              v-else
+              :cx="item.shapeCenterX"
+              :cy="item.shapeCenterY"
+              :r="item.shapeW / 2"
+              :fill="nodeFill(item.kind)"
+              :stroke="item.id === selectedNodeId ? '#c95a16' : item.kind === 'end' ? '#c67878' : item.kind === 'start' ? '#4f9e7d' : '#8fa2b8'"
+              :stroke-width="item.id === selectedNodeId ? 2.4 : 1.6"
+            />
             <text
               v-for="(row, i) in item.rows"
-              :key="i"
-              :x="NODE_W / 2"
-              :y="NODE_H / 2 + (i - (item.rows.length - 1) / 2) * 16 + 4"
-              text-anchor="middle"
-              font-size="12.5"
-              :font-weight="item.id === selectedId ? 700 : 500"
-              fill="#243142"
+              :key="`${item.id}-row-${i}`"
+              :x="item.kind === 'task' || item.kind === 'gateway' ? item.shapeCenterX : item.shapeCenterX + item.shapeW / 2 + 9"
+              :y="item.kind === 'task' || item.kind === 'gateway' ? item.shapeCenterY + 4 + (i - (item.rows.length - 1) / 2) * 15 : item.shapeCenterY + 4"
+              :text-anchor="item.labelAnchor"
+              :font-size="item.labelSize"
+              :font-weight="item.id === selectedNodeId ? 700 : 500"
+              :fill="item.kind === 'start' ? '#246347' : item.kind === 'end' ? '#8a3333' : '#243142'"
             >
               {{ row }}
             </text>
@@ -358,26 +671,48 @@ watch([lanes, nodes], () => emit('change', flow.value), { deep: true })
           </div>
         </div>
         <div class="swe-side-block">
-          <div class="swe-side-head"><strong>步骤（{{ nodes.length }}）</strong><button type="button" class="link" @click="addNode">＋添加</button></div>
+          <div class="swe-side-head"><strong>节点与连线</strong></div>
           <div class="swe-step-list">
             <button
               v-for="(node, index) in nodes"
               :key="node.id"
               type="button"
               class="swe-step-item"
-              :class="{ 'is-selected': node.id === selectedId }"
+              :class="{ 'is-selected': node.id === selectedNodeId }"
               @click="selectNode(node.id)"
             >
-              <em>{{ index + 1 }}</em><span>{{ node.name.trim() || `步骤${index + 1}` }}</span>
+              <em :class="`kind-${node.type}`">{{ kindOption(node.type).label.slice(0, 1) }}</em>
+              <span>{{ node.name.trim() || kindOption(node.type).defaultName }}</span>
+              <small>{{ index + 1 }}</small>
             </button>
-            <p v-if="!nodes.length" class="swe-empty">暂无步骤。点击「添加步骤」开始；也可先载入结构泳道图作为底稿。</p>
+            <p v-if="!nodes.length" class="swe-empty">暂无节点。可从上方工具栏添加任务、判断、起点或终点；也可先载入结构泳道图作为底稿。</p>
+            <template v-if="edges.length">
+              <div class="swe-subhead">连线（{{ edges.length }}）</div>
+              <button
+                v-for="edge in edges"
+                :key="edge.id"
+                type="button"
+                class="swe-step-item swe-edge-item"
+                :class="{ 'is-selected': edge.id === selectedEdgeId }"
+                @click="selectEdge(edge.id)"
+              >
+                <GitBranch :size="12" aria-hidden="true" />
+                <span>{{ nodeName(edge.from) }} → {{ nodeName(edge.to) }}</span>
+              </button>
+            </template>
           </div>
         </div>
         <div v-if="selectedNode" class="swe-side-block">
-          <div class="swe-side-head"><strong>选中步骤</strong><span class="swe-muted">#{{ selectedIndex + 1 }}</span></div>
+          <div class="swe-side-head"><strong>选中节点</strong><span class="swe-muted">{{ kindOption(selectedNode.type).label }}</span></div>
           <label class="swe-field">
-            <span>步骤名称</span>
-            <input v-model="selectedNode.name" maxlength="40" placeholder="输入步骤名称" />
+            <span>节点名称</span>
+            <input v-model="selectedNode.name" maxlength="40" placeholder="输入节点名称" />
+          </label>
+          <label class="swe-field">
+            <span>节点类型</span>
+            <select v-model="selectedNode.type">
+              <option v-for="option in NODE_KIND_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
+            </select>
           </label>
           <label class="swe-field">
             <span>所属泳道</span>
@@ -388,42 +723,77 @@ watch([lanes, nodes], () => emit('change', flow.value), { deep: true })
           <div class="swe-move-row">
             <button type="button" class="button" :disabled="selectedIndex <= 0" @click="moveSelected(-1)"><ArrowLeft :size="13" />左移</button>
             <button type="button" class="button" :disabled="selectedIndex >= nodes.length - 1" @click="moveSelected(1)">右移<ArrowRight :size="13" /></button>
-            <button type="button" class="button swe-danger" @click="removeNode(selectedNode.id)"><Trash2 :size="13" />删除</button>
+            <button type="button" class="button" :disabled="!selectedNode" @click="beginConnect"><GitBranch :size="13" />连线</button>
+            <button type="button" class="button swe-danger" @click="deleteSelection"><Trash2 :size="13" />删除</button>
           </div>
         </div>
-        <p class="swe-tip">在画布上拖动节点可调整所属泳道和步骤顺序；步骤按从左到右自动顺序连线。保存前至少需要 2 个步骤。</p>
+        <div v-else-if="selectedEdge" class="swe-side-block">
+          <div class="swe-side-head"><strong>选中连线</strong><span class="swe-muted">连线</span></div>
+          <p class="swe-edge-info">{{ nodeName(selectedEdge.from) }} → {{ nodeName(selectedEdge.to) }}</p>
+          <label class="swe-field">
+            <span>连线标签（可留空）</span>
+            <input v-model="selectedEdge.label" maxlength="40" placeholder="如：是 / 否 / 条件" />
+          </label>
+          <div class="swe-move-row">
+            <button type="button" class="button swe-danger" @click="deleteSelection"><Trash2 :size="13" />删除连线</button>
+          </div>
+        </div>
+        <p class="swe-tip">选中节点后点「连线」，再点画布中的目标节点即可创建连线；选中节点或连线可按 Delete 删除。拖动节点可调整所属泳道和顺序；“载入结构泳道图”会重置当前绘制内容。</p>
       </aside>
     </div>
   </div>
 </template>
 
 <style scoped>
-.swe { display: grid; gap: 10px; min-width: 0; }
-.swe-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.swe-toolbar .button { min-height: 30px; padding: 4px 10px; font-size: 12.5px; }
-.swe-count { margin-left: auto; color: var(--muted); font-size: 12px; }
-.swe-body { display: grid; grid-template-columns: minmax(0, 1fr) 248px; gap: 12px; min-width: 0; align-items: start; }
-.swe-canvas-wrap { border: 1px solid var(--line); border-radius: 10px; overflow: auto; max-height: 54vh; background: #fff; min-width: 0; }
+.swe { display: grid; gap: 8px; min-width: 0; }
+.swe-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.swe-tool-label { color: var(--muted); font-size: 11.5px; }
+.swe-toolbar .button { min-height: 30px; padding: 4px 9px; font-size: 12px; }
+.swe-tool-sep { width: 1px; height: 20px; margin: 0 2px; background: #dbe3ee; }
+.swe-zoom { display: inline-flex; align-items: center; gap: 1px; height: 28px; padding: 0 5px; border: 1px solid #d6e0ec; border-radius: 6px; color: #53657c; font-size: 11.5px; }
+.swe-zoom button { display: inline-grid; place-items: center; min-width: 21px; height: 21px; padding: 0 4px; border: 0; border-radius: 4px; background: none; color: #53657c; font: inherit; font-size: 13px; cursor: pointer; }
+.swe-zoom button:hover { background: #eef4fb; color: #2f5c8a; }
+.swe-zoom b { min-width: 36px; text-align: center; font-weight: 600; font-variant-numeric: tabular-nums; }
+.swe-zoom .swe-zoom-fit { width: auto; padding: 0 6px; font-size: 11px; }
+.swe-palette { display: inline-flex; align-items: center; gap: 2px; min-height: 30px; padding: 4px 8px; border: 1px solid #d6e0ec; border-radius: 6px; background: #fff; color: #3d4f64; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.swe-palette:hover { border-color: #e0a26c; background: #fff8f1; color: #9b4a12; }
+.swe-palette.is-start { border-color: #bfe0d1; color: #256749; }
+.swe-palette.is-end { border-color: #efc5c5; color: #8f3333; }
+.swe-count { margin-left: auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.swe-connect-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid #bfd9f0; border-radius: 7px; background: #f1f8ff; color: #2c5d8d; font-size: 12px; }
+.swe-connect-banner .link { font-size: 12px; }
+.swe-message { margin: 0; padding: 5px 9px; border: 1px solid #e5d2a6; border-radius: 6px; background: #fffaf0; color: #72591f; font-size: 12px; }
+.swe-body { display: grid; grid-template-columns: minmax(0, 1fr) 256px; gap: 12px; min-width: 0; align-items: start; }
+.swe-canvas-wrap { border: 1px solid var(--line); border-radius: 10px; overflow: auto; max-height: calc(100vh - 300px); background: #fff; min-width: 0; }
 .swe-canvas { display: block; touch-action: none; user-select: none; font-family: var(--font-sans); }
+.swe-canvas.is-connecting .swe-node { cursor: crosshair; }
 .swe-node { cursor: grab; }
-.swe-node.is-dragging { cursor: grabbing; opacity: .85; }
-.swe-side { display: grid; gap: 10px; align-content: start; min-width: 0; max-height: 58vh; overflow: auto; padding-right: 2px; }
+.swe-node.is-dragging { cursor: grabbing; opacity: .82; }
+.swe-edge-hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; pointer-events: stroke; }
+.swe-side { display: grid; gap: 10px; align-content: start; min-width: 0; max-height: calc(100vh - 280px); overflow: auto; padding-right: 2px; }
 .swe-side-block { display: grid; gap: 7px; padding: 9px; border: 1px solid var(--line); border-radius: 9px; background: #fbfcfe; min-width: 0; }
 .swe-side-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; }
 .swe-side-head .link { font-size: 12px; }
-.swe-lane-list, .swe-step-list { display: grid; gap: 5px; max-height: 170px; overflow: auto; }
+.swe-lane-list, .swe-step-list { display: grid; gap: 5px; max-height: 172px; overflow: auto; }
 .swe-lane-row { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .swe-lane-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; }
 .swe-lane-row input { flex: 1; min-width: 0; height: 27px; padding: 2px 6px; border: 1px solid #dbe2eb; border-radius: 5px; font-size: 12.5px; }
 .swe-icon-btn { flex: none; display: inline-grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: 4px; background: none; color: #8a95a5; cursor: pointer; padding: 0; }
 .swe-icon-btn:hover:not(:disabled) { background: #fdeaea; color: #b00000; }
 .swe-icon-btn:disabled { opacity: .3; cursor: default; }
-.swe-step-list { max-height: 190px; }
 .swe-step-item { display: flex; align-items: center; gap: 7px; width: 100%; min-height: 28px; padding: 3px 6px; border: 1px solid transparent; border-radius: 5px; background: none; font: inherit; font-size: 12.5px; text-align: left; color: #39485a; cursor: pointer; }
 .swe-step-item:hover { background: #f1f5fa; }
 .swe-step-item.is-selected { background: #fff3e8; border-color: #efc4a3; color: #a53f08; font-weight: 600; }
-.swe-step-item em { flex: none; display: inline-grid; place-items: center; width: 19px; height: 19px; border-radius: 50%; background: #e8eef6; font-style: normal; font-size: 11px; color: #52657d; }
-.swe-step-item span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.swe-step-item em { flex: none; display: inline-grid; place-items: center; width: 21px; height: 21px; border-radius: 50%; background: #e8eef6; font-style: normal; font-size: 10.5px; color: #52657d; }
+.swe-step-item em.kind-task { border-radius: 4px; background: #e6eef8; color: #365a83; }
+.swe-step-item em.kind-gateway { border-radius: 3px; background: #fff1cf; color: #8a620b; }
+.swe-step-item em.kind-start { background: #dff3e9; color: #23623f; }
+.swe-step-item em.kind-end { background: #fbe0e0; color: #8c2e2e; }
+.swe-step-item > span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.swe-step-item small { flex: none; color: #97a2b1; font-size: 11px; font-variant-numeric: tabular-nums; }
+.swe-edge-item svg { flex: none; color: #7790ae; }
+.swe-subhead { margin-top: 4px; color: #7c8a9c; font-size: 11.5px; font-weight: 600; }
+.swe-edge-info { margin: 0; color: #52657d; font-size: 12px; line-height: 1.6; }
 .swe-empty { margin: 0; padding: 4px 2px; color: var(--muted); font-size: 12px; line-height: 1.7; }
 .swe-field { display: grid; gap: 3px; font-size: 12px; color: #667487; }
 .swe-field input, .swe-field select { width: 100%; min-height: 29px; padding: 3px 7px; border: 1px solid #dbe2eb; border-radius: 5px; background: #fff; font-size: 12.5px; color: #2e3a49; }
@@ -435,5 +805,6 @@ watch([lanes, nodes], () => emit('change', flow.value), { deep: true })
 @media (max-width: 960px) {
   .swe-body { grid-template-columns: minmax(0, 1fr); }
   .swe-side { max-height: none; }
+  .swe-canvas-wrap { max-height: 48vh; }
 }
 </style>

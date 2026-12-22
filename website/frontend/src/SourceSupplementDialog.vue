@@ -313,6 +313,7 @@ watch([tab, title, dataUrl, uploadedFlow, drawFlow], () => {
     :title="dialogTitle"
     width="min(1180px, 96vw)"
     top="4vh"
+    :fullscreen="tab === 'draw'"
     :close-on-click-modal="false"
     class="source-supp-dialog"
   >
@@ -371,6 +372,7 @@ watch([tab, title, dataUrl, uploadedFlow, drawFlow], () => {
           :initial-flow="drawFlow"
           :starter-flow="starterFlow"
           :title="title.trim() || activity.name"
+          :active="visible && tab === 'draw'"
           @change="drawFlow = $event"
         />
       </div>

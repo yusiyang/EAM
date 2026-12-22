@@ -1519,6 +1519,8 @@ function toggleEdit() {
   if (editOn.value) {
     selectedNodeId.value = ''
     activeLaneId.value = ''
+    // 进入编辑即默认全屏，编辑期间尽量把画布空间全部让给当前泳道图。
+    expanded.value = true
   }
 }
 
