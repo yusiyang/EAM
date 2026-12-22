@@ -720,6 +720,18 @@ const processProperties = computed(() => {
     .filter(([, value]) => value != null && value !== '')
 })
 const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY', 'PRODUCT'].includes(kind))
+
+// 业务对象专用模块复用的数据维护入口：新增、编辑/申请退役与模板新建继续走既有
+// draft → 评审流程，避免另写一套写入逻辑。
+defineExpose({
+  createBusinessObject: () => create(undefined, kind),
+  editBusinessObject: (asset: Asset) => { void open(asset, 'detail') },
+  retireBusinessObject: (asset: Asset) => {
+    void open(asset, 'detail')
+    retire.value = true
+  },
+  openTemplates: () => { templates.value = true },
+})
 </script>
 <template>
   <div v-if="market" class="tabs">

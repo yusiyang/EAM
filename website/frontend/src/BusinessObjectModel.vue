@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Info, Layers3, ListTree, Network, Search, X } from 'lucide-vue-next'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Download, Info, Layers3, ListTree, Network, Pencil, Plus, Search, Trash2, Upload, X } from 'lucide-vue-next'
 import { ApiError, api, errorText, loadGraph, type Asset, type Edge, type GraphData } from './api'
 import BusinessMap from './BusinessMap.vue'
 import Pagination from './Pagination.vue'
+import { saveJson } from './businessModel'
 import { time } from './ui'
 import {
   buildBusinessObjectAtlas,
@@ -51,6 +52,8 @@ const TOPIC_TONES: Record<string, TopicTone> = {
 const FALLBACK_TONE = TOPIC_TONES['未分类']
 
 const displayMode = ref<DisplayMode>('atlas')
+const ledgerRef = ref<InstanceType<typeof BusinessMap> | null>(null)
+const canEdit = computed(() => props.editor && !props.historical)
 const activeTopic = ref('')
 const selectedId = ref('')
 const query = ref('')
@@ -318,6 +321,39 @@ function goFromPreview() {
   selectedId.value = String(target.id)
 }
 
+async function runInLedger(action: (ledger: InstanceType<typeof BusinessMap>) => void) {
+  previewOpen.value = false
+  topicPreviewOpen.value = false
+  displayMode.value = 'ledger'
+  await nextTick()
+  await nextTick()
+  if (ledgerRef.value) action(ledgerRef.value)
+}
+
+function createObjectInLedger() {
+  if (!canEdit.value) return
+  void runInLedger((ledger) => ledger.createBusinessObject())
+}
+
+function templatesInLedger() {
+  if (!canEdit.value) return
+  void runInLedger((ledger) => ledger.openTemplates())
+}
+
+function editObjectInLedger(object: Asset) {
+  if (!canEdit.value) return
+  void runInLedger((ledger) => ledger.editBusinessObject(object))
+}
+
+function retireObjectInLedger(object: Asset) {
+  if (!canEdit.value) return
+  void runInLedger((ledger) => ledger.retireBusinessObject(object))
+}
+
+function exportAtlasObjects() {
+  saveJson('业务对象清单', objects.value)
+}
+
 function openSearchObject(object: Asset) {
   activeTopic.value = objectSubject(object)
   selectedId.value = String(object.id)
@@ -495,6 +531,12 @@ onBeforeUnmount(() => {
 })
 watch(() => props.baseline, () => { void loadAtlas(true) })
 watch(() => props.refreshKey, () => { void loadAtlas(true) })
+watch(displayMode, (mode) => {
+  if (mode === 'ledger') {
+    // 台账可能发生新增/编辑/退役，清掉会话快照，下一次加载重新读取当前基线。
+    currentBaselineSnapshot = null
+  }
+})
 
 watch(
   objects,
@@ -539,6 +581,35 @@ watch(
       <span v-if="historical" class="bo-history-tag">历史基线 · 只读</span>
     </div>
 
+    <div v-if="displayMode === 'atlas' && objects.length" class="bo-actions">
+      <button
+        type="button"
+        class="button primary bo-action-create"
+        :disabled="!canEdit"
+        :title="canEdit ? '新增业务对象，保存草稿并进入评审流程' : historical ? '历史基线只读' : '当前角色只读'"
+        @click="createObjectInLedger"
+      >
+        <Plus :size="14" aria-hidden="true" />新增业务对象
+      </button>
+      <button
+        type="button"
+        class="button"
+        :disabled="!canEdit"
+        :title="canEdit ? '从已发布模板新建业务对象' : historical ? '历史基线只读' : '当前角色只读'"
+        @click="templatesInLedger"
+      >
+        <ListTree :size="14" aria-hidden="true" />从模板新建
+      </button>
+      <RouterLink v-if="canEdit" class="button" to="/imports"><Upload :size="14" aria-hidden="true" />导入清单</RouterLink>
+      <button v-else type="button" class="button" disabled :title="historical ? '历史基线只读' : '当前角色只读'">
+        <Upload :size="14" aria-hidden="true" />导入清单
+      </button>
+      <button type="button" class="button" @click="exportAtlasObjects">
+        <Download :size="14" aria-hidden="true" />导出清单 · {{ objects.length }}
+      </button>
+      <span class="bo-actions-note">数据实时读取当前基线；增删改通过对象台账进入草稿评审流程。</span>
+    </div>
+
     <div v-if="loadingObjects && !objects.length" class="bo-loading" role="status" aria-live="polite">
       <div class="bo-loading-title"><span class="bo-loading-spinner" aria-hidden="true"></span>正在读取业务对象清单…</div>
       <div class="bo-loading-cards" aria-hidden="true"><i v-for="n in 4" :key="n"></i></div>
@@ -552,6 +623,7 @@ watch(
     <template v-else>
       <BusinessMap
         v-if="displayMode === 'ledger'"
+        ref="ledgerRef"
         key="bo-ledger"
         :graph="ledgerGraph"
         :types="types"
@@ -652,10 +724,32 @@ watch(
           </div>
           <article class="bo-detail panel" :style="topicStyle(selectedTopicName)">
             <header class="bo-detail-head">
-              <div class="bo-detail-tags">
-                <span class="bo-topic-badge"><span class="bo-topic-dot" aria-hidden="true"></span>主题 · {{ selectedTopicName }}</span>
-                <span class="bo-action-badge" :class="actionClass(objectAction(selectedObject))">清单操作 · {{ objectAction(selectedObject) }}</span>
-                <code>{{ selectedObject.code }}</code>
+              <div class="bo-detail-topline">
+                <div class="bo-detail-tags">
+                  <span class="bo-topic-badge"><span class="bo-topic-dot" aria-hidden="true"></span>主题 · {{ selectedTopicName }}</span>
+                  <span class="bo-action-badge" :class="actionClass(objectAction(selectedObject))">清单操作 · {{ objectAction(selectedObject) }}</span>
+                  <code>{{ selectedObject.code }}</code>
+                </div>
+                <div class="bo-detail-actions">
+                  <button
+                    type="button"
+                    class="button bo-edit-btn"
+                    :disabled="!canEdit"
+                    :title="canEdit ? '编辑业务对象属性并保存草稿进入评审流程' : historical ? '历史基线只读' : '当前角色只读'"
+                    @click="editObjectInLedger(selectedObject)"
+                  >
+                    <Pencil :size="14" aria-hidden="true" />编辑对象
+                  </button>
+                  <button
+                    type="button"
+                    class="button bo-retire-btn"
+                    :disabled="!canEdit"
+                    :title="canEdit ? '发起业务对象退役申请' : historical ? '历史基线只读' : '当前角色只读'"
+                    @click="retireObjectInLedger(selectedObject)"
+                  >
+                    <Trash2 :size="14" aria-hidden="true" />申请退役
+                  </button>
+                </div>
               </div>
               <h2>{{ selectedObject.name }}</h2>
               <div class="bo-purpose"><span>目的</span><p>{{ selectedPurpose }}</p></div>
@@ -798,7 +892,7 @@ watch(
           <div class="bo-metrics">
             <article class="bo-metric is-primary">
               <span class="bo-metric-icon"><Layers3 :size="18" aria-hidden="true" /></span>
-              <div><small>业务对象</small><strong>{{ objects.length }}</strong><em>来自 2.12 业务对象清单</em></div>
+              <div><small>业务对象</small><strong>{{ objects.length }}</strong><em>来自当前基线业务对象清单</em></div>
             </article>
             <article class="bo-metric">
               <span class="bo-metric-icon is-teal"><Network :size="18" aria-hidden="true" /></span>
@@ -902,7 +996,7 @@ watch(
           </div>
 
           <footer class="bo-source-foot">
-            数据口径：2.12 业务对象清单 v0.7 · {{ objects.length }} 条源记录 · 关联实体来自实体清单「业务对象」归属关系（{{ entitiesReady ? `${linkedEntityCount} 条` : '加载中…' }}）。
+            数据口径：当前基线业务对象清单 · {{ objects.length }} 条记录 · 关联实体来自实体清单「业务对象」归属关系（{{ entitiesReady ? `${linkedEntityCount} 条` : '加载中…' }}）。
           </footer>
         </template>
           </div>
@@ -1074,6 +1168,10 @@ watch(
 .bo-load-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .bo-modebar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 30px; }
 .bo-modes button { display: inline-flex; align-items: center; gap: 5px; }
+.bo-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.bo-actions .button { min-height: 31px; padding: 4px 10px; font-size: 12px; }
+.bo-actions .button:disabled, .bo-detail-actions .button:disabled { opacity: 0.55; cursor: not-allowed; }
+.bo-actions-note { margin-left: auto; color: #8e9bac; font-size: 10.5px; line-height: 1.6; }
 .bo-source-note { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; color: #8895a6; font-size: 11.5px; line-height: 1.6; }
 .bo-source-note svg { flex: none; }
 .bo-history-tag { padding: 1px 7px; border-radius: 999px; background: #fff7e6; color: #9a6a1c; font-size: 11px; }
@@ -1239,6 +1337,11 @@ watch(
 .bo-detail { overflow: hidden; border-top: 3px solid var(--bo-tone); }
 .bo-detail-head { padding: 17px 20px 15px; border-bottom: 1px solid #e9eef4; background: linear-gradient(125deg, var(--bo-tone-bg), #fff 76%); }
 .bo-detail-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.bo-detail-topline { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
+.bo-detail-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.bo-detail-actions .button { min-height: 30px; padding: 4px 10px; font-size: 12px; background: rgba(255, 255, 255, 0.72); }
+.bo-detail-actions .bo-retire-btn { color: #a13b3b; }
+.bo-detail-actions .bo-retire-btn:hover:not(:disabled) { border-color: #e4b7b7; background: #fff5f5; color: #a22323; }
 .bo-topic-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; background: var(--bo-tone); color: #fff; font-size: 11px; font-weight: 600; line-height: 18px; }
 .bo-topic-dot { width: 5px; height: 5px; border-radius: 50%; background: rgba(255, 255, 255, 0.82); }
 .bo-detail-tags code { margin-left: 1px; color: #8d5961; font-family: var(--font-mono); font-size: 11px; }
