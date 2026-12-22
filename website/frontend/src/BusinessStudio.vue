@@ -2,6 +2,7 @@
 import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { api, errorText, list, loadGraph, user, type Asset, type GraphData, type RecordRow } from './api'
 import BusinessMap from './BusinessMap.vue'
+import BusinessObjectModel from './BusinessObjectModel.vue'
 import MarketModel from './MarketModel.vue'
 import ProductModel from './ProductModel.vue'
 import ProcessModel from './ProcessModel.vue'
@@ -164,6 +165,14 @@ watch([baseline, () => props.tab], () => {
       :editor="editor"
       :historical="!!baseline"
       :refresh-key="processRefresh"
+    />
+    <BusinessObjectModel
+      v-else-if="tab === 'object'"
+      :key="tab"
+      :graph="graph"
+      :types="types"
+      :editor="editor"
+      :historical="!!baseline"
     />
     <BusinessMap
       v-else
