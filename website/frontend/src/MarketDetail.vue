@@ -2,8 +2,9 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ArrowDown, ArrowUp, BookOpen, Check, Copy, ShieldCheck, Target } from 'lucide-vue-next'
 import { sameId, type Asset } from './api'
+import { levelClass } from './levels'
 import { marketLevelName, parseMarketLevel } from './marketCpc'
-import { label, text, time, tone } from './ui'
+import { label, text, time } from './ui'
 
 const props = defineProps<{
   node: Asset
@@ -30,12 +31,10 @@ function childLevel(kid: Asset): number {
 }
 const dimLabel = computed(() => (props.category === '未分类' ? '未分类' : `${props.category}分类`))
 const statusText = computed(() => label(props.node.status))
-const statusTone = computed(() => tone(props.node.status))
 const updated = computed(() => time(props.node.updatedAt))
 const purpose = computed(() => text(attrs.value.purpose))
 const definition = computed(() => text(attrs.value.definition))
 const scopeText = computed(() => text(attrs.value.scope))
-const standard = computed(() => text(attrs.value.standardCode))
 
 const copied = ref(false)
 let copyTimer: ReturnType<typeof setTimeout> | undefined
@@ -103,7 +102,7 @@ function copyCode() {
       </nav>
       <div class="d-title-row">
         <h3 class="d-title">{{ node.name }}</h3>
-        <span class="d-tag d-tag-lv">{{ levelText }}</span>
+        <span class="d-tag d-tag-lv" :class="levelClass(level)">{{ levelText }}</span>
         <span class="d-tag d-tag-ok"><i aria-hidden="true"></i>{{ statusText }}</span>
       </div>
       <div class="d-sub">
@@ -185,47 +184,6 @@ function copyCode() {
       <div v-else class="rel-none">末级分类，暂无下级节点</div>
     </section>
 
-    <section class="d-block">
-      <div class="d-block-head">
-        <h4>基本信息</h4>
-        <span class="d-block-sub">来源与数据口径</span>
-      </div>
-      <dl class="info-grid">
-        <div>
-          <dt>分类编码</dt>
-          <dd class="mono">{{ node.code }}</dd>
-        </div>
-        <div>
-          <dt>所在层级</dt>
-          <dd>{{ levelText }}</dd>
-        </div>
-        <div>
-          <dt>所属维度</dt>
-          <dd>{{ dimLabel }}</dd>
-        </div>
-        <div>
-          <dt>上级分类</dt>
-          <dd>{{ parent ? parent.name : '—（根节点）' }}</dd>
-        </div>
-        <div>
-          <dt>直接下级</dt>
-          <dd>{{ children.length ? children.length + ' 个' : '无（末级分类）' }}</dd>
-        </div>
-        <div>
-          <dt>数据状态</dt>
-          <dd><span class="ok-dot" :class="'dot-' + statusTone" aria-hidden="true"></span>{{ statusText }}</dd>
-        </div>
-        <div>
-          <dt>标准编码</dt>
-          <dd class="mono">{{ standard }}</dd>
-        </div>
-        <div>
-          <dt>更新时间</dt>
-          <dd>{{ updated }}</dd>
-        </div>
-      </dl>
-    </section>
-
     <p class="d-note">
       口径说明：业务目的、业务定义、适用范围均取自市场模型资产属性原始值（purpose / definition / scope），未作改写；上级与下级关系依据资产「上级分类编码 / 上级分类名称」及隶属关系（PART_OF）解析；客户、渠道、合作方三类维度复用同一套展示逻辑。
     </p>
@@ -297,10 +255,6 @@ function copyCode() {
   font-size: 11.5px;
   font-weight: 600;
   white-space: nowrap;
-}
-.d-tag-lv {
-  background: #fdeaea;
-  color: #b00000;
 }
 .d-tag-ok {
   background: #e9f6ee;
@@ -606,70 +560,6 @@ function copyCode() {
 .kid:hover .rp-name {
   color: #a30000;
 }
-.info-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0;
-  margin: 0;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  overflow: hidden;
-  background: #fff;
-}
-.info-grid > div {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 9px 13px;
-  border-bottom: 1px solid var(--line);
-  min-width: 0;
-}
-.info-grid > div:nth-child(odd) {
-  border-right: 1px solid var(--line);
-}
-.info-grid > div:nth-last-child(-n + 2) {
-  border-bottom: 0;
-}
-.info-grid dt {
-  flex: none;
-  width: 68px;
-  font-size: 12px;
-  color: var(--muted);
-  line-height: 20px;
-}
-.info-grid dd {
-  margin: 0;
-  flex: 1;
-  min-width: 0;
-  font-size: 12.5px;
-  color: #333b47;
-  line-height: 20px;
-  word-break: break-all;
-}
-.info-grid dd.mono {
-  font-family: var(--font-mono);
-  font-weight: 600;
-  color: #a30000;
-  letter-spacing: 0.2px;
-}
-.ok-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #22a35c;
-  margin-right: 6px;
-  vertical-align: 1px;
-}
-.ok-dot.dot-danger {
-  background: var(--danger);
-}
-.ok-dot.dot-warning {
-  background: var(--warning);
-}
-.ok-dot.dot-neutral {
-  background: #a6afbd;
-}
 .d-note {
   margin: 14px 26px 16px;
   font-size: 11.5px;
@@ -734,16 +624,6 @@ function copyCode() {
 }
 .md.is-compact .rel-parent {
   max-width: none;
-}
-.md.is-compact .info-grid {
-  grid-template-columns: 1fr;
-}
-.md.is-compact .info-grid > div {
-  border-right: 0 !important;
-  border-bottom: 1px solid var(--line) !important;
-}
-.md.is-compact .info-grid > div:last-child {
-  border-bottom: 0 !important;
 }
 .md.is-compact .d-note {
   display: none;

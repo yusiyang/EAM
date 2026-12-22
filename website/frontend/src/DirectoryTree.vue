@@ -17,6 +17,7 @@ export interface DirGroup {
 export interface DirMeta {
   level?: string
   tag?: string
+  extra?: string
   code?: string
 }
 </script>
@@ -24,6 +25,7 @@ export interface DirMeta {
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
 import { ChevronRight, Ellipsis, FileText, Folder, FolderOpen, Plus, Search } from 'lucide-vue-next'
+import { levelClass } from './levels'
 
 const props = withDefaults(
   defineProps<{
@@ -251,7 +253,24 @@ async function toggle(a?: Asset, expand = false) {
   if (!a) {
     const state = term.value ? searchCollapsed : collapsed
     const source = isGrouped.value ? [] : flat.value.rows
-    state.value = expand ? new Set() : new Set(source.filter((r) => r.count && r.depth > 0).map((r) => rowKey(r.a)))
+    if (expand) state.value = new Set()
+    else {
+      // 整体折叠：收起所有含下级的节点；若当前选中了某个节点，仅保留其祖先链展开，其余全部折叠。
+      const next = new Set(source.filter((r) => r.count).map((r) => rowKey(r.a)))
+      const selectedKey = props.selectedId
+      const idx = selectedKey ? source.findIndex((r) => rowKey(r.a) === selectedKey) : -1
+      if (idx >= 0) {
+        let depth = source[idx].depth
+        for (let j = idx - 1; j >= 0 && depth > 0; j--) {
+          const row = source[j]
+          if (row.depth < depth) {
+            depth = row.depth
+            next.delete(rowKey(row.a))
+          }
+        }
+      }
+      state.value = next
+    }
   } else if (folds.value.has(key)) folds.value.delete(key)
   else folds.value.add(key)
   const changes = lines.value.length - before
@@ -419,10 +438,6 @@ function highlight(value: unknown): string[] {
   }
   parts.push(source.slice(offset))
   return parts
-}
-function levelTone(level?: string) {
-  const n = Number.parseInt(String(level || '').replace(/[^\d]/g, ''), 10)
-  return Number.isFinite(n) ? Math.min(3, Math.max(0, n)) : 0
 }
 
 /* ---------- 键盘与焦点 ---------- */
@@ -610,8 +625,8 @@ function onDropTop() {
       </div>
       <div class="dir-tools">
         <button type="button" class="link" @click="emit('all')">全部</button>
-        <button type="button" class="link" @click="expandAll">展开</button>
-        <button type="button" class="link" @click="collapseAll">折叠</button>
+        <button type="button" class="link" @click="expandAll">全部展开</button>
+        <button type="button" class="link" @click="collapseAll">全部折叠</button>
       </div>
     </div>
     <label class="search dir-search">
@@ -716,12 +731,21 @@ function onDropTop() {
                   <span
                     v-if="metaOf(item.row.a).level"
                     class="node-level"
-                    :class="'lv' + levelTone(metaOf(item.row.a).level)"
+                    :class="levelClass(metaOf(item.row.a).level)"
                     >{{ metaOf(item.row.a).level }}</span
                   >
                   <template v-if="metaOf(item.row.a).tag">{{ metaOf(item.row.a).tag }}</template>
-                  <template v-if="metaOf(item.row.a).code">
+                  <template v-if="metaOf(item.row.a).extra">
                     <span v-if="metaOf(item.row.a).level || metaOf(item.row.a).tag" class="node-dot" aria-hidden="true"
+                      >·</span
+                    >
+                    <span class="node-extra">{{ metaOf(item.row.a).extra }}</span>
+                  </template>
+                  <template v-if="metaOf(item.row.a).code">
+                    <span
+                      v-if="metaOf(item.row.a).level || metaOf(item.row.a).tag || metaOf(item.row.a).extra"
+                      class="node-dot"
+                      aria-hidden="true"
                       >·</span
                     >
                     <span class="node-code"
@@ -1056,25 +1080,17 @@ function onDropTop() {
   font-weight: 700;
   line-height: 14px;
   letter-spacing: 0.2px;
-  background: #eef1f5;
-  color: #6b7686;
-}
-.node-level.lv0,
-.node-level.lv1 {
-  background: #fde7e7;
-  color: #b00000;
-}
-.node-level.lv2 {
-  background: #fdf1df;
-  color: #a86200;
-}
-.node-level.lv3 {
-  background: #e8f0f9;
-  color: #356699;
 }
 .node-dot {
   flex: none;
   color: #b3bcc9;
+}
+.node-extra {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .node-code {
   min-width: 0;

@@ -24,7 +24,6 @@ import {
 import { businessTabs, businessTarget, draft, indexGraph, saveJson } from './businessModel'
 import { label, matches, text, time, tone } from './ui'
 import { assetFields, type Field } from './fields'
-import BusinessAssembly from './BusinessAssembly.vue'
 import BusinessLibrary from './BusinessLibrary.vue'
 import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import FieldEditor from './FieldEditor.vue'
@@ -323,17 +322,11 @@ const sortColumns = computed(() => [{ key: 'code', label: '编码' }, { key: 'na
 const FIELD_ORDER = [
   'productTier',
   'parentName',
-  'parentCode',
   'legacyProductText',
   'purpose',
   'definition',
   'scope',
   'remarks',
-  'conditions',
-  'component',
-  'limit',
-  'owner',
-  'description',
 ]
 const fields = computed<Field[]>(() => {
   const merged = new Map<string, Field>()
@@ -343,10 +336,9 @@ const fields = computed<Field[]>(() => {
     definition: '业务定义',
     scope: '适用范围',
     remarks: '备注',
-    conditions: '适用条件',
     legacyProductText: '对应客户现状表三级产品',
   }
-  const longKeys = ['purpose', 'definition', 'scope', 'remarks', 'conditions', 'legacyProductText']
+  const longKeys = ['purpose', 'definition', 'scope', 'remarks', 'legacyProductText']
   const order = (key: string) => {
     const i = FIELD_ORDER.indexOf(key)
     return i < 0 ? FIELD_ORDER.length : i
@@ -358,7 +350,7 @@ const fields = computed<Field[]>(() => {
       ...f,
       label: labels[f.key] || f.label,
       kind: longKeys.includes(f.key) ? 'textarea' : f.kind,
-      readonly: ['parentCode', 'parentName', 'productTier', 'level', 'marketClass', 'processKind'].includes(f.key),
+      readonly: ['parentName', 'productTier', 'level', 'marketClass', 'processKind'].includes(f.key),
     }))
 })
 
@@ -716,11 +708,6 @@ const preview = computed(() => {
   const dependedBy = dependencyEdges.value
     .filter((edge) => sameId(edge.b.id, a.id) && !ownDeps.has(edge.a.name))
     .map((edge) => ({ name: edge.a.name, card: cardByName.value.get(edge.a.name)! }))
-  const assembly = [
-    { label: '产品组件', count: Array.isArray(attrs.components) ? attrs.components.length : 0 },
-    { label: '产品条件', count: Array.isArray(attrs.productConditions) ? attrs.productConditions.length : 0 },
-    { label: '产品属性', count: Array.isArray(attrs.productAttributes) ? attrs.productAttributes.length : 0 },
-  ].filter((item) => item.count > 0)
   return {
     card,
     asset: a,
@@ -734,7 +721,6 @@ const preview = computed(() => {
       { key: 'definition', label: '业务定义', value: text(attrs.definition) },
       { key: 'scope', label: '适用范围', value: text(attrs.scope) },
     ].filter((row) => row.value !== '—'),
-    assembly,
     statusText: label(a.status),
     updated: time(a.updatedAt),
     standard: String(attrs.standardCode ?? '').trim(),
@@ -1128,11 +1114,11 @@ onBeforeUnmount(() => {
           <Network :size="15" aria-hidden="true" />条件实例化谱系
         </button>
       </div>
-      <div class="product-overview" aria-live="polite">
+      <div class="model-overview" aria-live="polite">
         <span><b>{{ lineCount }}</b> 条产品线</span>
-        <span class="po-sep" aria-hidden="true">·</span>
+        <span class="mo-sep" aria-hidden="true">·</span>
         <span><b>{{ groupCount }}</b> 个产品组</span>
-        <span class="po-sep" aria-hidden="true">·</span>
+        <span class="mo-sep" aria-hidden="true">·</span>
         <span><b>{{ products.length }}</b> 项基础产品</span>
       </div>
       <template v-if="view === 'tree'">
@@ -1471,19 +1457,6 @@ onBeforeUnmount(() => {
         <RouterLink v-if="partial && !busy" class="link" :to="{ path: '/modeling', query: { draft: partial } }">
           草稿已创建，更新未确认，请核对草稿
         </RouterLink>
-        <section v-if="editing" class="drawer-assembly">
-          <h3 class="drawer-sub-title">产品装配</h3>
-          <BusinessAssembly
-            :key="editing.id"
-            v-model="form"
-            :products="products"
-            :current="editing"
-            :editor="canEdit"
-          />
-        </section>
-        <p v-else class="muted assembly-tip">
-          保存草稿并评审发布后，可继续在产品装配中维护产品组件、产品条件与产品属性。
-        </p>
         <div v-if="canEdit" class="button-row">
           <button type="button" class="button primary" :disabled="!code || !name.trim() || busy" @click="save">
             保存草稿并进入评审
@@ -1681,17 +1654,14 @@ onBeforeUnmount(() => {
                 <dd>{{ row.value }}</dd>
               </div>
             </dl>
-            <p v-if="preview.assembly.length" class="lp-assembly">
-              <span v-for="item in preview.assembly" :key="item.label">{{ item.label }} <b>{{ item.count }}</b></span>
-            </p>
-            <p v-if="!preview.summary.length && !preview.assembly.length" class="lp-muted">
+            <p v-if="!preview.summary.length" class="lp-muted">
               暂无业务目的、业务定义、适用范围等摘要信息。
             </p>
           </section>
         </div>
 
         <footer class="lp-foot">
-          <span class="lp-foot-note">浅层展开仅展示关键信息，完整属性、装配与关联可在内容页查看。</span>
+          <span class="lp-foot-note">浅层展开仅展示关键信息，完整属性与关联可在内容页查看。</span>
           <div class="lp-foot-actions">
             <button type="button" class="button lp-cancel" @click="closePreview">关闭</button>
             <button type="button" class="button primary lp-go" @click="goFromPreview">
@@ -1722,25 +1692,6 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   transition: background-color 0.18s ease, color 0.18s ease;
 }
-.product-overview {
-  margin-right: auto;
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  font-size: 12.5px;
-  color: var(--muted);
-  line-height: 20px;
-}
-.product-overview b {
-  color: var(--action);
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-.po-sep {
-  color: #c4cad4;
-}
-
 /* ---------- 树形目录 ---------- */
 .product-layout {
   display: grid;

@@ -182,7 +182,7 @@ async function fetchScenarioOrders(baseline: string): Promise<Map<string, number
       if (previous == null || order < previous) orders.set(topic, order)
     }
   } catch {
-    // 目录序号属于增强信息，读取失败时降级为无序号，不阻塞场景加载。
+    // 目录序号属于增强信息，读取失败时降级为无序号，不阻塞领域加载。
   }
   return orders
 }

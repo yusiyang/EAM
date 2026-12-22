@@ -25,6 +25,43 @@
   --success: #1f9d55;
   --success-soft: #e9f8ef;
   --overlay: 0 10px 30px rgba(48, 49, 51, 0.14);
+  --lv0-bg: #eef1f5;
+  --lv0-fg: #6b7686;
+  --lv1-bg: #fde7e7;
+  --lv1-fg: #b00000;
+  --lv2-bg: #fdf1df;
+  --lv2-fg: #a86200;
+  --lv3-bg: #e8f0f9;
+  --lv3-fg: #356699;
+  --lv4-bg: #f1ecf8;
+  --lv4-fg: #6943a1;
+}
+
+/* 全局层级标签配色：L0 兜底 / L1 红 / L2 橙 / L3 蓝 / L4 紫，所有模块的层级标签统一引用 */
+.lv0 { background: var(--lv0-bg); color: var(--lv0-fg); }
+.lv1 { background: var(--lv1-bg); color: var(--lv1-fg); }
+.lv2 { background: var(--lv2-bg); color: var(--lv2-fg); }
+.lv3 { background: var(--lv3-bg); color: var(--lv3-fg); }
+.lv4 { background: var(--lv4-bg); color: var(--lv4-fg); }
+
+/* 各模型目录上方的统一汇总说明（产品线 / 分类 / 能力 / 对象与实体数量） */
+.model-overview {
+  margin-right: auto;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 20px;
+}
+.model-overview b {
+  color: var(--action);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.model-overview .mo-sep {
+  color: #c4cad4;
 }
 
 body { background: var(--canvas); }

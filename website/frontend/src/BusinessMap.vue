@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { ChevronRight, Ellipsis, FileText, Folder, FolderOpen } from 'lucide-vue-next'
 import { useRoute, useRouter } from 'vue-router'
 import { api, errorText, isData, segment, type Asset, type GraphData, type Data, type Draft } from './api'
 import { businessTabs, businessTarget, draft, hasFlow, indexGraph, marketKeys, markets, processModel, saveJson, tiers } from './businessModel'
 import { label, text, matches } from './ui'
-import { assetFields, type Field } from './fields'
+import { assetFields } from './fields'
 import BpmnEditor from './BpmnEditor.vue'
 import BusinessAssembly from './BusinessAssembly.vue'
 import BusinessRelations from './BusinessRelations.vue'
@@ -15,6 +14,8 @@ import Pagination from './Pagination.vue'
 import Chart from './Chart.vue'
 import RecordData from './RecordData.vue'
 import BusinessLibrary from './BusinessLibrary.vue'
+import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
+import { levelClass } from './levels'
 const props = defineProps<{
   graph: GraphData
   types: string[]
@@ -88,9 +89,9 @@ const tree = computed(() =>
   process || entity ? [...props.graph.nodes.filter((a) => a.type === (process ? 'DOMAIN' : 'BUSINESS_OBJECT')), ...scope.value]
     : kind === 'PRODUCT' ? [...props.graph.nodes.filter(a => a.type === 'PRODUCT_CATEGORY'), ...scope.value] : scope.value,
 )
-const hierarchyRows = computed(() => {
+const hierarchyRows = computed<DirRow[]>(() => {
   const visible = new Set(tree.value), seen = new Set<Asset>()
-  const result: { a: Asset; depth: number; count: number; end: number }[] = []
+  const result: DirRow[] = []
   const { children, parent } = index.value
   function visit(root: Asset) {
     const stack = [{ a: root, depth: 0 }]
@@ -113,6 +114,83 @@ const hierarchyRows = computed(() => {
   }
   return result
 })
+
+/* ---------- 树形目录统一元信息（与产品/市场/流程共用 DirectoryTree） ---------- */
+const CAPABILITY_LEVEL_NAMES: Record<string, string> = {
+  L1: '一级业务能力',
+  L2: '二级业务能力',
+  L3: '三级业务能力',
+}
+
+const overviewItems = computed(() => {
+  if (kind === 'CAPABILITY') {
+    const total = all.value.length
+    const implemented = all.value.filter((a) => String(a.attributes?.implementationStatus || '') === '已实现').length
+    return [
+      { label: '项业务能力', count: total },
+      { label: '项已实现', count: implemented },
+      { label: '项未实现', count: total - implemented },
+    ]
+  }
+  if (kind === 'ENTITY') {
+    const objects = props.graph.nodes.filter((a) => a.type === 'BUSINESS_OBJECT').length
+    return [
+      { label: '个业务对象', count: objects },
+      { label: '个实体', count: all.value.length },
+    ]
+  }
+  if (kind === 'BUSINESS_OBJECT') return [{ label: '个业务对象', count: all.value.length }]
+  return []
+})
+
+function capabilityLevelOf(a: Asset): string {
+  const match = String(a.attributes?.level ?? '').trim().toUpperCase().match(/L?\s*([1-4])/)
+  return match ? `L${match[1]}` : ''
+}
+
+function attrText(a: Asset, key: string): string {
+  const value = a.attributes?.[key]
+  return value == null ? '' : String(value).trim()
+}
+
+const treeDirTitle = computed(() =>
+  kind === 'CAPABILITY' ? '能力目录' : kind === 'BUSINESS_OBJECT' ? '业务对象目录' : kind === 'ENTITY' ? '实体目录' : '目录',
+)
+const treeDirHint = computed(() =>
+  props.editor && !props.historical
+    ? '拖拽调整上级 · 拖到顶部移至顶层 · 右键查看操作'
+    : '点击节点查看右侧详情 · 方向键浏览目录 · 右键查看操作',
+)
+const dirSelectedId = computed(() => {
+  const a = active.value || selected.value
+  return a ? String(a.id) : ''
+})
+function dirMeta(a: Asset): DirMeta {
+  if (kind === 'CAPABILITY') {
+    const level = capabilityLevelOf(a)
+    return { level, tag: CAPABILITY_LEVEL_NAMES[level] || '业务能力', code: a.code }
+  }
+  if (kind === 'ENTITY' && a.type !== 'BUSINESS_OBJECT') {
+    const core = a.attributes?.isCore === true || a.attributes?.isCore === 'true'
+      || a.attributes?.coreEntity === true || a.attributes?.coreEntity === 'true'
+    return { tag: '实体', extra: core ? '核心实体' : '', code: a.code }
+  }
+  if (kind === 'ENTITY' || kind === 'BUSINESS_OBJECT') {
+    return { tag: '业务对象', extra: attrText(a, 'subject'), code: a.code }
+  }
+  return { level: attrText(a, 'level'), code: a.code }
+}
+function treeCanDrag(a: Asset) {
+  return props.editor && !props.historical && props.types.includes(a.type)
+}
+function onTreeDrop(payload: { item: Asset; parent?: Asset }) {
+  moving.value = payload.item
+  move(payload.parent)
+}
+function beginRetire(a: Asset) {
+  void open(a, 'detail')
+  retire.value = true
+}
 const term = computed(() => query.value.trim().toLowerCase())
 const searchCollapsed = ref(new Set<string>())
 const folds = computed(() => term.value ? searchCollapsed.value : collapsed.value)
@@ -262,13 +340,9 @@ function subtree(a: Asset) {
 }
 const columns = computed(() => {
   const extra: Record<string, string[]> = {
-    DOMAIN: ['executiveRole', 'systems', 'departments', 'cycle'],
-    MARKET: ['parentName', 'parentCode'],
-    PRODUCT: ['productTier', 'remarks'],
     CAPABILITY: ['level', 'sourceBasis', 'domainName'],
-    BUSINESS_OBJECT: ['subject', 'objectOwner', 'architect'],
+    BUSINESS_OBJECT: ['subject'],
     ENTITY: ['businessObject', 'isCore', 'implementationMode'],
-    PROCESS: ['level', 'businessRole'],
   }
   const keys = ['purpose', 'definition', 'scope', ...(extra[kind] || [])]
   const fields = assetFields('BUSINESS', kind)
@@ -319,16 +393,7 @@ watch([filter, sort, category, selected], () => {
 })
 const fields = computed(() => {
   const f = assetFields('BUSINESS', type.value)
-  const extras: Record<string, string> =
-    type.value === 'DOMAIN'
-      ? { includes: '范围包括', excludes: '范围不包括', plan: '计划 P', execute: '执行 E', monitor: '监督 M' }
-      : type.value === 'PROCESS'
-        ? { capability: '所属能力', domainName: '所属领域' }
-        : type.value === 'PRODUCT'
-          ? { customers: '客户', channels: '渠道', partners: '合作方' }
-          : {}
-  const merged: Field[] = [...f, ...Object.entries(extras).map(([key, label]) => ({ key, label }))]
-  return [...new Map(merged.map((x) => [x.key, x])).values()].map((x) => ({
+  return f.map((x) => ({
     ...x,
     readonly: ['parentCode', 'parentName', 'productTier', 'level', 'marketClass', 'processKind'].includes(x.key),
   }))
@@ -672,6 +737,12 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
     </button>
   </div>
   <div class="button-row">
+    <div v-if="overviewItems.length" class="model-overview" aria-live="polite">
+      <template v-for="(item, index) in overviewItems" :key="item.label">
+        <span v-if="index" class="mo-sep" aria-hidden="true">·</span>
+        <span><b>{{ item.count }}</b> {{ item.label }}</span>
+      </template>
+    </div>
     <template v-if="editor && (!market || category !== '未分类')"
       ><button v-for="t in types" :key="t" class="button primary" @click="create(undefined, t)">
         新增{{ label(t) }}
@@ -710,79 +781,39 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
     >草稿已创建，更新未确认，请核对草稿</RouterLink
   >
   <div class="layout business-layout">
-    <section class="panel tree">
-      <div class="tree-content">
-      <input v-model="query" type="search" placeholder="查找名称或编码" aria-label="查找目录" />
-      <div class="button-row" @dragover.prevent @drop.prevent="move()">
-        <button class="link" @click="open()">全部 · {{ scope.length }}</button
-        ><button class="link" @click="toggle(undefined, true)">展开</button
-        ><button class="link" @click="toggle()">折叠</button>
-      </div>
-      <small v-if="editor" class="muted">拖到上方移至顶层，右键查看操作</small>
-      <div ref="viewport" class="tree-scroll" @scroll.passive="updateWindow">
-      <div ref="directory" :class="{ virtual }" :style="windowRows.style">
-      <TransitionGroup name="slide" :css="animateRows">
-      <div
-        v-for="{ a, depth, count } in windowRows.items"
-        :key="a.id"
-        class="branch"
-        :data-id="a.id"
-        :class="{ picked: selected === a, root: depth === 0 }"
-        :style="{ '--indent': Math.min(depth, 7) * 20 + 'px' }"
-        @keydown.shift.f10.prevent="context($event,a,count)"
-        :draggable="editor && types.includes(a.type)"
-        @dragstart="
-          moving = a;
-          $event.dataTransfer?.setData('text/plain', a.code)
-        "
-        @dragend="moving = undefined"
-        @dragover.prevent
-        @drop.prevent="move(a)"
-        @contextmenu.prevent="context($event,a,count)"
-      >
-        <button v-if="count" class="link fold" :aria-label="(folds.has(a.code) ? '展开' : '折叠') + a.name" :aria-expanded="!folds.has(a.code)" @click="toggle(a)">
-          <ChevronRight :size="15" /><component :is="folds.has(a.code) ? Folder : FolderOpen" :size="16" />
-        </button>
-        <FileText v-else class="leaf-icon" :size="15" />
-        <button class="link node" :title="`${a.name} · ${a.type === 'PRODUCT_CATEGORY' ? a.attributes.productTier : a.code}`" @click="open(a)">
-          <span><template v-for="(part, i) in highlight(a.name)" :key="i"><mark v-if="i % 2">{{ part }}</mark><template v-else>{{ part }}</template></template></span>
-          <small>{{ a.type === 'DOMAIN' && process ? 'L1' : entity && a.type === 'BUSINESS_OBJECT' ? '业务对象' : a.attributes.level || a.attributes.productTier }}
-            <template v-if="a.type === 'PRODUCT_CATEGORY'"> · 导入分类</template>
-            <template v-for="(part, i) in highlight(a.type === 'PRODUCT_CATEGORY' ? '' : a.code)" :key="i"><mark v-if="i % 2">{{ part }}</mark><template v-else>{{ part }}</template></template>
-          </small>
-        </button>
-        <button v-if="canAdd(a)" class="link node-action" :aria-label="'新增下级 ' + a.name" @click="create(a)">＋</button>
-        <button class="link node-action" :aria-label="'更多操作 ' + a.name" aria-haspopup="menu" @click="context($event,a,count)"><Ellipsis :size="16" /></button>
-      </div>
-      </TransitionGroup>
-      </div>
-      </div>
-      <div ref="popup" popover="auto" class="node-menu" role="menu" aria-label="节点操作" @keydown="menuKey" @click="popup?.hidePopover()">
-        <template v-if="target">
-          <strong>{{ target.name }}</strong>
-          <button role="menuitem" @click="locate(target)">定位到列表</button>
-          <button v-if="hasChildren" role="menuitem" @click="toggle(target)">{{ folds.has(target.code) ? '展开下级' : '折叠下级' }}</button>
-          <template v-if="target.type !== 'PRODUCT_CATEGORY'">
-            <button role="menuitem" @click="open(target,'detail')">查看属性与关联</button>
-            <RouterLink role="menuitem" :to="{path:'/governance',query:{tab:'baselines',asset:target.id}}">追溯基线</RouterLink>
-          </template>
-          <template v-if="editor && !historical && target.type !== 'PRODUCT_CATEGORY'">
-            <button v-if="canAdd(target)" role="menuitem" @click="create(target)">新增下级{{ label(kind) }}</button>
-            <template v-if="types.includes(target.type)">
-              <button role="menuitem" @click="locate(target,true)">行内编辑</button>
-              <button role="menuitem" class="retire" @click="open(target,'detail'); retire=true">申请退役</button>
-            </template>
-          </template>
-        </template>
-      </div>
-      </div>
-    </section>
+    <DirectoryTree
+      class="tree-panel"
+      :title="treeDirTitle"
+      :rows="hierarchyRows"
+      :total="hierarchyRows.length"
+      :selected-id="dirSelectedId"
+      :editor="editor"
+      :historical="historical"
+      :meta="dirMeta"
+      :can-add="canAdd"
+      :can-drag="treeCanDrag"
+      :hint="treeDirHint"
+      :add-label="'新增下级' + label(kind)"
+      :empty-text="'当前暂无' + label(kind) + '目录数据。'"
+      search-placeholder="查找名称或编码"
+      @select="open"
+      @open-detail="open($event, 'detail')"
+      @add-child="create"
+      @inline-edit="locate($event, true)"
+      @retire="beginRetire"
+      @locate="locate"
+      @all="open()"
+      @drop="onTreeDrop"
+    />
     <div class="main panel details-pane">
       <div v-if="selected?.type === 'PRODUCT_CATEGORY' && !active" class="button-row">
         <b>{{ selected.name }}</b><span class="muted">{{ selected.attributes.productTier }} · 导入分类（只读）</span>
       </div>
       <div v-if="active && !inline" class="button-row">
         <b>{{ active.name }} · v{{ active.version }}</b>
+        <span v-if="kind === 'CAPABILITY' && capabilityLevelOf(active)" class="level-badge" :class="levelClass(capabilityLevelOf(active))">
+          {{ capabilityLevelOf(active) }} · {{ CAPABILITY_LEVEL_NAMES[capabilityLevelOf(active)] || '业务能力' }}
+        </span>
         <RouterLink v-if="objectGroup && !historical" class="link" :to="businessTarget(active)">进入业务对象模型</RouterLink>
         <button class="link" @click="dialog = true">完整属性与关联</button
         ><RouterLink class="link" :to="{ path: '/governance', query: { tab: 'baselines', asset: active.id } }"
@@ -917,6 +948,11 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
                         v-model="form[c.key]"
                         :aria-label="c.label"
                         @click.stop /></template
+                    ><span
+                      v-else-if="kind === 'CAPABILITY' && c.key === 'level' && capabilityLevelOf(a)"
+                      class="level-badge"
+                      :class="levelClass(capabilityLevelOf(a))"
+                      >{{ capabilityLevelOf(a) }}</span
                     ><template v-else>{{ text(displayAttributes(a)[c.key]) }}</template>
                   </td>
                 </tr>
@@ -1001,6 +1037,24 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
   grid-template-columns: clamp(310px, 30%, 450px) minmax(0, 1fr);
   gap: 14px;
   align-items: start;
+}
+.tree-panel {
+  position: sticky;
+  top: 72px;
+  max-height: calc(100dvh - 84px);
+  min-height: 0;
+}
+.level-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
 }
 .main {
   display: grid;
@@ -1134,6 +1188,10 @@ summary {
 @media (max-width: 860px) {
   .layout {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .tree-panel {
+    position: static;
+    max-height: 300px;
   }
   .tree {
     max-height: 280px;

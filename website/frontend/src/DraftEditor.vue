@@ -3,7 +3,7 @@ import { assetFields } from './fields'
 import type { Domain as ModelDomain } from './api'
 export function modelFields(domain:ModelDomain,type:string) {
   const fields=[...new Map(assetFields(domain,type).map(f=>[f.key,f])).values()]
-  if(['BUSINESS','APPLICATION'].includes(domain)){
+  if(domain==='APPLICATION'){
     if(!fields.some(f=>f.key==='level')) fields.push({key:'level',label:'层级',kind:'choice',options:['L1','L2','L3','L4']})
     if(!fields.some(f=>f.key==='parentCode')) fields.push({key:'parentCode',label:'上级编码'})
   }

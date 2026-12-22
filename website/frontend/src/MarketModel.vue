@@ -93,6 +93,12 @@ let flashTimer: ReturnType<typeof setTimeout> | undefined
 const all = computed(() => props.graph.nodes.filter((a) => props.types.includes(a.type)))
 const classOf = (a: Asset) => (markets.includes(String(a.attributes.marketClass)) ? String(a.attributes.marketClass) : '未分类')
 const tabs = computed(() => (all.value.some((a) => !markets.includes(String(a.attributes.marketClass))) ? [...markets, '未分类'] : markets))
+const marketOverview = computed(() =>
+  tabs.value.map((m) => ({
+    label: m === '未分类' ? m : `${m}分类`,
+    count: all.value.filter((a) => classOf(a) === m).length,
+  })),
+)
 const scope = computed(() => all.value.filter((a) => classOf(a) === category.value))
 const scopeSet = computed(() => new Set(scope.value))
 const categoryLabel = computed(() => (category.value === '未分类' ? '未分类' : `${category.value}分类`))
@@ -204,7 +210,10 @@ const dirGroups = computed<DirGroup[]>(() => {
     }))
 })
 
-const dirMeta = (a: Asset): DirMeta => ({ level: `L${effectiveLevel(a)}`, code: a.code })
+const dirMeta = (a: Asset): DirMeta => {
+  const level = effectiveLevel(a)
+  return { level: `L${level}`, tag: marketLevelName(level), code: a.code }
+}
 const dirCanAdd = () => props.editor && !props.historical && category.value !== '未分类'
 const dirCanDrag = () => props.editor && !props.historical
 const dirHint = computed(() =>
@@ -1641,6 +1650,12 @@ if (!selected.value) selected.value = defaultSelection()
         <button type="button" :aria-pressed="view === 'cpc'" @click="setView('cpc')">
           <Network :size="15" aria-hidden="true" />CPC 树形图
         </button>
+      </div>
+      <div class="model-overview" aria-live="polite">
+        <template v-for="(item, index) in marketOverview" :key="item.label">
+          <span v-if="index" class="mo-sep" aria-hidden="true">·</span>
+          <span><b>{{ item.count }}</b> {{ item.label }}</span>
+        </template>
       </div>
 
       <template v-if="view === 'tree'">

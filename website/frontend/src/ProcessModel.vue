@@ -20,6 +20,7 @@ import {
   MapPin,
   Network,
   Pencil,
+  Plus,
   RefreshCw,
   Route as RouteIcon,
   Search,
@@ -31,7 +32,10 @@ import { api, download, errorText, sameId, segment, type Asset, type Data } from
 import { draft } from './businessModel'
 import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import BpmnEditor from './BpmnEditor.vue'
+import FieldEditor from './FieldEditor.vue'
 import ProcessFlowViewer from './ProcessFlowViewer.vue'
+import { assetFields } from './fields'
+import { levelClass } from './levels'
 import {
   clearLegacyProcessCache,
   isMissingEndpoint,
@@ -81,7 +85,11 @@ const historicalView = computed(() => props.historical || Boolean(props.baseline
 const canEdit = computed(() => props.editor && !historicalView.value)
 const cacheKey = computed(() => props.baseline || '')
 
-const scenarioParam = computed(() => (typeof route.query.scenario === 'string' ? route.query.scenario : ''))
+const scenarioParam = computed(() => {
+  if (typeof route.query.domain === 'string' && route.query.domain) return route.query.domain
+  // 兼容旧链接中的 scenario 参数；新生成的地址统一使用 domain。
+  return typeof route.query.scenario === 'string' ? route.query.scenario : ''
+})
 const processParam = computed(() => (typeof route.query.process === 'string' ? route.query.process : ''))
 const viewParam = computed<'swimlane' | 'list'>(() => (route.query.view === 'list' ? 'list' : 'swimlane'))
 const inWorkbench = computed(() => Boolean(scenarioParam.value))
@@ -232,7 +240,7 @@ async function loadScenario(topic: string, force = false) {
 /* ---------- 查询参数同步 ---------- */
 function syncQuery(next: { scenario?: string; process?: string; view?: 'swimlane' | 'list' }) {
   const query: Record<string, string> = { tab: 'process' }
-  if (next.scenario) query.scenario = next.scenario
+  if (next.scenario) query.domain = next.scenario
   if (next.process) query.process = next.process
   if (next.scenario && next.view) query.view = next.view
   void router.replace({ query })
@@ -395,7 +403,7 @@ function retryFull(asset: Asset | null) {
   void loadFull(asset, true)
 }
 
-/* ---------- 基线 / 场景 / 刷新监听 ---------- */
+/* ---------- 基线 / 领域 / 刷新监听 ---------- */
 watch(() => props.baseline, (value, previous) => {
   summaryAbort?.abort()
   detailAbort?.abort()
@@ -460,7 +468,7 @@ onBeforeUnmount(() => {
   if (groupSwitchTimer != null) window.clearTimeout(groupSwitchTimer)
 })
 
-/* ---------- 场景定位（/business?asset=...） ---------- */
+/* ---------- 领域定位（/business?asset=...） ---------- */
 const locateBusy = ref(false)
 const locateError = ref('')
 let lastLocated = ''
@@ -485,7 +493,7 @@ async function locateAsset(assetId: string) {
     }
     const topic = firstText(asset.attributes?.topic)
     if (!topic) {
-      locateError.value = '该流程资产未归属到任何业务场景，无法在流程模型中定位。'
+      locateError.value = '该流程资产未归属到任何业务领域，无法在流程模型中定位。'
       return
     }
     if (asset.type === 'PROCESS') {
@@ -885,7 +893,7 @@ const bpmnModel = computed<Data>(() => {
 })
 
 /* ---------- 字段展示 ---------- */
-const L2_PRIMARY = ['domainName', 'streamClass', 'purpose', 'definition', 'scope', 'activitiesText', 'scopeStart', 'scopeEnd']
+const L2_PRIMARY = ['streamClass', 'purpose', 'definition', 'scope', 'activitiesText', 'scopeStart', 'scopeEnd']
 const L3_PRIMARY = [
   'verbClass', 'verb', 'eventName', 'purpose', 'definition', 'scope', 'inputInfo', 'outputInfo',
   'inputEntities', 'outputEntities', 'subdomain', 'customers', 'products', 'channels', 'partners',
@@ -895,7 +903,7 @@ const L4_PRIMARY = [
   'pds', 'businessRole', 'operationMode', 'primaryEntity', 'definition', 'scope', 'inputInfo', 'outputInfo',
   'entities', 'businessComponent', 'customers', 'products', 'channels', 'partners', 'scopeInclude', 'scopeExclude',
 ]
-const ROLE_PRIMARY = ['domainName', 'purpose', 'definition', 'scope']
+const ROLE_PRIMARY = ['purpose', 'definition', 'scope']
 
 function primaryKeysFor(asset: Asset | null | undefined): string[] {
   if (!asset) return []
@@ -949,7 +957,7 @@ const filteredActivityTasks = computed(() => {
   })
 })
 
-/* ---------- 场景总览 ---------- */
+/* ---------- 领域总览 ---------- */
 type OverviewFilter = 'all' | 'covered' | 'complete' | 'missing'
 const overviewQuery = ref('')
 const overviewFilter = ref<OverviewFilter>('all')
@@ -992,7 +1000,7 @@ const totalCoverage = computed(() => {
 
 const filterOptions = computed<{ key: OverviewFilter; label: string; count: number }[]>(() => {
   const list = scenarios.value
-  const base = { key: 'all' as OverviewFilter, label: '全部场景', count: list.length }
+  const base = { key: 'all' as OverviewFilter, label: '全部领域', count: list.length }
   if (historicalView.value || legacyMode.value) return [base]
   return [
     base,
@@ -1067,14 +1075,14 @@ function dirMeta(asset: Asset): DirMeta {
   const attrs = asset.attributes || {}
   if (attrs.synthetic) return { level: String(attrs.level || 'L2'), tag: '未归属', code: '' }
   const level = levelOf(asset)
-  if (level === 'L2') return { level: 'L2', tag: '价值流', code: firstText(attrs.standardCode, asset.code) }
+  if (level === 'L2') return { level: 'L2', tag: '价值流', extra: firstText(attrs.streamClass), code: asset.code }
   if (level === 'L3') {
     const count = diagramCountOf(asset)
     const model = Boolean(attrs.hasModelDiagram)
-    const tag = sourceAvailable.value && count > 0 ? `${count} 张源图` : model ? '模型图' : '结构图'
-    return { level: 'L3', tag, code: asset.code }
+    const extra = sourceAvailable.value && count > 0 ? `${count} 张源图` : model ? '模型图' : '结构图'
+    return { level: 'L3', tag: '活动', extra, code: asset.code }
   }
-  if (level === 'L4') return { level: 'L4', tag: firstText(attrs.operationMode) || '任务', code: firstText(attrs.orderNo, asset.code) }
+  if (level === 'L4') return { level: 'L4', tag: '任务', extra: firstText(attrs.operationMode), code: asset.code }
   return { level, code: asset.code }
 }
 
@@ -1096,7 +1104,7 @@ function onTreeOpenDetail(asset: Asset) {
   openAssetPreview(asset)
 }
 
-/* ---------- 场景流程清单与导出 ---------- */
+/* ---------- 领域流程清单与导出 ---------- */
 type ListRowKind = 'L3' | 'L4' | 'ROLE'
 interface ListRow {
   key: string
@@ -1538,12 +1546,58 @@ async function editFromPreview() {
   const target = previewEditTarget.value
   if (target) await editAsset(target)
 }
+
+/* ---------- 新增领域（创建草稿） ---------- */
+const domainOpen = ref(false)
+const domainCode = ref('')
+const domainName = ref('')
+const domainForm = ref<Record<string, unknown>>({})
+const domainBusy = ref(false)
+const domainError = ref('')
+const domainFieldList = assetFields('BUSINESS', 'DOMAIN')
+
+function openDomainDialog() {
+  if (!canEdit.value) return
+  domainCode.value = ''
+  domainName.value = ''
+  domainForm.value = {}
+  domainError.value = ''
+  domainBusy.value = false
+  domainOpen.value = true
+}
+
+async function createDomain() {
+  if (domainBusy.value || !canEdit.value) return
+  const code = domainCode.value.trim()
+  const name = domainName.value.trim()
+  if (!code || !name) {
+    domainError.value = '请填写领域编码和领域名称。'
+    return
+  }
+  domainBusy.value = true
+  domainError.value = ''
+  try {
+    const attrs: Data = {}
+    for (const [key, value] of Object.entries(domainForm.value)) {
+      if (value == null) continue
+      if (typeof value === 'string' && !value.trim()) continue
+      attrs[key] = value
+    }
+    const created = await draft('DOMAIN', code, name, attrs)
+    domainOpen.value = false
+    await router.push({ path: '/modeling', query: { draft: String(created.id) } })
+  } catch (error) {
+    domainError.value = errorText(error)
+  } finally {
+    domainBusy.value = false
+  }
+}
 </script>
 
 <template>
   <div class="process-model">
     <Transition name="pm-view" mode="out-in">
-      <!-- 场景总览 -->
+      <!-- 领域总览 -->
       <div v-if="!inWorkbench" key="overview" class="pm-overview">
         <p v-if="historicalView" class="pm-banner is-readonly">
           <Info :size="14" />
@@ -1551,7 +1605,7 @@ async function editFromPreview() {
         </p>
         <p v-if="legacyMode && !historicalView" class="pm-banner is-legacy" role="status">
           <Info :size="14" />
-          <span>当前后端尚未提供流程场景接口，已自动启用兼容模式：通过模型图谱实时聚合场景数据（首次加载约需数秒），源泳道图覆盖在进入场景后按需统计，模型图标记暂不可用；后端升级后刷新页面即可恢复完整模式。</span>
+          <span>当前后端尚未提供流程领域接口，已自动启用兼容模式：通过模型图谱实时聚合领域数据（首次加载约需数秒），源泳道图覆盖在进入领域后按需统计，模型图标记暂不可用；后端升级后刷新页面即可恢复完整模式。</span>
         </p>
         <p v-if="locateBusy" class="pm-banner is-info" role="status">
           <Loader2 class="spin" :size="14" /><span>正在定位流程资产…</span>
@@ -1572,13 +1626,13 @@ async function editFromPreview() {
                 <span class="pm-sk-line w-90" />
               </div>
             </div>
-            <span class="pm-sr">正在读取流程场景总览…</span>
+            <span class="pm-sr">正在读取流程领域总览…</span>
           </div>
         </template>
 
         <div v-else-if="summaryError && !summary" class="panel pm-state" role="alert">
           <CircleAlert :size="24" />
-          <h3>流程场景总览加载失败</h3>
+          <h3>流程领域总览加载失败</h3>
           <p>{{ summaryError }}</p>
           <div class="pm-state-actions">
             <button type="button" class="button primary" @click="loadSummary(true)"><RefreshCw :size="14" />重新加载</button>
@@ -1588,9 +1642,9 @@ async function editFromPreview() {
         <template v-else-if="summary">
           <section class="panel pm-stats">
             <div class="pm-stat">
-              <span class="pm-stat-label">业务场景</span>
+              <span class="pm-stat-label">业务领域</span>
               <strong>{{ totals?.scenarios ?? 0 }}</strong>
-              <small>按业务场景组织流程模型</small>
+              <small>按业务领域组织流程模型</small>
             </div>
             <div class="pm-stat">
               <span class="pm-stat-label">价值流 L2</span>
@@ -1628,16 +1682,16 @@ async function editFromPreview() {
             <div v-else class="pm-stat pm-stat-cover is-muted">
               <span class="pm-stat-label">源泳道图覆盖</span>
               <strong>—</strong>
-              <small>{{ historicalView ? '历史基线不包含源图覆盖统计' : legacyMode ? '兼容模式：进入场景后按场景统计源图覆盖' : '暂无源图覆盖统计' }}</small>
+              <small>{{ historicalView ? '历史基线不包含源图覆盖统计' : legacyMode ? '兼容模式：进入领域后按领域统计源图覆盖' : '暂无源图覆盖统计' }}</small>
             </div>
           </section>
 
           <div class="panel pm-toolbar">
             <label class="search pm-overview-search">
               <Search :size="15" />
-              <input v-model="overviewQuery" type="search" placeholder="搜索业务场景名称或目录序号" aria-label="搜索业务场景" />
+              <input v-model="overviewQuery" type="search" placeholder="搜索业务领域名称或目录序号" aria-label="搜索业务领域" />
             </label>
-            <div class="pm-filter-chips" role="group" aria-label="按源图覆盖筛选场景">
+            <div class="pm-filter-chips" role="group" aria-label="按源图覆盖筛选领域">
               <button
                 v-for="option in filterOptions"
                 :key="option.key"
@@ -1652,14 +1706,20 @@ async function editFromPreview() {
             </div>
             <label class="pm-sort">
               <span>排序</span>
-              <select v-model="overviewSort" aria-label="场景排序方式">
-                <option value="order">按场景序号</option>
-                <option value="name">按场景名称</option>
+              <select v-model="overviewSort" aria-label="领域排序方式">
+                <option value="order">按领域序号</option>
+                <option value="name">按领域名称</option>
                 <option value="scale">按模型规模</option>
               </select>
             </label>
             <button v-if="hasActiveOverviewFilter" type="button" class="link pm-clear-filter" @click="clearOverviewFilter">清除筛选</button>
             <span v-if="summaryBusy" class="pm-updating" role="status"><Loader2 class="spin" :size="13" />正在刷新…</span>
+            <div v-if="canEdit" class="pm-toolbar-actions">
+              <button type="button" class="button primary" @click="openDomainDialog">
+                <Plus :size="14" aria-hidden="true" />新增领域
+              </button>
+              <RouterLink class="button" to="/imports">导入清单</RouterLink>
+            </div>
           </div>
 
           <p v-if="summaryError && summary" class="inline-error pm-inline-alert" role="alert">
@@ -1668,7 +1728,7 @@ async function editFromPreview() {
           </p>
 
           <div class="pm-result-line" role="status">
-            <span>共显示 <b>{{ filteredScenarios.length }}</b> 个场景<template v-if="hasActiveOverviewFilter">（全部 {{ scenarios.length }} 个）</template></span>
+            <span>共显示 <b>{{ filteredScenarios.length }}</b> 个领域<template v-if="hasActiveOverviewFilter">（全部 {{ scenarios.length }} 个）</template></span>
             <span v-if="!historicalView && !legacyMode" class="pm-legend">
               <i class="pm-dot is-ok"></i>源图完整
               <i class="pm-dot is-warn"></i>待补源图
@@ -1686,11 +1746,11 @@ async function editFromPreview() {
               type="button"
               class="pm-card"
               :style="{ '--i': Math.min(index, 12) }"
-              :aria-label="`进入业务场景 ${item.topic}`"
+              :aria-label="`进入业务领域 ${item.topic}`"
               @click="enterScenario(item.topic)"
             >
               <div class="pm-card-top">
-                <span class="pm-order" :title="item.order ? `目录序号 ${item.order}` : '该场景在当前基线无来源目录序号'">{{ item.order || '—' }}</span>
+                <span class="pm-order" :title="item.order ? `目录序号 ${item.order}` : '该领域在当前基线无来源目录序号'">{{ item.order || '—' }}</span>
                 <span class="pm-card-title">{{ item.topic }}</span>
                 <span v-if="!historicalView && coverageKnown(item)" class="pm-quality" :class="qualityInfo(item).tone">{{ qualityInfo(item).label }}</span>
                 <span v-else-if="historicalView" class="pm-quality is-muted">历史只读</span>
@@ -1717,15 +1777,15 @@ async function editFromPreview() {
                 </div>
               </div>
               <div v-else class="pm-card-cover is-hist">
-                <span>{{ historicalView ? '历史基线不包含源图覆盖统计' : legacyMode ? '兼容模式：进入场景后加载并统计源泳道图覆盖' : '该场景暂无活动，无法统计源图覆盖' }}</span>
+                <span>{{ historicalView ? '历史基线不包含源图覆盖统计' : legacyMode ? '兼容模式：进入领域后加载并统计源泳道图覆盖' : '该领域暂无活动，无法统计源图覆盖' }}</span>
               </div>
-              <span class="pm-card-go">进入场景工作台 <ChevronRight :size="15" /></span>
+              <span class="pm-card-go">进入领域工作台 <ChevronRight :size="15" /></span>
             </button>
           </TransitionGroup>
 
           <div v-else class="panel pm-empty">
             <Search :size="24" />
-            <h3>{{ scenarios.length ? '没有符合筛选条件的业务场景' : '当前基线暂无业务流程场景' }}</h3>
+            <h3>{{ scenarios.length ? '没有符合筛选条件的业务领域' : '当前基线暂无业务流程领域' }}</h3>
             <p v-if="scenarios.length">可调整搜索关键字或清除筛选条件后重试。</p>
             <p v-else>请先在导入中心发布包含流程模型数据的基线。</p>
             <button v-if="hasActiveOverviewFilter" type="button" class="button" @click="clearOverviewFilter">清除筛选</button>
@@ -1734,17 +1794,17 @@ async function editFromPreview() {
 
         <div v-else class="panel pm-empty">
           <Layers :size="24" />
-          <h3>暂无流程场景数据</h3>
-          <p>未读取到业务流程场景，请刷新后重试。</p>
+          <h3>暂无流程领域数据</h3>
+          <p>未读取到业务流程领域，请刷新后重试。</p>
           <button type="button" class="button" @click="loadSummary(true)"><RefreshCw :size="14" />刷新</button>
         </div>
       </div>
 
-      <!-- 场景工作台 -->
+      <!-- 领域工作台 -->
       <div v-else key="workbench" class="pm-workbench">
         <div class="panel pm-wb-head">
           <button type="button" class="button pm-back" @click="backToOverview">
-            <ArrowLeft :size="15" />场景总览
+            <ArrowLeft :size="15" />领域总览
           </button>
           <div class="pm-wb-title">
             <span class="pm-order pm-order-lg">{{ scenarioOrder || '—' }}</span>
@@ -1758,20 +1818,20 @@ async function editFromPreview() {
             </div>
           </div>
           <label class="pm-scenario-switch">
-            <span>切换场景</span>
-            <select :value="scenarioParam" aria-label="切换业务场景" :disabled="!scenarios.length || summaryBusy" @change="onSwitchScenario">
+            <span>切换领域</span>
+            <select :value="scenarioParam" aria-label="切换业务领域" :disabled="!scenarios.length || summaryBusy" @change="onSwitchScenario">
               <option v-if="!scenarios.some((item) => item.topic === scenarioParam)" :value="scenarioParam">{{ scenarioParam }}</option>
               <option v-for="item in scenarios" :key="item.topic" :value="item.topic">
                 {{ item.order ? `${item.order} · ` : '' }}{{ item.topic }}
               </option>
             </select>
           </label>
-          <div class="segmented pm-view-tabs" role="group" aria-label="场景视图切换">
+          <div class="segmented pm-view-tabs" role="group" aria-label="领域视图切换">
             <button type="button" :aria-pressed="viewParam === 'swimlane'" @click="setView('swimlane')">
               <Workflow :size="15" />泳道工作台
             </button>
             <button type="button" :aria-pressed="viewParam === 'list'" @click="setView('list')">
-              <ListTree :size="15" />场景清单
+              <ListTree :size="15" />领域清单
             </button>
           </div>
         </div>
@@ -1782,7 +1842,7 @@ async function editFromPreview() {
         </p>
         <p v-if="legacyMode && !historicalView" class="pm-banner is-legacy" role="status">
           <Info :size="14" />
-          <span>兼容模式：已通过模型图谱实时聚合当前场景，并按活动统计源泳道图；模型图标记暂不可用，后端升级后刷新页面即可恢复。</span>
+          <span>兼容模式：已通过模型图谱实时聚合当前领域，并按活动统计源泳道图；模型图标记暂不可用，后端升级后刷新页面即可恢复。</span>
         </p>
         <p v-if="locateBusy" class="pm-banner is-info" role="status"><Loader2 class="spin" :size="14" /><span>正在定位流程资产…</span></p>
         <p v-if="locateError" class="inline-error" role="alert">{{ locateError }}</p>
@@ -1820,25 +1880,25 @@ async function editFromPreview() {
           <div class="panel pm-tree-panel pm-sk-tree">
             <span class="pm-sk-line w-40 tall" />
             <span v-for="n in 7" :key="n" class="pm-sk-line" :style="{ width: `${82 - (n % 3) * 13}%` }" />
-            <span class="pm-sr">正在读取场景流程目录…</span>
+            <span class="pm-sr">正在读取领域流程目录…</span>
           </div>
           <div class="panel pm-sk-detail">
             <span class="pm-sk-line w-30" />
             <span class="pm-sk-line w-60 tall" />
             <span class="pm-sk-line w-90" />
             <div class="pm-sk-canvas">
-              <Loader2 class="spin" :size="22" /><span>正在读取场景流程模型…</span>
+              <Loader2 class="spin" :size="22" /><span>正在读取领域流程模型…</span>
             </div>
           </div>
         </div>
 
         <div v-else-if="!detail && detailError" class="panel pm-state" role="alert">
           <CircleAlert :size="24" />
-          <h3>场景流程模型读取失败</h3>
+          <h3>领域流程模型读取失败</h3>
           <p>{{ detailError }}</p>
           <div class="pm-state-actions">
             <button type="button" class="button primary" @click="loadScenario(scenarioParam, true)"><RefreshCw :size="14" />重新加载</button>
-            <button type="button" class="button" @click="backToOverview">返回场景总览</button>
+            <button type="button" class="button" @click="backToOverview">返回领域总览</button>
           </div>
         </div>
 
@@ -1848,12 +1908,12 @@ async function editFromPreview() {
             <button type="button" class="link" @click="loadScenario(scenarioParam, true)">重试</button>
           </p>
 
-          <!-- 场景流程清单 -->
+          <!-- 领域流程清单 -->
           <section v-if="viewParam === 'list'" class="panel pm-list-panel">
             <div class="pm-list-tools">
               <label class="search pm-list-search">
                 <Search :size="15" />
-                <input v-model="listQuery" type="search" placeholder="搜索名称、编码、序号、角色、价值流或说明" aria-label="搜索场景流程清单" />
+                <input v-model="listQuery" type="search" placeholder="搜索名称、编码、序号、角色、价值流或说明" aria-label="搜索领域流程清单" />
               </label>
               <div class="segmented pm-list-types" role="group" aria-label="按类型筛选">
                 <button type="button" :aria-pressed="listType === 'all'" @click="listType = 'all'">全部</button>
@@ -1883,7 +1943,7 @@ async function editFromPreview() {
               <small>角色（{{ roleList.length }} 个）不归属具体价值流；选定价值流后仅显示该价值流下的活动与任务。</small>
             </div>
             <div v-if="allListRows.length" class="pm-list-scroll">
-              <div class="pm-list-table" role="table" aria-label="场景流程清单">
+              <div class="pm-list-table" role="table" aria-label="领域流程清单">
                 <div class="pm-list-row pm-list-head" role="row">
                   <span role="columnheader">层级</span>
                   <span role="columnheader">序号</span>
@@ -1902,7 +1962,7 @@ async function editFromPreview() {
                   role="row"
                   @click="onListRow(row)"
                 >
-                  <span role="cell"><i class="pm-level-tag" :class="row.kind === 'L4' ? 'is-l4' : row.kind === 'ROLE' ? 'is-role' : 'is-l3'">{{ row.levelLabel }}</i></span>
+                  <span role="cell"><i class="pm-level-tag" :class="row.kind === 'ROLE' ? 'is-role' : levelClass(row.kind)">{{ row.levelLabel }}</i></span>
                   <span role="cell" class="pm-list-order">{{ row.order || '—' }}</span>
                   <span role="cell" class="pm-list-name">
                     <strong>{{ row.name }}</strong>
@@ -1918,8 +1978,8 @@ async function editFromPreview() {
             </div>
             <div v-else class="pm-empty pm-empty-inline">
               <ListTree :size="24" />
-              <h3>当前场景暂无流程清单数据</h3>
-              <p>价值流、活动、任务与角色均为空，可能该基线尚未导入该场景的流程模型。</p>
+              <h3>当前领域暂无流程清单数据</h3>
+              <p>价值流、活动、任务与角色均为空，可能该基线尚未导入该领域的流程模型。</p>
             </div>
             <div v-if="allListRows.length && !filteredListRows.length" class="pm-empty pm-empty-inline">
               <Search :size="24" />
@@ -1940,7 +2000,7 @@ async function editFromPreview() {
               :historical="true"
               :meta="dirMeta"
               :hint="dirHint"
-              empty-text="当前场景暂无流程节点。"
+              empty-text="当前领域暂无流程节点。"
               search-placeholder="查找价值流、活动或任务"
               @select="onTreeSelect"
               @locate="onTreeSelect"
@@ -1958,7 +2018,7 @@ async function editFromPreview() {
                       <span class="pm-crumb is-cur">价值流</span>
                     </nav>
                     <div class="pm-title-row">
-                      <span class="pm-level-pill is-l2">L2 价值流</span>
+                      <span class="pm-level-pill" :class="levelClass('L2')">L2 价值流</span>
                       <h3>{{ selectedAsset.name }}</h3>
                       <span v-if="selectedAsset.attributes.orderNo" class="pm-chip">{{ selectedAsset.attributes.orderNo }}</span>
                       <button v-if="canEdit" type="button" class="button pm-edit-btn" :disabled="isEditing(selectedAsset)" @click="editAsset(selectedAsset)">
@@ -1967,8 +2027,6 @@ async function editFromPreview() {
                     </div>
                     <p class="pm-code-line">
                       编码 <code>{{ selectedAsset.code }}</code>
-                      <template v-if="selectedAsset.attributes.standardCode"> · 标准编码 {{ selectedAsset.attributes.standardCode }}</template>
-                      <template v-if="selectedAsset.attributes.domainName"> · 业务领域 {{ selectedAsset.attributes.domainName }}</template>
                     </p>
                     <p v-if="editError" class="inline-error" role="alert">{{ editError }}</p>
                   </header>
@@ -2024,11 +2082,11 @@ async function editFromPreview() {
                           </button>
                         </li>
                       </ul>
-                      <p v-else class="pm-muted-note">该价值流下暂无活动。可切换到其他价值流，或在场景清单中查看全部资产。</p>
+                      <p v-else class="pm-muted-note">该价值流下暂无活动。可切换到其他价值流，或在领域清单中查看全部资产。</p>
                     </section>
 
                     <section v-if="roleList.length" class="pm-subpanel">
-                      <div class="pm-sec-head"><h4>场景角色</h4><span class="pm-sec-count">{{ roleList.length }} 个角色 · 点击浅层展开</span></div>
+                      <div class="pm-sec-head"><h4>领域角色</h4><span class="pm-sec-count">{{ roleList.length }} 个角色 · 点击浅层展开</span></div>
                       <div class="pm-role-chips">
                         <button
                           v-for="role in roleList"
@@ -2056,7 +2114,7 @@ async function editFromPreview() {
                       <span class="pm-crumb is-cur">活动</span>
                     </nav>
                     <div class="pm-title-row">
-                      <span class="pm-level-pill is-l3">L3 活动</span>
+                      <span class="pm-level-pill" :class="levelClass('L3')">L3 活动</span>
                       <h3>{{ selectedActivity.name }}</h3>
                       <span v-if="selectedActivity.attributes.orderNo" class="pm-chip">{{ selectedActivity.attributes.orderNo }}</span>
                       <span v-if="sourceAvailable" class="pm-quality" :class="selectedActivityDiagramCount > 0 ? 'is-ok' : 'is-warn'">
@@ -2225,7 +2283,7 @@ async function editFromPreview() {
                       <span class="pm-crumb is-cur">任务</span>
                     </nav>
                     <div class="pm-title-row">
-                      <span class="pm-level-pill is-l4">L4 任务</span>
+                      <span class="pm-level-pill" :class="levelClass('L4')">L4 任务</span>
                       <h3>{{ firstText(selectedTask.attributes.flowName, selectedTask.name) }}</h3>
                       <span v-if="selectedTask.attributes.orderNo" class="pm-chip">{{ selectedTask.attributes.orderNo }}</span>
                       <button v-if="taskActivity" type="button" class="button primary pm-edit-btn" @click="chooseNode(taskActivity, 'swimlane')">
@@ -2303,9 +2361,9 @@ async function editFromPreview() {
 
                 <section v-else key="empty" class="panel pm-empty">
                   <Layers :size="24" />
-                  <h3>当前场景暂无可展示的流程节点</h3>
-                  <p>可切换场景，或在场景总览查看其他业务场景。</p>
-                  <button type="button" class="button" @click="backToOverview">返回场景总览</button>
+                  <h3>当前领域暂无可展示的流程节点</h3>
+                  <p>可切换领域，或在领域总览查看其他业务领域。</p>
+                  <button type="button" class="button" @click="backToOverview">返回领域总览</button>
                 </section>
               </Transition>
             </div>
@@ -2314,7 +2372,7 @@ async function editFromPreview() {
 
         <div v-else class="panel pm-empty">
           <Layers :size="24" />
-          <h3>正在等待场景数据…</h3>
+          <h3>正在等待领域数据…</h3>
           <button type="button" class="button" @click="loadScenario(scenarioParam, true)"><RefreshCw :size="14" />重新加载</button>
         </div>
       </div>
@@ -2359,7 +2417,8 @@ async function editFromPreview() {
           </div>
           <div class="pp-title-row">
             <h3 class="pp-title">{{ preview.kind === 'node' ? preview.node.name : preview.asset.name }}</h3>
-            <span class="pp-badge">{{ preview.kind === 'node' ? flowNodeTypeLabel(preview.node.type) : preview.levelLabel }}</span>
+            <span v-if="preview.kind === 'node'" class="pp-badge">{{ flowNodeTypeLabel(preview.node.type) }}</span>
+            <span v-else class="pp-lv" :class="levelClass(preview.levelLabel)">{{ preview.levelLabel }}</span>
             <template v-if="preview.kind === 'node'">
               <span v-if="preview.structural" class="pp-badge is-soft">结构泳道图任务</span>
               <span v-else-if="preview.taskExact" class="pp-badge is-soft">已关联 L4 任务</span>
@@ -2502,6 +2561,37 @@ async function editFromPreview() {
         </footer>
       </div>
     </el-drawer>
+
+    <el-dialog
+      v-model="domainOpen"
+      title="新增领域"
+      width="min(620px, 94vw)"
+      :show-close="!domainBusy"
+      :close-on-click-modal="false"
+      :close-on-press-escape="!domainBusy"
+    >
+      <div class="pm-domain-form">
+        <p class="pm-domain-note">领域用于组织流程模型目录；提交后生成评审草稿，进入建模中心继续完善。</p>
+        <label class="field">
+          <span>领域编码</span>
+          <input v-model="domainCode" type="text" placeholder="如 CLR" :disabled="domainBusy" />
+        </label>
+        <label class="field">
+          <span>领域名称</span>
+          <input v-model="domainName" type="text" placeholder="如 清算管理" :disabled="domainBusy" />
+        </label>
+        <FieldEditor v-model="domainForm" :fields="domainFieldList" :disabled="domainBusy" />
+        <p v-if="domainError" class="inline-error" role="alert">{{ domainError }}</p>
+      </div>
+      <template #footer>
+        <div class="pm-domain-actions">
+          <button type="button" class="button" :disabled="domainBusy" @click="domainOpen = false">取消</button>
+          <button type="button" class="button primary" :disabled="domainBusy || !domainCode.trim() || !domainName.trim()" @click="createDomain">
+            {{ domainBusy ? '正在创建草稿…' : '创建领域草稿' }}
+          </button>
+        </div>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -2953,6 +3043,36 @@ async function editFromPreview() {
   font-size: 12.5px;
 }
 
+.pm-toolbar-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pm-clear-filter + .pm-toolbar-actions {
+  margin-left: 0;
+}
+
+.pm-domain-form {
+  display: grid;
+  gap: 10px;
+}
+
+.pm-domain-note {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: #6c7787;
+}
+
+.pm-domain-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .pm-updating {
   display: inline-flex;
   align-items: center;
@@ -3006,7 +3126,7 @@ async function editFromPreview() {
 .pm-dot.is-ok { background: #2f8f6b; }
 .pm-dot.is-warn { background: #c58c2c; }
 
-/* ---------- 场景卡片 ---------- */
+/* ---------- 领域卡片 ---------- */
 .pm-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(292px, 1fr));
@@ -3418,21 +3538,6 @@ button.pm-crumb:hover {
   font-size: 11.5px;
   font-weight: 700;
   letter-spacing: 0.02em;
-}
-
-.pm-level-pill.is-l2 {
-  background: #fbeceb;
-  color: #963535;
-}
-
-.pm-level-pill.is-l3 {
-  background: #fdf3e2;
-  color: #96621b;
-}
-
-.pm-level-pill.is-l4 {
-  background: #eaf2fb;
-  color: #2f6394;
 }
 
 .pm-chip {
@@ -4061,7 +4166,7 @@ button.pm-crumb:hover {
   margin-bottom: 8px;
 }
 
-/* ---------- 场景清单 ---------- */
+/* ---------- 领域清单 ---------- */
 .pm-list-panel {
   min-width: 0;
   overflow: hidden;
@@ -4233,8 +4338,6 @@ button.pm-crumb:hover {
   white-space: nowrap;
 }
 
-.pm-level-tag.is-l3 { background: #fdf3e2; color: #96621b; }
-.pm-level-tag.is-l4 { background: #eaf2fb; color: #2f6394; }
 .pm-level-tag.is-role { background: #f1ecf8; color: #6943a1; }
 
 /* ---------- 视图切换动效 ---------- */
@@ -4421,6 +4524,18 @@ button.pm-crumb:hover {
 .pp-badge.is-soft {
   background: rgba(255, 255, 255, 0.12);
   border: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+.pp-lv {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
 }
 
 .pp-meta {

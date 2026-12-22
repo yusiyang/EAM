@@ -53,7 +53,7 @@ async function loadAssetGraph(signal: AbortSignal): Promise<GraphData> {
   return { nodes, edges: [] }
 }
 async function load(refresh = true) {
-  // 流程模型按场景/资产按需加载，不再请求全量业务图谱（曾约 20MB）
+  // 流程模型按领域/资产按需加载，不再请求全量业务图谱（曾约 20MB）
   if (props.tab === 'process') {
     busy.value = false
     error.value = ''

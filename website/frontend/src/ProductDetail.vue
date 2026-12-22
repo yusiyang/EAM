@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ArrowDown, ArrowUp, BookOpen, Check, Copy, ListTree, ShieldCheck, Target } from 'lucide-vue-next'
-import { isData, type Asset, type Data } from './api'
-import { label, text, time, tone } from './ui'
+import type { Asset, Data } from './api'
+import { levelClass } from './levels'
+import { label, text, time } from './ui'
 
 const props = defineProps<{
   node: Asset
@@ -25,13 +26,11 @@ const tier = computed(() =>
 const level = computed(() => (tier.value === '产品线' ? 1 : tier.value === '产品组' ? 2 : 3))
 const levelText = computed(() => `L${level.value} · ${tier.value}`)
 const statusText = computed(() => label(props.node.status))
-const statusTone = computed(() => tone(props.node.status))
 const updated = computed(() => time(props.node.updatedAt))
 const purpose = computed(() => text(attrs.value.purpose))
 const definition = computed(() => text(attrs.value.definition))
 const scopeText = computed(() => text(attrs.value.scope))
 const remarks = computed(() => String(attrs.value.remarks ?? '').trim())
-const standard = computed(() => text(attrs.value.standardCode))
 
 const lineName = computed(() => {
   if (isCategory.value) {
@@ -72,19 +71,6 @@ const legacyNames = computed(() =>
     .split(/[\n、,，;；]+/)
     .map((item) => item.trim())
     .filter(Boolean),
-)
-
-type AssemblyRow = { name: string }
-function entries(data: Data, key: string): AssemblyRow[] {
-  const value = data[key]
-  if (!Array.isArray(value)) return []
-  return value.filter(isData).map((row) => ({ name: text(row['名称']) }))
-}
-const components = computed(() => entries(attrs.value, 'components'))
-const productConditions = computed(() => entries(attrs.value, 'productConditions'))
-const productAttributes = computed(() => entries(attrs.value, 'productAttributes'))
-const hasAssembly = computed(
-  () => components.value.length + productConditions.value.length + productAttributes.value.length > 0,
 )
 
 const copied = ref(false)
@@ -153,7 +139,7 @@ function copyCode() {
       </nav>
       <div class="d-title-row">
         <h3 class="d-title">{{ node.name }}</h3>
-        <span class="d-tag d-tag-lv">{{ levelText }}</span>
+        <span class="d-tag d-tag-lv" :class="levelClass(level)">{{ levelText }}</span>
         <span v-if="isCategory" class="d-tag d-tag-read"><i aria-hidden="true"></i>只读分类</span>
         <span v-else class="d-tag d-tag-ok"><i aria-hidden="true"></i>{{ statusText }}</span>
       </div>
@@ -303,113 +289,6 @@ function copyCode() {
       <div v-else class="rel-none">暂无对应客户现状三级产品。</div>
     </section>
 
-    <section v-if="!isCategory" class="d-block">
-      <div class="d-block-head">
-        <h4>产品装配</h4>
-        <span class="d-block-sub">产品组件 · 产品条件 · 产品属性</span>
-      </div>
-      <div v-if="hasAssembly" class="assembly-grid">
-        <article class="assembly-card">
-          <div class="ac-head">
-            <span>产品组件</span>
-            <em>{{ components.length }}</em>
-          </div>
-          <div v-if="components.length" class="ac-tags">
-            <span v-for="(row, i) in components" :key="i" class="ac-tag">{{ row.name }}</span>
-          </div>
-          <p v-else class="ac-empty">暂无组件</p>
-        </article>
-        <article class="assembly-card">
-          <div class="ac-head">
-            <span>产品条件</span>
-            <em>{{ productConditions.length }}</em>
-          </div>
-          <div v-if="productConditions.length" class="ac-tags">
-            <span v-for="(row, i) in productConditions" :key="i" class="ac-tag">{{ row.name }}</span>
-          </div>
-          <p v-else class="ac-empty">暂无条件</p>
-        </article>
-        <article class="assembly-card">
-          <div class="ac-head">
-            <span>产品属性</span>
-            <em>{{ productAttributes.length }}</em>
-          </div>
-          <div v-if="productAttributes.length" class="ac-tags">
-            <span v-for="(row, i) in productAttributes" :key="i" class="ac-tag">{{ row.name }}</span>
-          </div>
-          <p v-else class="ac-empty">暂无属性</p>
-        </article>
-      </div>
-      <div v-else class="rel-none">尚未维护产品组件、产品条件与产品属性，可在「完整属性与关联」中维护产品装配。</div>
-    </section>
-
-    <section class="d-block">
-      <div class="d-block-head">
-        <h4>基本信息</h4>
-        <span class="d-block-sub">{{ isCategory ? '目录口径与下级范围' : '来源与数据口径' }}</span>
-      </div>
-      <dl v-if="isCategory" class="info-grid">
-        <div>
-          <dt>分类层级</dt>
-          <dd>{{ levelText }}</dd>
-        </div>
-        <div>
-          <dt>所属产品线</dt>
-          <dd>{{ lineName }}</dd>
-        </div>
-        <div>
-          <dt>所属产品组</dt>
-          <dd>{{ groupName === '—' ? '—（产品线不含产品组）' : groupName }}</dd>
-        </div>
-        <div>
-          <dt>直接下级</dt>
-          <dd>{{ children.length ? children.length + ' 个' : '无' }}</dd>
-        </div>
-        <div>
-          <dt>基础产品数</dt>
-          <dd>{{ productCount ? productCount + ' 项' : '无' }}</dd>
-        </div>
-        <div>
-          <dt>数据状态</dt>
-          <dd><span class="ok-dot dot-neutral" aria-hidden="true"></span>只读分类</dd>
-        </div>
-      </dl>
-      <dl v-else class="info-grid">
-        <div>
-          <dt>产品编码</dt>
-          <dd class="mono">{{ node.code }}</dd>
-        </div>
-        <div>
-          <dt>标准编码</dt>
-          <dd class="mono">{{ standard }}</dd>
-        </div>
-        <div>
-          <dt>产品层级</dt>
-          <dd>L3 · 基础产品</dd>
-        </div>
-        <div>
-          <dt>所属产品线</dt>
-          <dd>{{ lineName }}</dd>
-        </div>
-        <div>
-          <dt>所属产品组</dt>
-          <dd>{{ groupName }}</dd>
-        </div>
-        <div>
-          <dt>所属专题</dt>
-          <dd>{{ text(attrs.topic) }}</dd>
-        </div>
-        <div>
-          <dt>数据状态</dt>
-          <dd><span class="ok-dot" :class="'dot-' + statusTone" aria-hidden="true"></span>{{ statusText }}</dd>
-        </div>
-        <div>
-          <dt>更新时间</dt>
-          <dd>{{ updated }}</dd>
-        </div>
-      </dl>
-    </section>
-
     <p class="d-note">
       口径说明：业务目的、业务定义、适用范围与备注取自产品模型资产属性原始值（purpose / definition / scope / remarks），未作改写；产品线、产品组目录节点依据已发布产品资产的 productLine / productGroup 属性合成，仅作只读分类浏览；「对应客户现状表三级产品」取自 legacyProductText 字段，已导入为现状产品（LEGACY_PRODUCT）并通过 CORRESPONDS_TO 建立映射。
     </p>
@@ -482,10 +361,6 @@ function copyCode() {
   font-size: 11.5px;
   font-weight: 600;
   white-space: nowrap;
-}
-.d-tag-lv {
-  background: #fdeaea;
-  color: #b00000;
 }
 .d-tag-ok {
   background: #e9f6ee;
@@ -849,128 +724,6 @@ function copyCode() {
   background: #fff8f8;
   color: #a30000;
 }
-.assembly-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-.assembly-card {
-  border: 1px solid #e6e9ef;
-  border-radius: 9px;
-  padding: 9px 11px;
-  background: #fafbfc;
-  min-width: 0;
-}
-.ac-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: #39414e;
-  margin-bottom: 6px;
-}
-.ac-head em {
-  font-style: normal;
-  font-size: 11px;
-  font-weight: 700;
-  min-width: 20px;
-  height: 18px;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: #f1f3f6;
-  color: #6b7686;
-  display: inline-grid;
-  place-items: center;
-  font-variant-numeric: tabular-nums;
-}
-.ac-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-.ac-tag {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 7px;
-  border-radius: 5px;
-  background: #fff;
-  border: 1px solid #e4e9ef;
-  font-size: 11.5px;
-  line-height: 17px;
-  color: #4a5563;
-  overflow-wrap: anywhere;
-}
-.ac-empty {
-  margin: 0;
-  font-size: 12px;
-  color: #98a3b2;
-}
-.info-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0;
-  margin: 0;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  overflow: hidden;
-  background: #fff;
-}
-.info-grid > div {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 9px 13px;
-  border-bottom: 1px solid var(--line);
-  min-width: 0;
-}
-.info-grid > div:nth-child(odd) {
-  border-right: 1px solid var(--line);
-}
-.info-grid > div:nth-last-child(-n + 2) {
-  border-bottom: 0;
-}
-.info-grid dt {
-  flex: none;
-  width: 68px;
-  font-size: 12px;
-  color: var(--muted);
-  line-height: 20px;
-}
-.info-grid dd {
-  margin: 0;
-  flex: 1;
-  min-width: 0;
-  font-size: 12.5px;
-  color: #333b47;
-  line-height: 20px;
-  word-break: break-all;
-}
-.info-grid dd.mono {
-  font-family: var(--font-mono);
-  font-weight: 600;
-  color: #a30000;
-  letter-spacing: 0.2px;
-}
-.ok-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #22a35c;
-  margin-right: 6px;
-  vertical-align: 1px;
-}
-.ok-dot.dot-danger {
-  background: var(--danger);
-}
-.ok-dot.dot-warning {
-  background: var(--warning);
-}
-.ok-dot.dot-neutral {
-  background: #a6afbd;
-}
 .d-note {
   margin: 14px 26px 16px;
   font-size: 11.5px;
@@ -983,9 +736,6 @@ function copyCode() {
 }
 @media (max-width: 1360px) {
   .d-two {
-    grid-template-columns: 1fr;
-  }
-  .assembly-grid {
     grid-template-columns: 1fr;
   }
 }
