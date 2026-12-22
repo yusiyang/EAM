@@ -175,12 +175,9 @@ const searchResults = computed(() => {
 })
 const searchResultsShown = computed(() => searchResults.value.slice(0, 40))
 
-const metricTopics = computed(() => {
-  const metric = (topic: BusinessObjectTopic) => (treemapMetric.value === 'objects' ? topic.objects.length : topic.entityCount)
-  return [...topics.value].sort((a, b) => metric(b) - metric(a) || a.name.localeCompare(b.name, 'zh-CN'))
-})
 const topicBento = computed(() => {
-  const list = metricTopics.value
+  // 区块位置和宽度固定，切换口径时只改变区块内的文字，避免整张版图忽闪。
+  const list = [...topics.value].sort((a, b) => b.objects.length - a.objects.length || a.name.localeCompare(b.name, 'zh-CN'))
   const spans = list.length === 9 ? [9, 8, 7, 4, 4, 4, 4, 4, 4] : list.map(() => 4)
   return list.map((topic, index) => ({
     topic,
@@ -880,19 +877,18 @@ watch(
               <div>
                 <h3 id="bo-treemap-title">主题版图</h3>
               </div>
-              <div class="segmented bo-metric-switch" role="group" aria-label="主题版图排序口径">
+              <div class="segmented bo-metric-switch" role="group" aria-label="主题版图数据口径">
                 <button type="button" :aria-pressed="treemapMetric === 'objects'" @click="treemapMetric = 'objects'">按对象数</button>
                 <button
                   type="button"
                   :aria-pressed="treemapMetric === 'entities'"
                   :disabled="!entitiesReady"
-                  :title="entitiesReady ? '按关联实体数量排序与区分区块宽度' : '实体关联数据加载中'"
+                  :title="entitiesReady ? '切换为按关联实体数显示' : '实体关联数据加载中'"
                   @click="treemapMetric = 'entities'"
                 >按实体数</button>
               </div>
             </header>
-            <Transition name="bo-metric" mode="out-in">
-              <div :key="treemapMetric" class="bo-topic-map" role="group" aria-label="业务对象主题版图">
+            <div class="bo-topic-map" role="group" aria-label="业务对象主题版图">
                 <button
                   v-for="item in topicBento"
                   :key="item.topic.name"
@@ -904,12 +900,15 @@ watch(
                   @click="requestTopic(item.topic.name)"
                 >
                   <span class="bo-tm-name">{{ item.topic.name }}</span>
-                  <span class="bo-tm-count"><b>{{ bentoPrimaryCount(item.topic) }}</b><span>{{ bentoPrimaryUnit() }}</span></span>
-                  <span class="bo-tm-sub">{{ entitiesReady ? bentoSecondary(item.topic) : '实体关联加载中…' }}</span>
+                  <Transition name="bo-metric-text" mode="out-in">
+                    <span :key="`${treemapMetric}-${entitiesReady}`" class="bo-tm-metric">
+                      <span class="bo-tm-count"><b>{{ bentoPrimaryCount(item.topic) }}</b><span>{{ bentoPrimaryUnit() }}</span></span>
+                      <span class="bo-tm-sub">{{ entitiesReady ? bentoSecondary(item.topic) : '实体关联加载中…' }}</span>
+                    </span>
+                  </Transition>
                   <span class="bo-tm-arrow">进入主题 →</span>
                 </button>
-              </div>
-            </Transition>
+            </div>
           </section>
 
           <div class="bo-overview-cols">
@@ -1093,9 +1092,9 @@ watch(
 .bo-page-enter-active, .bo-page-leave-active { transition: opacity 0.16s ease, transform 0.16s ease; }
 .bo-page-enter-from { opacity: 0; transform: translateY(5px); }
 .bo-page-leave-to { opacity: 0; transform: translateY(-3px); }
-.bo-metric-enter-active, .bo-metric-leave-active { transition: opacity 0.2s ease, transform 0.2s cubic-bezier(0.22, 0.61, 0.36, 1); }
-.bo-metric-enter-from { opacity: 0; transform: translateY(6px) scale(0.995); }
-.bo-metric-leave-to { opacity: 0; transform: translateY(-4px) scale(0.995); }
+.bo-metric-text-enter-active, .bo-metric-text-leave-active { transition: opacity 0.16s ease, transform 0.16s ease; }
+.bo-metric-text-enter-from { opacity: 0; transform: translateY(3px); }
+.bo-metric-text-leave-to { opacity: 0; transform: translateY(-3px); }
 
 .bo-loading { display: grid; gap: 14px; padding: 18px 20px 22px; border: 1px solid #e4eaf1; border-radius: 12px; background: #fff; }
 .bo-loading-title { display: flex; align-items: center; gap: 8px; color: #3f5268; font-size: 13px; }
@@ -1192,6 +1191,7 @@ watch(
 .bo-tm-cell:hover, .bo-tm-cell:focus-visible { z-index: 2; transform: translateY(-2px); filter: brightness(1.06); box-shadow: 0 8px 22px rgba(25, 43, 65, 0.24); outline: none; }
 .bo-tm-cell:active:not(:disabled) { transform: translateY(0) scale(0.992); }
 .bo-tm-name { font-size: 16px; font-weight: 700; line-height: 1.3; white-space: nowrap; }
+.bo-tm-metric { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; }
 .bo-tm-count { display: inline-flex; align-items: baseline; gap: 3px; font-size: 10px; line-height: 1.4; opacity: 0.94; white-space: nowrap; }
 .bo-tm-count b { font-size: 21px; line-height: 1.2; font-weight: 700; font-variant-numeric: tabular-nums; }
 .bo-tm-sub { font-size: 10px; line-height: 1.5; opacity: 0.84; white-space: nowrap; }
