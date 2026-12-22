@@ -14,7 +14,7 @@ import Pagination from './Pagination.vue'
 import Chart from './Chart.vue'
 import RecordData from './RecordData.vue'
 import BusinessLibrary from './BusinessLibrary.vue'
-import DirectoryTree, { type DirGroup, type DirMeta, type DirRow } from './DirectoryTree.vue'
+import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import { levelClass } from './levels'
 const props = defineProps<{
   graph: GraphData
@@ -22,8 +22,7 @@ const props = defineProps<{
   editor: boolean
   historical: boolean
   relations: boolean
-  hideToolbar?: boolean
-  hidePagination?: boolean
+  toolsOnly?: boolean
 }>()
 const route = useRoute(),
   router = useRouter(),
@@ -115,19 +114,6 @@ const hierarchyRows = computed<DirRow[]>(() => {
     result[i].end = end
   }
   return result
-})
-const objectTopicGroups = computed<DirGroup[] | undefined>(() => {
-  if (!props.hideToolbar || kind !== 'BUSINESS_OBJECT') return undefined
-  const groups = new Map<string, Asset[]>()
-  for (const asset of scope.value) {
-    const topic = attrText(asset, 'subject') || '未分类'
-    const items = groups.get(topic)
-    if (items) items.push(asset)
-    else groups.set(topic, [asset])
-  }
-  return [...groups.entries()]
-    .sort(([nameA, itemsA], [nameB, itemsB]) => itemsB.length - itemsA.length || nameA.localeCompare(nameB, 'zh-CN'))
-    .map(([topic, items]) => ({ key: topic, label: topic, items }))
 })
 
 /* ---------- 树形目录统一元信息（与产品/市场/流程共用 DirectoryTree） ---------- */
@@ -403,9 +389,6 @@ const list = computed(() => {
     .filter((a) => (!set || set.has(a)) && matches([a.name, a.code, fullProcesses.value?.get(String(a.id))?.attributes ?? displayAttributes(a)], filter.value))
     .sort((a, b) => collator.compare(val(a), val(b)) * (reverse.value ? -1 : 1))
 })
-const visibleList = computed(() =>
-  props.hidePagination ? list.value : list.value.slice((page.value - 1) * size.value, page.value * size.value),
-)
 watch([filter, sort, category, selected], () => {
   page.value = 1
 })
@@ -749,10 +732,10 @@ defineExpose({
     retire.value = true
   },
   openTemplates: () => { templates.value = true },
-  exportBusinessObjects: () => exportList(),
 })
 </script>
 <template>
+  <template v-if="!toolsOnly">
   <div v-if="market" class="tabs">
     <button
       v-for="m in all.some(a=>!markets.includes(String(a.attributes.marketClass))) ? [...markets, '未分类'] : markets"
@@ -767,7 +750,7 @@ defineExpose({
       {{ m === '未分类' ? m : m + '分类' }}
     </button>
   </div>
-  <div v-if="!hideToolbar" class="button-row">
+  <div class="button-row">
     <div v-if="overviewItems.length" class="model-overview" aria-live="polite">
       <template v-for="(item, index) in overviewItems" :key="item.label">
         <span v-if="index" class="mo-sep" aria-hidden="true">·</span>
@@ -816,8 +799,6 @@ defineExpose({
       class="tree-panel"
       :title="treeDirTitle"
       :rows="hierarchyRows"
-      :groups="objectTopicGroups"
-      :collapse-groups-by-default="hideToolbar"
       :total="hierarchyRows.length"
       :selected-id="dirSelectedId"
       :editor="editor"
@@ -825,7 +806,7 @@ defineExpose({
       :meta="dirMeta"
       :can-add="canAdd"
       :can-drag="treeCanDrag"
-      :hint="hideToolbar ? '' : treeDirHint"
+      :hint="treeDirHint"
       :add-label="'新增下级' + label(kind)"
       :empty-text="'当前暂无' + label(kind) + '目录数据。'"
       search-placeholder="查找名称或编码"
@@ -934,7 +915,7 @@ defineExpose({
               </thead>
               <tbody>
                 <tr
-                  v-for="a in visibleList"
+                  v-for="a in list.slice((page - 1) * size, page * size)"
                   :key="a.id"
                   class="clickable-row"
                   @click="open(a, 'detail')"
@@ -992,7 +973,6 @@ defineExpose({
             </table>
           </div>
           <Pagination
-            v-if="!hidePagination"
             :page="page"
             :page-size="size"
             :total="list.length"
@@ -1006,6 +986,7 @@ defineExpose({
       </template>
     </div>
   </div>
+  </template>
   <el-drawer v-model="dialog" :title="(active ? editable ? '查看与变更' : '查看' : '新增') + label(type)" size="min(680px,95vw)">
     <div class="main">
       <label class="field">编码<input v-model.trim="code" :disabled="!!active || !editable" /></label

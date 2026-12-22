@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Download, Layers3, ListTree, Network, Pencil, Plus, Search, Trash2, Upload, X } from 'lucide-vue-next'
 import { ApiError, api, errorText, loadGraph, type Asset, type Edge, type GraphData } from './api'
 import BusinessMap from './BusinessMap.vue'
+import Pagination from './Pagination.vue'
 import { saveJson } from './businessModel'
 import {
   buildBusinessObjectAtlas,
@@ -25,7 +26,6 @@ const props = withDefaults(defineProps<{
   refreshKey: 0,
 })
 
-type DisplayMode = 'atlas' | 'ledger'
 type TreemapMetric = 'objects' | 'entities'
 
 interface TopicTone {
@@ -49,14 +49,17 @@ const TOPIC_TONES: Record<string, TopicTone> = {
 }
 const FALLBACK_TONE = TOPIC_TONES['未分类']
 
-const displayMode = ref<DisplayMode>('atlas')
-const ledgerRef = ref<InstanceType<typeof BusinessMap> | null>(null)
+const toolsRef = ref<InstanceType<typeof BusinessMap> | null>(null)
 const canEdit = computed(() => props.editor && !props.historical)
 const activeTopic = ref('')
 const expandedTopics = ref<string[]>([])
 const selectedId = ref('')
 const query = ref('')
 const treemapMetric = ref<TreemapMetric>('objects')
+const topicPage = ref(1)
+const topicPageSize = ref(24)
+const entityPage = ref(1)
+const entityPageSize = ref(12)
 const topicPreviewOpen = ref(false)
 const topicPreviewName = ref('')
 
@@ -108,6 +111,15 @@ const selectedEntities = computed(() => {
 const selectedEntitiesByName = computed(() =>
   [...selectedEntities.value].sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN')),
 )
+const pagedSelectedEntities = computed(() => {
+  const start = (entityPage.value - 1) * entityPageSize.value
+  return selectedEntitiesByName.value.slice(start, start + entityPageSize.value)
+})
+const pagedTopicObjects = computed(() => {
+  const list = activeTopicData.value?.objectsByName || []
+  const start = (topicPage.value - 1) * topicPageSize.value
+  return list.slice(start, start + topicPageSize.value)
+})
 const topicPreviewData = computed(() => topicByName.value.get(topicPreviewName.value) || null)
 const topicPreviewTopObjects = computed(() => {
   const topic = topicPreviewData.value
@@ -232,6 +244,7 @@ function openAll() {
   activeTopic.value = ''
   selectedId.value = ''
   query.value = ''
+  topicPage.value = 1
   topicPreviewOpen.value = false
 }
 
@@ -239,6 +252,7 @@ function openTopic(name: string) {
   activeTopic.value = name
   selectedId.value = ''
   query.value = ''
+  topicPage.value = 1
   topicPreviewOpen.value = false
   expandTopic(name)
 }
@@ -299,47 +313,38 @@ function openObject(object: Asset) {
   selectedId.value = String(object.id)
 }
 
-async function runInLedger(action: (ledger: InstanceType<typeof BusinessMap>) => void) {
+async function runTools(action: (tools: InstanceType<typeof BusinessMap>) => void) {
+  currentBaselineSnapshot = null
   topicPreviewOpen.value = false
-  displayMode.value = 'ledger'
-  // 图谱/台账切换使用 out-in 过渡，等台账挂载完成后再打开对应操作。
-  for (let attempt = 0; attempt < 40 && !ledgerRef.value; attempt += 1) {
+  for (let attempt = 0; attempt < 20 && !toolsRef.value; attempt += 1) {
     await nextTick()
-    if (!ledgerRef.value) await new Promise((resolve) => window.setTimeout(resolve, 25))
+    if (!toolsRef.value) await new Promise((resolve) => window.setTimeout(resolve, 25))
   }
-  if (ledgerRef.value) action(ledgerRef.value)
+  if (toolsRef.value) action(toolsRef.value)
 }
 
-function createObjectInLedger() {
+function createBusinessObject() {
   if (!canEdit.value) return
-  void runInLedger((ledger) => ledger.createBusinessObject())
+  void runTools((tools) => tools.createBusinessObject())
 }
 
-function templatesInLedger() {
+function createBusinessObjectFromTemplate() {
   if (!canEdit.value) return
-  void runInLedger((ledger) => ledger.openTemplates())
+  void runTools((tools) => tools.openTemplates())
 }
 
-function editObjectInLedger(object: Asset) {
+function editBusinessObject(object: Asset) {
   if (!canEdit.value) return
-  void runInLedger((ledger) => ledger.editBusinessObject(object))
+  void runTools((tools) => tools.editBusinessObject(object))
 }
 
-function retireObjectInLedger(object: Asset) {
+function retireBusinessObject(object: Asset) {
   if (!canEdit.value) return
-  void runInLedger((ledger) => ledger.retireBusinessObject(object))
+  void runTools((tools) => tools.retireBusinessObject(object))
 }
 
 function exportAtlasObjects() {
   saveJson('业务对象清单', objects.value)
-}
-
-function exportObjects() {
-  if (displayMode.value === 'ledger' && ledgerRef.value) {
-    void ledgerRef.value.exportBusinessObjects()
-    return
-  }
-  exportAtlasObjects()
 }
 
 function openSearchObject(object: Asset) {
@@ -347,6 +352,7 @@ function openSearchObject(object: Asset) {
   expandTopic(objectSubject(object))
   selectedId.value = String(object.id)
   query.value = ''
+  topicPage.value = 1
   topicPreviewOpen.value = false
 }
 
@@ -508,6 +514,9 @@ function retryLoad() {
   void loadAtlas(true)
 }
 
+watch(selectedId, () => { entityPage.value = 1 })
+watch(activeTopic, () => { topicPage.value = 1 })
+
 onMounted(() => { void loadAtlas() })
 onBeforeUnmount(() => {
   loadSequence += 1
@@ -515,13 +524,6 @@ onBeforeUnmount(() => {
 })
 watch(() => props.baseline, () => { void loadAtlas(true) })
 watch(() => props.refreshKey, () => { void loadAtlas(true) })
-watch(displayMode, (mode) => {
-  if (mode === 'ledger') {
-    // 台账可能发生新增/编辑/退役，清掉会话快照，下一次加载重新读取当前基线。
-    currentBaselineSnapshot = null
-  }
-})
-
 watch(
   objects,
   () => {
@@ -544,24 +546,14 @@ watch(
 <template>
   <div class="bo-model">
     <div class="bo-modebar">
-      <div class="bo-modebar-left">
-        <div class="segmented bo-modes" role="group" aria-label="业务对象展示方式">
-          <button type="button" :aria-pressed="displayMode === 'atlas'" @click="displayMode = 'atlas'">
-            <Network :size="14" aria-hidden="true" />全景图谱
-          </button>
-          <button type="button" :aria-pressed="displayMode === 'ledger'" @click="displayMode = 'ledger'">
-            <ListTree :size="14" aria-hidden="true" />对象台账
-          </button>
-        </div>
-        <span v-if="historical" class="bo-history-tag">历史基线 · 只读</span>
-      </div>
+      <span v-if="historical" class="bo-history-tag">历史基线 · 只读</span>
       <div v-if="objects.length" class="bo-actions" role="group" aria-label="业务对象维护">
         <button
           type="button"
           class="button primary bo-action-create"
           :disabled="!canEdit"
           :title="canEdit ? '新增业务对象，保存草稿并进入评审流程' : historical ? '历史基线只读' : '当前角色只读'"
-          @click="createObjectInLedger"
+          @click="createBusinessObject"
         >
           <Plus :size="14" aria-hidden="true" />新增业务对象
         </button>
@@ -570,7 +562,7 @@ watch(
           class="button"
           :disabled="!canEdit"
           :title="canEdit ? '从已发布模板新建业务对象' : historical ? '历史基线只读' : '当前角色只读'"
-          @click="templatesInLedger"
+          @click="createBusinessObjectFromTemplate"
         >
           <ListTree :size="14" aria-hidden="true" />从模板新建
         </button>
@@ -578,7 +570,7 @@ watch(
         <button v-else type="button" class="button" disabled :title="historical ? '历史基线只读' : '当前角色只读'">
           <Upload :size="14" aria-hidden="true" />导入清单
         </button>
-        <button type="button" class="button" @click="exportObjects">
+        <button type="button" class="button" @click="exportAtlasObjects">
           <Download :size="14" aria-hidden="true" />导出清单
         </button>
       </div>
@@ -594,20 +586,7 @@ watch(
       <button type="button" class="link" @click="retryLoad">重试</button>
     </div>
     <template v-else>
-      <Transition name="bo-view" mode="out-in">
-        <div v-if="displayMode === 'ledger'" key="ledger" class="bo-ledger-view">
-          <BusinessMap
-            ref="ledgerRef"
-            :graph="ledgerGraph"
-            :types="types"
-            :editor="editor"
-            :historical="historical"
-            :relations="false"
-            hide-toolbar
-            hide-pagination
-          />
-        </div>
-        <div v-else key="atlas" class="bo-layout">
+      <div class="bo-layout">
       <aside class="bo-side panel" aria-label="业务对象目录">
         <header class="bo-side-head">
           <div>
@@ -712,7 +691,7 @@ watch(
                     class="button bo-edit-btn"
                     :disabled="!canEdit"
                     :title="canEdit ? '编辑业务对象属性并保存草稿进入评审流程' : historical ? '历史基线只读' : '当前角色只读'"
-                    @click="editObjectInLedger(selectedObject)"
+                    @click="editBusinessObject(selectedObject)"
                   >
                     <Pencil :size="14" aria-hidden="true" />编辑对象
                   </button>
@@ -721,7 +700,7 @@ watch(
                     class="button bo-retire-btn"
                     :disabled="!canEdit"
                     :title="canEdit ? '发起业务对象退役申请' : historical ? '历史基线只读' : '当前角色只读'"
-                    @click="retireObjectInLedger(selectedObject)"
+                    @click="retireBusinessObject(selectedObject)"
                   >
                     <Trash2 :size="14" aria-hidden="true" />申请退役
                   </button>
@@ -772,13 +751,21 @@ watch(
               </div>
               <template v-else-if="selectedEntities.length">
                 <div class="bo-entity-grid">
-                  <article v-for="(entity, index) in selectedEntitiesByName" :key="entity.id" class="bo-entity-card">
-                    <span class="bo-entity-no">{{ String(index + 1).padStart(2, '0') }}</span>
+                  <article v-for="(entity, index) in pagedSelectedEntities" :key="entity.id" class="bo-entity-card">
+                    <span class="bo-entity-no">{{ String((entityPage - 1) * entityPageSize + index + 1).padStart(2, '0') }}</span>
                     <span class="bo-entity-info">
                       <span class="bo-entity-name" :title="entity.name">{{ entity.name }}</span>
                       <code class="bo-entity-code">{{ entity.code }}</code>
                     </span>
                   </article>
+                </div>
+                <div v-if="selectedEntities.length > entityPageSize" class="bo-pagination">
+                  <Pagination
+                    v-model:page="entityPage"
+                    v-model:page-size="entityPageSize"
+                    :total="selectedEntities.length"
+                    :sizes="[12, 24, 48]"
+                  />
                 </div>
               </template>
               <p v-else class="bo-empty-note">暂无关联实体</p>
@@ -802,9 +789,10 @@ watch(
             </div>
           </header>
           <section class="bo-topic-list panel" aria-label="主题下的业务对象">
-              <div class="bo-object-grid">
+            <Transition name="bo-page" mode="out-in">
+              <div :key="`${activeTopicData.name}:${topicPage}:${topicPageSize}`" class="bo-object-grid">
                 <button
-                  v-for="object in activeTopicData.objectsByName"
+                  v-for="object in pagedTopicObjects"
                   :key="object.id"
                   type="button"
                   class="bo-object-card"
@@ -822,15 +810,20 @@ watch(
                   </span>
                 </button>
               </div>
+            </Transition>
+            <div v-if="activeTopicData.objects.length > topicPageSize" class="bo-pagination">
+              <Pagination
+                v-model:page="topicPage"
+                v-model:page-size="topicPageSize"
+                :total="activeTopicData.objects.length"
+                :sizes="[12, 24, 36, 48]"
+              />
+            </div>
           </section>
         </template>
 
         <!-- 主题全景 -->
         <template v-else>
-          <header class="bo-hero">
-            <h2>业务对象全景</h2>
-          </header>
-
           <div class="bo-metrics">
             <article class="bo-metric is-primary">
               <span class="bo-metric-icon"><Layers3 :size="18" aria-hidden="true" /></span>
@@ -935,7 +928,16 @@ watch(
         </Transition>
       </main>
     </div>
-      </Transition>
+      <BusinessMap
+        v-if="objects.length"
+        ref="toolsRef"
+        :graph="ledgerGraph"
+        :types="types"
+        :editor="editor"
+        :historical="historical"
+        :relations="false"
+        tools-only
+      />
     </template>
 
     <el-drawer
@@ -1006,10 +1008,9 @@ watch(
 .bo-swap-enter-active, .bo-swap-leave-active { transition: opacity 0.18s ease, transform 0.18s ease; }
 .bo-swap-enter-from { opacity: 0; transform: translateY(7px); }
 .bo-swap-leave-to { opacity: 0; transform: translateY(-4px); }
-.bo-view-enter-active { transition: opacity 0.2s ease, transform 0.2s cubic-bezier(0.22, 0.61, 0.36, 1); }
-.bo-view-leave-active { transition: opacity 0.15s ease, transform 0.15s ease; }
-.bo-view-enter-from { opacity: 0; transform: translateY(6px); }
-.bo-view-leave-to { opacity: 0; transform: translateY(-4px); }
+.bo-page-enter-active, .bo-page-leave-active { transition: opacity 0.16s ease, transform 0.16s ease; }
+.bo-page-enter-from { opacity: 0; transform: translateY(5px); }
+.bo-page-leave-to { opacity: 0; transform: translateY(-3px); }
 .bo-metric-text-enter-active, .bo-metric-text-leave-active { transition: opacity 0.16s ease, transform 0.16s ease; }
 .bo-metric-text-enter-from { opacity: 0; transform: translateY(3px); }
 .bo-metric-text-leave-to { opacity: 0; transform: translateY(-3px); }
@@ -1025,8 +1026,6 @@ watch(
 .bo-loading-note { margin: 0; color: #929fb0; font-size: 11px; }
 .bo-load-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .bo-modebar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; min-height: 30px; }
-.bo-modebar-left { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.bo-modes button { display: inline-flex; align-items: center; gap: 5px; }
 .bo-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-left: auto; }
 .bo-actions .button { min-height: 31px; padding: 4px 10px; font-size: 12px; }
 .bo-actions .button:disabled, .bo-detail-actions .button:disabled { opacity: 0.55; cursor: not-allowed; }
@@ -1036,8 +1035,6 @@ watch(
 .bo-history-tag { padding: 1px 7px; border-radius: 999px; background: #fff7e6; color: #9a6a1c; font-size: 11px; }
 
 .bo-layout { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 14px; align-items: start; min-width: 0; }
-.bo-ledger-view { min-width: 0; }
-.bo-ledger-view :deep(.layout.business-layout) { grid-template-columns: 320px minmax(0, 1fr); gap: 14px; }
 .bo-side { position: sticky; top: 72px; max-height: calc(100vh - 86px); overflow: hidden; min-width: 0; }
 .bo-side-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 3px 8px; padding: 13px 14px 8px; }
 .bo-side-head strong { font-size: 13.5px; color: #27394d; }
@@ -1085,10 +1082,6 @@ watch(
 .bo-back { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; color: #8a5b2f; font: inherit; font-size: 12px; cursor: pointer; }
 .bo-back:hover { color: var(--action); transform: translateX(-2px); }
 
-.bo-hero { padding: 2px 2px 0; }
-.bo-eyebrow { color: #9a6b3c; font-size: 10.5px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; }
-.bo-hero h2 { margin: 3px 0 6px; color: #203044; font-size: 24px; line-height: 1.35; }
-.bo-hero p { max-width: 810px; margin: 0; color: #6c7c8f; font-size: 12.5px; line-height: 1.75; }
 
 .bo-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .bo-metric { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 12px 13px; border: 1px solid #e4eaf1; border-radius: 10px; background: #fff; }
@@ -1131,6 +1124,12 @@ watch(
 .bo-viz-foot svg { flex: none; margin-top: 2px; }
 
 .bo-overview-cols { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(260px, 0.65fr); align-items: stretch; gap: 12px; min-width: 0; }
+.bo-pagination { margin-top: 8px; }
+.bo-pagination :deep(.pagination-bar) { padding: 10px 2px 6px; gap: 8px; border-top: 1px solid #edf1f6; color: #8795a7; font-size: 11px; }
+.bo-pagination :deep(.pagination-actions) { gap: 5px; }
+.bo-pagination :deep(.pagination-actions .button) { min-height: 28px; padding: 2px 9px; transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.16s ease; }
+.bo-pagination :deep(.pagination-actions .button:active:not(:disabled)) { transform: translateY(1px); }
+.bo-pagination :deep(.pagination-actions select) { min-height: 28px; font-size: 11.5px; }
 .bo-rank-loading { display: grid; gap: 5px; padding: 3px 0 0; }
 .bo-rank-loading p { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 5px 0 0; color: #8d9aab; font-size: 11px; line-height: 1.6; }
 .bo-rank-skeleton-row { display: flex; align-items: center; gap: 8px; height: 27px; }
@@ -1310,15 +1309,11 @@ watch(
 
 @media (max-width: 1180px) {
   .bo-layout { grid-template-columns: 250px minmax(0, 1fr); }
-  .bo-ledger-view :deep(.layout.business-layout) { grid-template-columns: 250px minmax(0, 1fr); }
   .bo-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bo-overview-cols { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 900px) {
   .bo-layout { grid-template-columns: minmax(0, 1fr); }
-  .bo-ledger-view :deep(.layout.business-layout) { grid-template-columns: minmax(0, 1fr); }
-  .bo-ledger-view :deep(.tree-panel) { position: static; max-height: 300px; }
-  .bo-ledger-view :deep(.tree) { max-height: 280px; }
   .bo-side { position: static; max-height: 48vh; }
   .bo-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bo-object-grid { grid-template-columns: minmax(0, 1fr); }

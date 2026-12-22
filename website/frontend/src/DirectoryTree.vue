@@ -43,7 +43,6 @@ const props = withDefaults(
     addLabel?: string
     total?: number
     virtualThreshold?: number
-    collapseGroupsByDefault?: boolean
     meta?: (a: Asset) => DirMeta
     canAdd?: (a: Asset) => boolean
     canDrag?: (a: Asset) => boolean
@@ -59,7 +58,6 @@ const props = withDefaults(
     searchPlaceholder: '查找名称或编码',
     addLabel: '新增下级',
     virtualThreshold: 80,
-    collapseGroupsByDefault: false,
   },
 )
 
@@ -95,21 +93,8 @@ const query = ref('')
 const term = computed(() => query.value.trim().toLowerCase())
 const collapsed = ref(new Set<string>())
 const searchCollapsed = ref(new Set<string>())
-const collapsedGroups = ref(new Set<string>())
-const searchCollapsedGroups = ref(new Set<string>())
-let groupsCollapsedInitialized = false
-watch(
-  () => props.groups,
-  (groups) => {
-    if (!props.collapseGroupsByDefault || groupsCollapsedInitialized || !groups?.length) return
-    collapsedGroups.value = new Set(groups.map((group) => group.key))
-    groupsCollapsedInitialized = true
-  },
-  { immediate: true },
-)
 // 搜索时的折叠状态独立保存，清空关键词后恢复普通浏览状态。
 const folds = computed(() => (term.value ? searchCollapsed.value : collapsed.value))
-const groupFolds = computed(() => (term.value ? searchCollapsedGroups.value : collapsedGroups.value))
 
 function matchAsset(a: Asset, keyword: string) {
   if (a.name.toLowerCase().includes(keyword)) return true
@@ -179,19 +164,14 @@ const statusText = computed(() =>
     : `未找到匹配「${query.value.trim()}」的分类`,
 )
 
-type Line =
-  | { kind: 'group'; key: string; groupKey: string; label: string; count: number; collapsed: boolean }
-  | { kind: 'row'; key: string; row: DirRow }
+type Line = { kind: 'group'; key: string; label: string } | { kind: 'row'; key: string; row: DirRow }
 
 const lines = computed<Line[]>(() => {
   if (isGrouped.value) {
     const out: Line[] = []
     for (const g of filteredGroups.value) {
-      const collapsed = groupFolds.value.has(g.key)
-      out.push({ kind: 'group', key: 'g:' + g.key, groupKey: g.key, label: g.label, count: g.items.length, collapsed })
-      if (!collapsed) {
-        for (const a of g.items) out.push({ kind: 'row', key: 'r:' + rowKey(a), row: { a, depth: 0, count: 0, end: 0 } })
-      }
+      out.push({ kind: 'group', key: 'g:' + g.key, label: g.label })
+      for (const a of g.items) out.push({ kind: 'row', key: 'r:' + rowKey(a), row: { a, depth: 0, count: 0, end: 0 } })
     }
     return out
   }
@@ -260,7 +240,6 @@ function armAnimation() {
 let skipTermAnim = false
 watch(term, () => {
   searchCollapsed.value.clear()
-  searchCollapsedGroups.value.clear()
   first.value = 0
   if (viewport.value) viewport.value.scrollTop = 0
   updateWindow()
@@ -273,19 +252,6 @@ async function toggle(a?: Asset, expand = false) {
   const before = lines.value.length
   const key = a ? rowKey(a) : ''
   if (!a) {
-    if (isGrouped.value) {
-      if (expand) {
-        if (term.value) searchCollapsedGroups.value = new Set()
-        else collapsedGroups.value = new Set()
-      } else {
-        const groups = props.groups || []
-        if (term.value) searchCollapsedGroups.value = new Set(groups.map((g) => g.key))
-        else collapsedGroups.value = new Set(groups.map((g) => g.key))
-      }
-      const changes = lines.value.length - before
-      if (changes) armAnimation()
-      return
-    }
     const state = term.value ? searchCollapsed : collapsed
     const source = isGrouped.value ? [] : flat.value.rows
     if (expand) state.value = new Set()
@@ -331,12 +297,6 @@ async function toggle(a?: Asset, expand = false) {
       }
     }
   }
-}
-function toggleGroup(key: string) {
-  const state = groupFolds.value
-  if (state.has(key)) state.delete(key)
-  else state.add(key)
-  armAnimation()
 }
 function expandAll() {
   void toggle(undefined, true)
@@ -710,7 +670,7 @@ function onDropTop() {
             :key="item.key"
             :class="
               item.kind === 'group'
-                ? ['tgroup', { 'is-collapsed': item.collapsed }]
+                ? 'tgroup'
                 : [
                     'branch',
                     {
@@ -739,18 +699,7 @@ function onDropTop() {
             @dragover.prevent="item.kind === 'row' && onDragOverRow(item.row.a)"
             @drop.prevent="item.kind === 'row' && onDropRow(item.row.a)"
           >
-            <template v-if="item.kind === 'group'">
-              <button
-                type="button"
-                class="tgroup-toggle"
-                :aria-expanded="!item.collapsed"
-                @click.stop="toggleGroup(item.groupKey)"
-              >
-                <ChevronRight :size="13" aria-hidden="true" />
-                <span class="tgroup-label">{{ item.label }}</span>
-                <b class="tgroup-count">{{ item.count }}</b>
-              </button>
-            </template>
+            <template v-if="item.kind === 'group'">{{ item.label }}<i aria-hidden="true"></i></template>
             <template v-else>
               <button
                 v-if="item.row.count"
@@ -1206,50 +1155,20 @@ function onDropTop() {
 .tgroup {
   display: flex;
   align-items: center;
-  flex: none;
-  height: 32px;
-  box-sizing: border-box;
-  padding: 0;
-}
-.tgroup-toggle {
-  display: flex;
-  align-items: center;
   gap: 6px;
-  flex: 1;
-  min-width: 0;
-  height: 30px;
-  padding: 0 7px;
-  border: 0;
-  border-radius: 6px;
-  background: none;
-  color: #506276;
-  font: inherit;
-  font-size: 12.5px;
-  font-weight: 600;
-  text-align: left;
-  cursor: pointer;
-}
-.tgroup-toggle:hover {
-  background: #f5f8fb;
-  color: #2e435a;
-}
-.tgroup-toggle > svg {
   flex: none;
-  color: #a2afbd;
-  transition: transform 0.16s ease;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 8px 0 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #8792a2;
+  letter-spacing: 0.4px;
 }
-.tgroup:not(.is-collapsed) .tgroup-toggle > svg {
-  transform: rotate(90deg);
-}
-.tgroup-label {
+.tgroup i {
   flex: 1;
-  min-width: 0;
-}
-.tgroup-count {
-  color: #8d9aab;
-  font-size: 11.5px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
+  height: 1px;
+  background: #ebedf2;
 }
 .node-menu {
   position: fixed;
