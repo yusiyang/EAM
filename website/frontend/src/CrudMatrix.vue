@@ -3,8 +3,9 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch,
 import { Download, RefreshCw, Search } from 'lucide-vue-next'
 import ResourceState from './ResourceState.vue'
 import { matches } from './ui'
-import { api, errorText, isData, user, type Asset, type GraphData } from './api'
+import { errorText, isData, user, type Asset } from './api'
 import { draft, indexGraph } from './businessModel'
+import { fetchEntityCrudWorkspace } from './entityModel'
 import { useRouter } from 'vue-router'
 const router=useRouter()
 const assets=shallowRef<Asset[]>([]), editTask=ref(''),editEntity=ref(''),editOps=ref<string[]>([]),saving=ref(false),saveError=ref('')
@@ -193,16 +194,25 @@ function reset() {
 }
 watch(domain, () => { activity.value = ''; detail.value = undefined; clearHover() })
 
+let loadSequence = 0
+let loadAbort: AbortController | undefined
 async function load() {
+  const sequence = ++loadSequence
+  loadAbort?.abort()
+  const controller = new AbortController()
+  loadAbort = controller
   busy.value = true; error.value = ''
   try {
-    const response = await fetch(`${import.meta.env.BASE_URL}crud-matrix.json`, { cache: 'no-cache' })
+    const [response, workspace] = await Promise.all([
+      fetch(`${import.meta.env.BASE_URL}crud-matrix.json`, { cache: 'no-cache', signal: controller.signal }),
+      fetchEntityCrudWorkspace(controller.signal),
+    ])
+    if (sequence !== loadSequence) return
     if (!response.ok) throw new Error(`加载 CRUD 矩阵数据失败（${response.status}）`)
     const data = await response.json() as CrudFixture
     if (!Array.isArray(data.entities) || !Array.isArray(data.tasks) || !Array.isArray(data.cells)) throw new Error('CRUD 矩阵数据格式不正确')
-    const graph=await api<GraphData>('/modeling/graph')
-    assets.value=graph.nodes.filter(a=>a.domain==='BUSINESS')
-    const idx=indexGraph({nodes:assets.value,edges:graph.edges})
+    assets.value = workspace.nodes
+    const idx=indexGraph({nodes:assets.value,edges:workspace.edges})
     const entities=assets.value.filter(a=>a.type==='ENTITY').map(a=>({id:String(a.id),code:a.code,name:a.name,object:String(a.attributes.businessObject||''),core:a.attributes.isCore===true}))
     const sourceTasks=new Map(data.tasks.map(t=>[String(t.id),t]))
     const tasks=assets.value.filter(a=>a.type==='PROCESS'&&(a.attributes.level==='L4'||a.attributes.processKind==='TASK')).map(a=>{
@@ -225,11 +235,17 @@ async function load() {
     if (!tasks.some(task => task.domain === domain.value)) domain.value = suggestedDomain.value
     detail.value = undefined
   } catch (failure) {
+    if (sequence !== loadSequence || controller.signal.aborted) return
     error.value = failure instanceof TypeError ? '无法加载 CRUD 矩阵数据文件，请检查网络后重试。' : failure instanceof Error ? failure.message : '加载 CRUD 矩阵数据失败'
-  } finally { busy.value = false }
+  } finally { if (sequence === loadSequence) busy.value = false }
 }
 onMounted(() => { window.addEventListener('resize', measureViewport); void load() })
-onBeforeUnmount(() => { window.removeEventListener('resize', measureViewport); viewportObserver?.disconnect() })
+onBeforeUnmount(() => {
+  loadSequence++
+  loadAbort?.abort()
+  window.removeEventListener('resize', measureViewport)
+  viewportObserver?.disconnect()
+})
 
 function csvCell(value: string) {
   const clean = String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ')

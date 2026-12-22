@@ -3,6 +3,7 @@ import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { api, errorText, list, loadGraph, user, type Asset, type GraphData, type RecordRow } from './api'
 import BusinessMap from './BusinessMap.vue'
 import BusinessObjectModel from './BusinessObjectModel.vue'
+import EntityModel from './EntityModel.vue'
 import MarketModel from './MarketModel.vue'
 import ProductModel from './ProductModel.vue'
 import ProcessModel from './ProcessModel.vue'
@@ -13,7 +14,7 @@ import GovernanceAnalysis from './pages/GovernanceAnalysis.vue'
 import RiskWorkbench from './pages/RiskWorkbench.vue'
 import FeatureView from './FeatureView.vue'
 import Operations from './Operations.vue'
-const props = defineProps<{ tab: string; title: string; types: string[]; relations: boolean }>()
+const props = defineProps<{ tab: string; title: string; types: string[]; relations: boolean; view?: string }>()
 const graph = shallowRef<GraphData>({ nodes: [], edges: [] })
 const busy = ref(false),
   error = ref(''),
@@ -24,6 +25,7 @@ const editor = computed(() => !baseline.value && ['ADMIN', 'DESIGNER'].includes(
 const ledger = ref(false)
 const processRefresh = ref(0)
 const objectRefresh = ref(0)
+const entityRefresh = ref(0)
 let ticket = 0
 let pending: AbortController | undefined
 const historyRequest = new AbortController()
@@ -67,6 +69,13 @@ async function load(refresh = true) {
     busy.value = false
     error.value = ''
     if (refresh) objectRefresh.value += 1
+    return
+  }
+  if (props.tab === 'entity') {
+    // 实体模型自行按页签分阶段加载：实体清单 → 实体关系；CRUD 页签使用单独的轻量任务空间。
+    busy.value = false
+    error.value = ''
+    if (refresh) entityRefresh.value += 1
     return
   }
   const id = ++ticket
@@ -182,6 +191,16 @@ watch([baseline, () => props.tab], () => {
       :historical="!!baseline"
       :baseline="baseline"
       :refresh-key="objectRefresh"
+    />
+    <EntityModel
+      v-else-if="tab === 'entity'"
+      :key="tab"
+      :view="view === 'relations' ? 'relations' : 'ledger'"
+      :types="types"
+      :editor="editor"
+      :historical="!!baseline"
+      :baseline="baseline"
+      :refresh-key="entityRefresh"
     />
     <BusinessMap
       v-else

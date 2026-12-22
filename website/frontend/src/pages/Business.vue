@@ -81,7 +81,8 @@ watch(() => route.fullPath, async (_, __, cleanup) => {
   <CrudMatrix v-else-if="active.key === 'entity' && entityView === 'crud'" />
   <BusinessStudio v-else-if="!['requirements','stakeholders'].includes(active.key)" :key="active.key"
     :tab="active.key" :title="active.title" :types="active.types || []"
-    :relations="active.key === 'entity' && entityView === 'relations'">
+    :relations="active.key === 'entity' && entityView === 'relations'"
+    :view="active.key === 'entity' ? entityView : undefined">
     <template #actions>
       <RouterLink v-if="active.key === 'process'" class="button" to="/business?tab=stakeholders">干系人 / 角色 / 事件</RouterLink>
       <RouterLink v-if="active.key === 'capability'" class="button" to="/business?tab=requirements">高阶需求</RouterLink>

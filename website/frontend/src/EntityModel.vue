@@ -1,0 +1,930 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ArrowLeft, ChevronDown, ChevronRight, Download, Layers3, ListTree, Network, Pencil, Plus, Printer, Search, Trash2, Upload, X } from 'lucide-vue-next'
+import { download, errorText, type Asset, type GraphData } from './api'
+import BusinessMap from './BusinessMap.vue'
+import Pagination from './Pagination.vue'
+import { saveJson } from './businessModel'
+import { label } from './ui'
+import { fetchEntityRelations, fetchEntityWorkspace, type EntityObjectRef, type EntityRelationEdge, type EntityWorkspace } from './entityModel'
+
+const props = withDefaults(defineProps<{
+  view?: 'ledger' | 'relations'
+  types: string[]
+  editor: boolean
+  historical: boolean
+  baseline?: string
+  refreshKey?: number
+}>(), {
+  view: 'ledger',
+  baseline: '',
+  refreshKey: 0,
+})
+
+const route = useRoute()
+const router = useRouter()
+const UNASSIGNED_OBJECT = '未归属业务对象'
+const UNASSIGNED_SUBJECT = '未归属'
+const SUBJECT_COLORS: Record<string, string> = {
+  事件: '#b4612c', 资源项: '#287c6d', 业务方向: '#37679f', 协议: '#7057a6', 参与人: '#a44f6b',
+  产品: '#9b761f', 账户: '#267b96', 介质: '#5d6d82', 渠道: '#906237',
+}
+
+function subjectColor(name: string): string {
+  return SUBJECT_COLORS[name] || '#748398'
+}
+
+const entities = shallowRef<Asset[]>([])
+const objects = shallowRef<EntityObjectRef[]>([])
+const relations = shallowRef<EntityRelationEdge[]>([])
+const loading = ref(true)
+const error = ref('')
+const relationsLoading = ref(false)
+const relationsError = ref('')
+const query = ref('')
+const page = ref(1)
+const pageSize = ref(24)
+const selectedId = ref('')
+const expandedSubjects = ref<string[]>([])
+const expandedObjects = ref<string[]>([])
+const toolsRef = ref<InstanceType<typeof BusinessMap> | null>(null)
+const diagram = ref<SVGSVGElement | null>(null)
+
+let loadSequence = 0
+let relationSequence = 0
+let loadAbort: AbortController | undefined
+let relationAbort: AbortController | undefined
+const CACHE_TTL = 60_000
+let workspaceCache: { key: string; data: EntityWorkspace; savedAt: number } | null = null
+let relationCache: { key: string; data: EntityRelationEdge[]; savedAt: number } | null = null
+
+function attr(asset: Asset | null | undefined, key: string): string {
+  const value = asset?.attributes?.[key]
+  return value == null ? '' : String(value).trim()
+}
+
+function isCoreEntity(entity: Asset | null | undefined): boolean {
+  return entity?.attributes?.isCore === true
+}
+
+function entityMode(entity: Asset | null | undefined): string {
+  return attr(entity, 'implementationMode') || (entity?.attributes?.source === 'ER_IMPORT' ? 'ER 图纸导入' : '—')
+}
+
+function entityAction(entity: Asset | null | undefined): string {
+  return attr(entity, 'sourceAction') || (entity?.attributes?.source === 'ER_IMPORT' ? 'ER 导入' : '—')
+}
+
+function entityPurpose(entity: Asset | null | undefined): string {
+  return attr(entity, 'purpose') || attr(entity, 'description') || '—'
+}
+
+const canEdit = computed(() => props.editor && !props.historical)
+const objectByName = computed(() => new Map(objects.value.map((item) => [item.name, item])))
+const entityById = computed(() => new Map(entities.value.map((item) => [String(item.id), item])))
+
+interface ObjectGroup {
+  key: string
+  name: string
+  subject: string
+  code: string
+  entities: Asset[]
+  coreCount: number
+}
+
+const objectGroups = computed<ObjectGroup[]>(() => {
+  const grouped = new Map<string, Asset[]>()
+  for (const entity of entities.value) {
+    const name = attr(entity, 'businessObject') || UNASSIGNED_OBJECT
+    const list = grouped.get(name)
+    if (list) list.push(entity)
+    else grouped.set(name, [entity])
+  }
+  return [...grouped.entries()].map(([name, list]) => {
+    const ref = objectByName.value.get(name)
+    return {
+      key: name,
+      name,
+      subject: ref?.subject || UNASSIGNED_SUBJECT,
+      code: ref?.code || '',
+      entities: [...list].sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh-CN') || String(a.code).localeCompare(String(b.code))),
+      coreCount: list.filter(isCoreEntity).length,
+    }
+  }).sort((a, b) => a.subject.localeCompare(b.subject, 'zh-CN') || a.name.localeCompare(b.name, 'zh-CN'))
+})
+
+const subjectGroups = computed(() => {
+  const grouped = new Map<string, ObjectGroup[]>()
+  for (const group of objectGroups.value) {
+    const list = grouped.get(group.subject)
+    if (list) list.push(group)
+    else grouped.set(group.subject, [group])
+  }
+  return [...grouped.entries()].map(([name, groups]) => ({
+    name,
+    groups,
+    count: groups.reduce((sum, group) => sum + group.entities.length, 0),
+    coreCount: groups.reduce((sum, group) => sum + group.coreCount, 0),
+  })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-CN'))
+})
+
+const groupByKey = computed(() => new Map(objectGroups.value.map((group) => [group.key, group])))
+function entityGroup(entity: Asset | null | undefined): ObjectGroup | undefined {
+  if (!entity) return undefined
+  return groupByKey.value.get(attr(entity, 'businessObject') || UNASSIGNED_OBJECT)
+}
+function entitySubjectColor(entity: Asset | null | undefined): string {
+  return subjectColor(entityGroup(entity)?.subject || UNASSIGNED_SUBJECT)
+}
+
+const normalizedQuery = computed(() => query.value.trim().toLowerCase())
+const searchResults = computed(() => {
+  const keyword = normalizedQuery.value
+  if (!keyword) return []
+  return entities.value.filter((entity) =>
+    [entity.name, entity.code, attr(entity, 'businessObject')].some((value) => String(value || '').toLowerCase().includes(keyword)),
+  ).sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh-CN') || String(a.code).localeCompare(String(b.code)))
+})
+const searchResultsShown = computed(() => searchResults.value.slice(0, 60))
+
+const sortedEntities = computed(() =>
+  [...(normalizedQuery.value ? searchResults.value : entities.value)]
+    .sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh-CN') || String(a.code).localeCompare(String(b.code))),
+)
+const pagedEntities = computed(() =>
+  sortedEntities.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value),
+)
+const coreCount = computed(() => entities.value.filter(isCoreEntity).length)
+
+watch([normalizedQuery, pageSize], () => { page.value = 1 })
+watch(() => sortedEntities.value.length, (total) => {
+  if (page.value > Math.max(1, Math.ceil(total / pageSize.value))) page.value = Math.max(1, Math.ceil(total / pageSize.value))
+})
+
+function isSubjectExpanded(name: string): boolean {
+  return expandedSubjects.value.includes(name)
+}
+function isObjectExpanded(key: string): boolean {
+  return expandedObjects.value.includes(key)
+}
+function toggleSubject(name: string) {
+  if (isSubjectExpanded(name)) expandedSubjects.value = expandedSubjects.value.filter((item) => item !== name)
+  else expandedSubjects.value = [...expandedSubjects.value, name]
+}
+function toggleObject(key: string) {
+  if (isObjectExpanded(key)) expandedObjects.value = expandedObjects.value.filter((item) => item !== key)
+  else expandedObjects.value = [...expandedObjects.value, key]
+}
+function expandAll() {
+  expandedSubjects.value = subjectGroups.value.map((group) => group.name)
+  expandedObjects.value = objectGroups.value.map((group) => group.key)
+}
+function collapseAll() {
+  expandedSubjects.value = []
+  expandedObjects.value = []
+}
+function expandPath(entity: Asset) {
+  const group = entityGroup(entity)
+  if (!group) return
+  if (!expandedSubjects.value.includes(group.subject)) expandedSubjects.value = [...expandedSubjects.value, group.subject]
+  if (!expandedObjects.value.includes(group.key)) expandedObjects.value = [...expandedObjects.value, group.key]
+}
+function clearQuery() {
+  query.value = ''
+  page.value = 1
+}
+
+const selectedEntity = computed(() => entityById.value.get(selectedId.value) || null)
+const selectedGroup = computed(() => entityGroup(selectedEntity.value))
+const selectedBusinessObject = computed(() => attr(selectedEntity.value, 'businessObject') || UNASSIGNED_OBJECT)
+const selectedSubjectName = computed(() => objectByName.value.get(selectedBusinessObject.value)?.subject || selectedGroup.value?.subject || '')
+const selectedPurpose = computed(() => entityPurpose(selectedEntity.value || {} as Asset))
+const selectedDefinition = computed(() => attr(selectedEntity.value, 'definition') || attr(selectedEntity.value, 'description') || '—')
+const selectedScope = computed(() => attr(selectedEntity.value, 'scope') || '—')
+
+interface RelationRow {
+  key: string
+  edge: EntityRelationEdge
+  other: Asset
+  outgoing: boolean
+  relationLabel: string
+  relationName: string
+}
+
+const relationRows = computed<RelationRow[]>(() => {
+  const self = selectedEntity.value
+  if (!self) return []
+  const id = String(self.id)
+  const rows: RelationRow[] = []
+  for (const edge of relations.value) {
+    if (edge.sourceId !== id && edge.targetId !== id) continue
+    const otherId = edge.sourceId === id ? edge.targetId : edge.sourceId
+    const other = entityById.value.get(String(otherId))
+    if (!other) continue
+    rows.push({
+      key: String(edge.id),
+      edge,
+      other,
+      outgoing: edge.sourceId === id,
+      relationLabel: label(edge.type),
+      relationName: String(edge.name || edge.rawType || '').trim(),
+    })
+  }
+  return rows.sort((a, b) => String(a.other.name).localeCompare(String(b.other.name), 'zh-CN') || a.relationLabel.localeCompare(b.relationLabel, 'zh-CN'))
+})
+
+const relationCount = computed(() => relations.value.length)
+const topRelationCount = computed(() => relationsLoading.value ? '…' : relationsError.value ? '—' : String(relationCount.value))
+
+function cacheKey(): string {
+  return props.baseline || 'current'
+}
+
+function selectEntity(entity: Asset) {
+  selectedId.value = String(entity.id)
+  expandPath(entity)
+  const nextQuery = { ...route.query, asset: String(entity.id) }
+  void router.replace({ query: nextQuery })
+}
+
+function autoSelectRelationEntity() {
+  if (selectedEntity.value || !sortedEntities.value.length) return
+  const first = sortedEntities.value[0]
+  selectedId.value = String(first.id)
+  expandPath(first)
+}
+
+function backToList() {
+  selectedId.value = ''
+  const next = { ...route.query }
+  delete next.asset
+  void router.replace({ query: next })
+}
+
+function showAllEntities() {
+  clearQuery()
+  if (props.view === 'ledger') backToList()
+}
+
+function goRelations() {
+  if (!selectedEntity.value) return
+  const next = { ...route.query, tab: 'entity', view: 'relations', asset: String(selectedEntity.value.id) }
+  void router.replace({ query: next })
+}
+
+function syncSelectionFromRoute() {
+  const assetId = typeof route.query.asset === 'string' ? route.query.asset : ''
+  const target = assetId ? entityById.value.get(assetId) : undefined
+  if (target) {
+    selectedId.value = assetId
+    expandPath(target)
+  }
+}
+
+function applyWorkspace(data: EntityWorkspace) {
+  entities.value = data.entities
+  objects.value = data.objects
+}
+
+async function loadWorkspace(force = false) {
+  const sequence = ++loadSequence
+  loadAbort?.abort()
+  const controller = new AbortController()
+  loadAbort = controller
+  const key = cacheKey()
+  const cached = !force && workspaceCache?.key === key && Date.now() - workspaceCache.savedAt < CACHE_TTL
+  if (cached && workspaceCache) {
+    applyWorkspace(workspaceCache.data)
+    loading.value = false
+    error.value = ''
+    syncSelectionFromRoute()
+    if (!selectedEntity.value) autoSelectRelationEntity()
+    void loadRelations(false)
+    return
+  }
+  loading.value = true
+  error.value = ''
+  try {
+    const data = await fetchEntityWorkspace(controller.signal, props.baseline)
+    if (sequence !== loadSequence) return
+    applyWorkspace(data)
+    workspaceCache = { key, data, savedAt: Date.now() }
+    loading.value = false
+    syncSelectionFromRoute()
+    if (!selectedEntity.value) autoSelectRelationEntity()
+    void loadRelations(force)
+  } catch (failure) {
+    if (sequence !== loadSequence || controller.signal.aborted) return
+    error.value = errorText(failure)
+    loading.value = false
+    relationsLoading.value = false
+  }
+}
+
+async function loadRelations(force = false) {
+  const key = cacheKey()
+  const cached = !force && relationCache?.key === key && Date.now() - relationCache.savedAt < CACHE_TTL
+  if (cached && relationCache) {
+    relations.value = relationCache.data
+    relationsLoading.value = false
+    relationsError.value = ''
+    return
+  }
+  const sequence = ++relationSequence
+  relationAbort?.abort()
+  const controller = new AbortController()
+  relationAbort = controller
+  relationsLoading.value = true
+  relationsError.value = ''
+  try {
+    const list = await fetchEntityRelations(controller.signal, props.baseline)
+    if (sequence !== relationSequence) return
+    relations.value = list
+    relationCache = { key, data: list, savedAt: Date.now() }
+    relationsLoading.value = false
+  } catch (failure) {
+    if (sequence !== relationSequence || controller.signal.aborted) return
+    relationsError.value = errorText(failure)
+    relationsLoading.value = false
+  }
+}
+
+function retryLoad() {
+  workspaceCache = null
+  relationCache = null
+  void loadWorkspace(true)
+}
+
+async function waitForTools(): Promise<InstanceType<typeof BusinessMap> | null> {
+  for (let attempt = 0; attempt < 30 && !toolsRef.value; attempt += 1) {
+    await nextTick()
+    if (!toolsRef.value) await new Promise((resolve) => window.setTimeout(resolve, 25))
+  }
+  return toolsRef.value
+}
+
+async function runTools(action: (tools: InstanceType<typeof BusinessMap>) => void) {
+  if (!canEdit.value) return
+  workspaceCache = null
+  relationCache = null
+  const tools = await waitForTools()
+  if (tools) action(tools)
+}
+
+function createEntity() {
+  void runTools((tools) => tools.createBusinessObject())
+}
+function createEntityFromTemplate() {
+  void runTools((tools) => tools.openTemplates())
+}
+function editSelectedEntity() {
+  const entity = selectedEntity.value
+  if (entity) void runTools((tools) => tools.editBusinessObject(entity))
+}
+function retireSelectedEntity() {
+  const entity = selectedEntity.value
+  if (entity) void runTools((tools) => tools.retireBusinessObject(entity))
+}
+function exportEntities() {
+  saveJson('实体清单', sortedEntities.value)
+}
+
+const objectAssets = computed<Asset[]>(() => objects.value.map((object) => ({
+  id: object.id,
+  code: object.code,
+  name: object.name,
+  domain: 'BUSINESS',
+  type: 'BUSINESS_OBJECT',
+  status: 'ACTIVE',
+  version: 1,
+  orgId: '',
+  attributes: { subject: object.subject },
+})))
+
+const toolGraph = computed<GraphData>(() => ({
+  nodes: [...objectAssets.value, ...entities.value],
+  edges: relations.value.map((relation) => ({
+    id: relation.id, sourceId: relation.sourceId, targetId: relation.targetId, type: relation.type,
+  })),
+}))
+
+const diagramHeight = computed(() => Math.max(230, relationRows.value.length * 82 + 58))
+function diagramNodeY(index: number): number {
+  return 28 + index * 82
+}
+function diagramPath(index: number): string {
+  const centerY = diagramHeight.value / 2
+  const targetY = diagramNodeY(index) + 27
+  return `M248 ${centerY} C 360 ${centerY}, 360 ${targetY}, 488 ${targetY}`
+}
+function truncate(value: string, max: number): string {
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value
+}
+
+function exportDiagram(pdf: boolean) {
+  if (!diagram.value) return
+  const svg = diagram.value.cloneNode(true) as SVGSVGElement
+  svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
+  svg.setAttribute('width', '760')
+  if (!pdf) {
+    download(new Blob([svg.outerHTML], { type: 'image/svg+xml;charset=utf-8' }), `${selectedEntity.value?.name || '实体'}关系.svg`)
+    return
+  }
+  const win = window.open('', '_blank')
+  if (!win) {
+    window.alert('请允许弹窗后再打印')
+    return
+  }
+  win.document.body.append(svg)
+  win.print()
+}
+
+watch(() => props.baseline, () => {
+  expandedSubjects.value = []
+  expandedObjects.value = []
+  void loadWorkspace(true)
+})
+watch(() => props.refreshKey, () => { void loadWorkspace(true) })
+watch(() => props.view, (view) => {
+  if (view === 'relations') {
+    if (!selectedEntity.value) autoSelectRelationEntity()
+  } else if (typeof route.query.asset !== 'string') {
+    selectedId.value = ''
+  }
+})
+watch(() => route.query.asset, (assetId) => {
+  if (typeof assetId !== 'string' || !assetId) return
+  const target = entityById.value.get(assetId)
+  if (target) {
+    selectedId.value = assetId
+    expandPath(target)
+  }
+})
+
+onMounted(() => { void loadWorkspace(false) })
+onBeforeUnmount(() => {
+  loadSequence += 1
+  relationSequence += 1
+  loadAbort?.abort()
+  relationAbort?.abort()
+})
+</script>
+
+<template>
+  <div class="em-model">
+    <div class="em-topbar">
+      <div class="em-stats" aria-live="polite">
+        <span><b>{{ loading ? '…' : entities.length }}</b> 实体</span>
+        <i aria-hidden="true"></i>
+        <span><b>{{ loading ? '…' : coreCount }}</b> 核心实体</span>
+        <i aria-hidden="true"></i>
+        <span><b>{{ loading ? '…' : objects.length }}</b> 业务对象</span>
+        <i aria-hidden="true"></i>
+        <span><b>{{ topRelationCount }}</b> 实体关系</span>
+        <span v-if="historical" class="em-history-tag">历史基线 · 只读</span>
+      </div>
+      <div v-if="entities.length" class="em-actions" role="group" aria-label="实体维护">
+        <button type="button" class="button primary em-action-create" :disabled="!canEdit" @click="createEntity">
+          <Plus :size="14" aria-hidden="true" />新增实体
+        </button>
+        <button type="button" class="button" :disabled="!canEdit" @click="createEntityFromTemplate">
+          <ListTree :size="14" aria-hidden="true" />从模板新建
+        </button>
+        <RouterLink v-if="canEdit" class="button" to="/imports"><Upload :size="14" aria-hidden="true" />导入清单</RouterLink>
+        <button v-else type="button" class="button" disabled><Upload :size="14" aria-hidden="true" />导入清单</button>
+        <button type="button" class="button" @click="exportEntities">
+          <Download :size="14" aria-hidden="true" />导出清单
+        </button>
+      </div>
+    </div>
+
+    <div v-if="loading" class="em-loading" role="status" aria-live="polite">
+      <div class="em-loading-title"><span class="em-spinner" aria-hidden="true"></span>正在读取实体清单…</div>
+      <div class="em-loading-grid" aria-hidden="true"><i v-for="n in 4" :key="n"></i></div>
+    </div>
+    <div v-else-if="error && !entities.length" class="em-load-error inline-error" role="alert">
+      实体加载失败：{{ error }}
+      <button type="button" class="link" @click="retryLoad">重试</button>
+    </div>
+    <div v-else class="em-layout">
+      <aside class="em-side panel" aria-label="实体目录">
+        <header class="em-side-head">
+          <div>
+            <strong>实体目录</strong>
+            <span class="em-side-total">{{ entities.length }} 个实体</span>
+          </div>
+          <div class="em-side-tools">
+            <button type="button" class="link" @click="expandAll">全部展开</button>
+            <button type="button" class="link" @click="collapseAll">全部折叠</button>
+          </div>
+        </header>
+        <label class="em-search">
+          <Search :size="15" aria-hidden="true" />
+          <input v-model="query" type="search" placeholder="搜索实体名称、编码或业务对象" aria-label="搜索实体" @keydown.esc="clearQuery" />
+          <button v-if="query" type="button" aria-label="清空搜索" @click="clearQuery"><X :size="13" aria-hidden="true" /></button>
+        </label>
+        <div class="em-side-scroll">
+          <template v-if="normalizedQuery">
+            <div class="em-side-caption"><span>搜索结果</span><b>{{ searchResults.length }}</b></div>
+            <button
+              v-for="entity in searchResultsShown"
+              :key="entity.id"
+              type="button"
+              class="em-search-item"
+              :class="{ 'is-selected': selectedId === String(entity.id) }"
+              @click="selectEntity(entity)"
+            >
+              <span class="em-search-name">{{ entity.name }}<span v-if="isCoreEntity(entity)" class="em-core-dot">核心</span></span>
+              <small>{{ attr(entity, 'businessObject') || UNASSIGNED_OBJECT }} · {{ entity.code }}</small>
+            </button>
+            <p v-if="searchResults.length > searchResultsShown.length" class="em-side-empty">
+              共匹配 {{ searchResults.length }} 条，仅显示前 {{ searchResultsShown.length }} 条
+            </p>
+            <p v-if="!searchResults.length" class="em-side-empty">未找到匹配的实体</p>
+          </template>
+          <template v-else>
+            <button type="button" class="em-dir-root" :class="{ 'is-active': !selectedEntity }" @click="showAllEntities">
+              <Layers3 :size="15" aria-hidden="true" />
+              <span>全部实体</span>
+              <b>{{ entities.length }}</b>
+            </button>
+            <div v-for="subject in subjectGroups" :key="subject.name" class="em-dir-subject-group">
+              <button
+                type="button"
+                class="em-dir-subject"
+                :aria-expanded="isSubjectExpanded(subject.name)"
+                @click="toggleSubject(subject.name)"
+              >
+                <ChevronDown v-if="isSubjectExpanded(subject.name)" :size="13" aria-hidden="true" />
+                <ChevronRight v-else :size="13" aria-hidden="true" />
+                <span class="em-dir-dot" :style="{ background: subjectColor(subject.name) }" aria-hidden="true"></span>
+                <span class="em-dir-subject-name">{{ subject.name }}</span>
+                <b>{{ subject.count }}</b>
+              </button>
+              <div v-if="isSubjectExpanded(subject.name)" class="em-dir-sub-body">
+                <div v-for="group in subject.groups" :key="group.key" class="em-dir-object-group">
+                  <button
+                    type="button"
+                    class="em-dir-object"
+                    :class="{ 'is-active': selectedGroup?.key === group.key }"
+                    :aria-expanded="isObjectExpanded(group.key)"
+                    @click="toggleObject(group.key)"
+                  >
+                    <ChevronDown v-if="isObjectExpanded(group.key)" :size="12" aria-hidden="true" />
+                    <ChevronRight v-else :size="12" aria-hidden="true" />
+                    <span class="em-dir-object-name">{{ group.name }}</span>
+                    <b>{{ group.entities.length }}</b>
+                  </button>
+                  <div v-if="isObjectExpanded(group.key)" class="em-dir-children">
+                    <button
+                      v-for="entity in group.entities"
+                      :key="entity.id"
+                      type="button"
+                      class="em-dir-entity"
+                      :class="{ 'is-selected': selectedId === String(entity.id) }"
+                      @click="selectEntity(entity)"
+                    >
+                      <span class="em-dir-entity-name">{{ entity.name }}</span>
+                      <span v-if="isCoreEntity(entity)" class="em-core-dot">核心</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </template>
+        </div>
+      </aside>
+
+      <main class="em-main">
+        <section v-if="view === 'relations'" class="em-rel-panel panel" aria-label="实体关系画布">
+          <template v-if="selectedEntity">
+            <header class="em-rel-head">
+              <div class="em-rel-title">
+                <span class="em-object-chip" :style="{ '--em-dot': subjectColor(selectedSubjectName) }">
+                  <i></i>{{ selectedBusinessObject }}
+                </span>
+                <span v-if="isCoreEntity(selectedEntity)" class="em-core-badge">核心实体</span>
+                <code>{{ selectedEntity.code }}</code>
+                <h2>{{ selectedEntity.name }}</h2>
+              </div>
+              <div class="em-rel-actions">
+                <button type="button" class="button" :disabled="!relationRows.length" @click="exportDiagram(false)">
+                  <Download :size="14" aria-hidden="true" />导出 SVG
+                </button>
+                <button type="button" class="button" :disabled="!relationRows.length" @click="exportDiagram(true)">
+                  <Printer :size="14" aria-hidden="true" />打印 / PDF
+                </button>
+              </div>
+            </header>
+            <div v-if="relationsError" class="em-rel-error inline-error" role="alert">
+              关系加载失败：{{ relationsError }}
+              <button type="button" class="link" @click="loadRelations(true)">重试</button>
+            </div>
+            <div v-else-if="relationsLoading && !relations.length" class="em-rel-loading" role="status" aria-live="polite">
+              <span class="em-spinner" aria-hidden="true"></span>正在加载实体关系…
+            </div>
+            <div v-else-if="relationRows.length" class="em-diagram-scroll">
+              <svg ref="diagram" class="em-diagram" :viewBox="`0 0 760 ${diagramHeight}`" role="img" :aria-label="`${selectedEntity.name} 的直接关系`">
+                <g v-for="(row, index) in relationRows" :key="row.key">
+                  <path :d="diagramPath(index)" fill="none" stroke="#c9d6e4" stroke-width="1.6" />
+                  <text x="350" :y="diagramNodeY(index) + 20" text-anchor="middle" fill="#5c7188" font-size="12" font-weight="600">
+                    {{ row.outgoing ? '→' : '←' }} {{ row.relationLabel }}
+                  </text>
+                  <g role="button" tabindex="0" cursor="pointer" @click="selectEntity(row.other)" @keydown.enter="selectEntity(row.other)">
+                    <title>{{ row.other.name }} · {{ row.other.code }}</title>
+                    <rect x="490" :y="diagramNodeY(index)" width="250" height="54" rx="9" fill="#fff" stroke="#d4dfeb" stroke-width="1.2" />
+                    <text x="615" :y="diagramNodeY(index) + 23" text-anchor="middle" fill="#24384e" font-size="13" font-weight="600">{{ truncate(row.other.name, 15) }}</text>
+                    <text x="615" :y="diagramNodeY(index) + 41" text-anchor="middle" fill="#8a99aa" font-size="10.5">{{ row.other.code }}</text>
+                  </g>
+                </g>
+                <g>
+                  <rect x="18" :y="diagramHeight / 2 - 42" width="230" height="84" rx="12" fill="#fff5f1" stroke="#d5957b" stroke-width="1.5" />
+                  <text x="133" :y="diagramHeight / 2 - 3" text-anchor="middle" fill="#7e3e26" font-size="14" font-weight="700">{{ truncate(selectedEntity.name, 14) }}</text>
+                  <text x="133" :y="diagramHeight / 2 + 20" text-anchor="middle" fill="#a77761" font-size="10.5">{{ selectedEntity.code }}</text>
+                </g>
+              </svg>
+            </div>
+            <p v-else class="em-empty">暂无直接关系</p>
+          </template>
+          <p v-else class="em-empty">从左侧目录选择实体查看关系</p>
+        </section>
+
+        <template v-else-if="selectedEntity">
+          <div class="em-backrow">
+            <button type="button" class="em-back" @click="backToList">
+              <ArrowLeft :size="14" aria-hidden="true" />返回实体列表
+            </button>
+          </div>
+          <article class="em-detail panel">
+            <header class="em-detail-head">
+              <div class="em-detail-topline">
+                <div class="em-tags">
+                  <span class="em-object-chip" :style="{ '--em-dot': subjectColor(selectedGroup?.subject || '') }"><i></i>{{ selectedBusinessObject }}</span>
+                  <span v-if="isCoreEntity(selectedEntity)" class="em-core-badge">核心实体</span>
+                  <code>{{ selectedEntity.code }}</code>
+                </div>
+                <div class="em-detail-actions">
+                  <button type="button" class="button" @click="goRelations"><Network :size="14" aria-hidden="true" />关系画布</button>
+                  <button type="button" class="button em-edit-btn" :disabled="!canEdit" @click="editSelectedEntity">
+                    <Pencil :size="14" aria-hidden="true" />编辑实体
+                  </button>
+                  <button type="button" class="button em-retire-btn" :disabled="!canEdit" @click="retireSelectedEntity">
+                    <Trash2 :size="14" aria-hidden="true" />申请退役
+                  </button>
+                </div>
+              </div>
+              <h2>{{ selectedEntity.name }}</h2>
+              <div class="em-purpose"><span>目的</span><p>{{ selectedPurpose }}</p></div>
+            </header>
+            <dl class="em-facts">
+              <div><dt>所属业务对象</dt><dd>{{ selectedBusinessObject }}</dd></div>
+              <div><dt>实施方式</dt><dd>{{ entityMode(selectedEntity) }}</dd></div>
+              <div><dt>来源标记</dt><dd>{{ entityAction(selectedEntity) }}</dd></div>
+              <div><dt>直接关系</dt><dd>{{ relationsLoading ? '…' : relationRows.length }} 个</dd></div>
+            </dl>
+            <div class="em-detail-body">
+              <section class="em-prose">
+                <h3><span class="em-mark" aria-hidden="true"></span>定义</h3>
+                <p>{{ selectedDefinition }}</p>
+              </section>
+              <section class="em-prose">
+                <h3><span class="em-mark is-warm" aria-hidden="true"></span>范围</h3>
+                <p>{{ selectedScope }}</p>
+              </section>
+            </div>
+            <section class="em-related">
+              <header class="em-related-head">
+                <h3>关联实体 <small>{{ relationsLoading ? '加载中…' : `${relationRows.length} 个` }}</small></h3>
+                <button v-if="relationRows.length" type="button" class="link" @click="goRelations">在关系画布中查看 →</button>
+              </header>
+              <div v-if="relationsError" class="em-rel-error inline-error" role="alert">
+                关系加载失败：{{ relationsError }}
+                <button type="button" class="link" @click="loadRelations(true)">重试</button>
+              </div>
+              <div v-else-if="relationsLoading && !relations.length" class="em-rel-loading" role="status"><span class="em-spinner" aria-hidden="true"></span>正在加载关系…</div>
+              <div v-else-if="relationRows.length" class="em-related-list">
+                <button v-for="row in relationRows" :key="row.key" type="button" class="em-related-row" @click="selectEntity(row.other)">
+                  <span class="em-related-dir" aria-hidden="true">{{ row.outgoing ? '→' : '←' }}</span>
+                  <span class="em-related-name">{{ row.other.name }}</span>
+                  <span class="em-related-type">{{ row.relationLabel }}</span>
+                </button>
+              </div>
+              <p v-else class="em-empty">暂无直接关系</p>
+            </section>
+          </article>
+        </template>
+
+        <template v-else>
+          <section class="em-list panel" aria-label="实体列表">
+            <header class="em-list-head">
+              <div>
+                <h2>{{ normalizedQuery ? '搜索结果' : '实体列表' }}</h2>
+                <span class="em-list-count">{{ sortedEntities.length }} 个实体</span>
+              </div>
+              <span v-if="normalizedQuery" class="em-query-tag">
+                “{{ query.trim() }}”
+                <button type="button" aria-label="清空搜索" @click="clearQuery"><X :size="12" aria-hidden="true" /></button>
+              </span>
+            </header>
+            <div v-if="pagedEntities.length" class="em-grid">
+              <button v-for="entity in pagedEntities" :key="entity.id" type="button" class="em-card" @click="selectEntity(entity)">
+                <span class="em-card-top">
+                  <span class="em-object-chip" :style="{ '--em-dot': entitySubjectColor(entity) }"><i></i>{{ entityGroup(entity)?.name || UNASSIGNED_OBJECT }}</span>
+                  <span v-if="isCoreEntity(entity)" class="em-card-core">核心</span>
+                </span>
+                <strong>{{ entity.name }}</strong>
+                <p>{{ entityPurpose(entity) }}</p>
+                <span class="em-card-foot">
+                  <code>{{ entity.code }}</code>
+                  <span class="em-card-link">查看 →</span>
+                </span>
+              </button>
+            </div>
+            <p v-else class="em-empty">未找到匹配的实体</p>
+            <div v-if="sortedEntities.length > pageSize" class="em-pagination">
+              <Pagination v-model:page="page" v-model:page-size="pageSize" :total="sortedEntities.length" :sizes="[12, 24, 36, 48]" />
+            </div>
+          </section>
+        </template>
+      </main>
+    </div>
+
+    <BusinessMap
+      v-if="entities.length"
+      ref="toolsRef"
+      :graph="toolGraph"
+      :types="props.types.length ? props.types : ['ENTITY']"
+      :editor="editor"
+      :historical="historical"
+      :relations="true"
+      tools-only
+    />
+  </div>
+</template>
+
+<style scoped>
+.em-model { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.em-model button { transition: background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, transform 0.16s ease, filter 0.18s ease, opacity 0.18s ease; }
+.em-model button:active:not(:disabled) { transform: scale(0.985); }
+.em-model button:focus-visible { outline: 2px solid rgba(79, 123, 181, 0.45); outline-offset: 2px; }
+.em-topbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; min-height: 30px; }
+.em-stats { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 9px; color: #6f8195; font-size: 12px; }
+.em-stats b { color: #21364d; font-size: 16px; font-variant-numeric: tabular-nums; margin-right: 2px; }
+.em-stats i { width: 1px; height: 11px; background: #dbe4ed; }
+.em-history-tag { padding: 1px 7px; border-radius: 999px; background: #fff7e6; color: #9a6a1c; font-size: 11px; }
+.em-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-left: auto; }
+.em-actions .button { min-height: 31px; padding: 4px 10px; font-size: 12px; }
+.em-actions .button:disabled, .em-detail-actions .button:disabled { opacity: 0.55; cursor: not-allowed; }
+.em-loading { display: grid; gap: 14px; padding: 18px 20px 22px; border: 1px solid #e4eaf1; border-radius: 12px; background: #fff; }
+.em-loading-title { display: flex; align-items: center; gap: 8px; color: #3f5268; font-size: 13px; }
+.em-spinner { display: inline-block; flex: none; width: 16px; height: 16px; border: 2px solid #d8e3ee; border-top-color: #4b7bb5; border-radius: 50%; animation: em-spin 0.8s linear infinite; }
+.em-loading-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.em-loading-grid i { display: block; height: 108px; border-radius: 10px; background: linear-gradient(90deg, #eef2f7 25%, #f8fafc 37%, #eef2f7 63%); background-size: 400% 100%; animation: em-shimmer 1.5s ease infinite; }
+.em-load-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.em-layout { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 14px; align-items: start; min-width: 0; }
+.em-side { display: flex; flex-direction: column; position: sticky; top: 72px; max-height: calc(100vh - 86px); overflow: hidden; min-width: 0; }
+.em-side-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 3px 8px; padding: 13px 14px 8px; }
+.em-side-head strong { font-size: 13.5px; color: #27394d; }
+.em-side-total { margin-left: 7px; color: #8997a8; font-size: 11.5px; }
+.em-side-tools { display: inline-flex; align-items: center; gap: 8px; }
+.em-side-tools .link { padding: 0; color: #8c6c49; font-size: 11px; white-space: nowrap; }
+.em-side-tools .link:hover { color: var(--action); }
+.em-search { display: flex; align-items: center; gap: 6px; margin: 0 10px 8px; padding: 0 8px; border: 1px solid #dce4ed; border-radius: 8px; background: #fff; transition: border-color 0.18s ease, box-shadow 0.18s ease; }
+.em-search:focus-within { border-color: #adc3da; box-shadow: 0 0 0 2px rgba(75, 123, 181, 0.1); }
+.em-search > svg { flex: none; color: #8d9aab; }
+.em-search input { flex: 1; min-width: 0; height: 32px; border: 0; outline: 0; background: transparent; color: #2f4054; font-size: 12.5px; }
+.em-search input::placeholder { color: #a0aab7; }
+.em-search > button { display: inline-grid; place-items: center; width: 21px; height: 21px; padding: 0; border: 0; border-radius: 4px; background: none; color: #97a3b1; cursor: pointer; }
+.em-search > button:hover { background: #f1f4f8; color: #526275; }
+.em-side-scroll { flex: 1; min-height: 220px; overflow: auto; padding: 2px 8px 8px; display: grid; align-content: start; gap: 2px; }
+.em-side-caption { display: flex; justify-content: space-between; padding: 3px 6px; color: #8997a7; font-size: 11.5px; }
+.em-side-caption b { color: #5d6f83; font-weight: 600; }
+.em-side-empty { margin: 8px 4px; color: #8a98a8; font-size: 12px; line-height: 1.75; }
+.em-dir-root { display: flex; align-items: center; gap: 7px; width: 100%; min-height: 34px; padding: 5px 7px; border: 0; border-radius: 6px; background: none; color: #37485c; font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
+.em-dir-root > svg { flex: none; color: #8293a7; }
+.em-dir-root > span { flex: 1; }
+.em-dir-root b { color: #748398; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.em-dir-root:hover { background: #f5f8fb; }
+.em-dir-root.is-active { background: #eef5fc; color: #214c7b; font-weight: 600; }
+.em-dir-root.is-active > svg, .em-dir-root.is-active b { color: #214c7b; }
+.em-dir-subject-group { display: grid; gap: 1px; }
+.em-dir-subject { display: flex; align-items: center; gap: 5px; width: 100%; min-height: 32px; padding: 4px 6px; border: 0; border-radius: 6px; background: none; color: #2e4155; font: inherit; font-size: 12.5px; font-weight: 600; text-align: left; cursor: pointer; }
+.em-dir-subject:hover { background: #f5f8fb; }
+.em-dir-subject > svg { flex: none; color: #9caab9; }
+.em-dir-subject-name { flex: 1; min-width: 0; }
+.em-dir-subject b { color: #7c8b9c; font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.em-dir-dot { flex: none; width: 9px; height: 9px; border-radius: 3px; }
+.em-dir-sub-body { display: grid; gap: 1px; margin: 1px 0 3px 12px; padding-left: 4px; border-left: 1px dashed #dbe4ee; }
+.em-dir-object { display: flex; align-items: center; gap: 4px; width: 100%; min-height: 29px; padding: 3px 5px; border: 0; border-radius: 5px; background: none; color: #4a5e74; font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.em-dir-object:hover { background: #f5f8fb; color: #2e435a; }
+.em-dir-object > svg { flex: none; color: #a8b4c2; }
+.em-dir-object-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.em-dir-object b { color: #8c99a9; font-size: 10.5px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.em-dir-object.is-active { color: #214c7b; }
+.em-dir-children { display: grid; gap: 1px; margin: 1px 0 3px 13px; padding-left: 4px; border-left: 1px dashed #dbe4ee; animation: em-dir-in 0.2s cubic-bezier(0.22, 0.61, 0.36, 1) both; }
+.em-dir-entity { display: flex; align-items: center; gap: 4px; width: 100%; min-height: 27px; padding: 3px 6px; border: 0; border-radius: 5px; background: none; color: #53687d; font: inherit; font-size: 11.5px; text-align: left; cursor: pointer; }
+.em-dir-entity:hover { background: #f5f8fb; color: #2e435a; }
+.em-dir-entity.is-selected { background: #eef5fc; color: #1f4f7d; font-weight: 600; }
+.em-dir-entity-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.em-core-dot { flex: none; padding: 0 4px; border-radius: 4px; background: #fff1ea; color: #b1502e; font-size: 9px; line-height: 1.6; font-weight: 600; }
+.em-search-item { display: grid; gap: 2px; width: 100%; padding: 6px 7px; border: 0; border-radius: 6px; background: none; color: #33475c; font: inherit; text-align: left; cursor: pointer; }
+.em-search-item:hover { background: #f5f8fb; }
+.em-search-item.is-selected { background: #eef5fc; color: #1f4f7d; }
+.em-search-name { display: flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; }
+.em-search-item small { color: #8c99a9; font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.em-main { display: block; min-width: 0; }
+.em-list { padding: 0; overflow: hidden; }
+.em-list-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 13px 15px 11px; border-bottom: 1px solid #edf1f6; }
+.em-list-head > div { display: flex; align-items: baseline; gap: 7px; }
+.em-list-head h2 { margin: 0; color: #22384e; font-size: 15px; line-height: 1.4; }
+.em-list-count { color: #8a97a8; font-size: 11.5px; }
+.em-query-tag { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; background: #f1f6fb; color: #4c6680; font-size: 11px; }
+.em-query-tag button { display: inline-grid; place-items: center; width: 17px; height: 17px; padding: 0; border: 0; border-radius: 50%; background: none; color: #72859b; cursor: pointer; }
+.em-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 12px 14px 4px; }
+.em-card { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; padding: 12px 13px; border: 1px solid #e3eaf2; border-radius: 10px; background: #fff; color: #24384e; font: inherit; text-align: left; cursor: pointer; }
+.em-card:hover { border-color: #b8cce0; box-shadow: 0 4px 14px rgba(31, 64, 102, 0.08); transform: translateY(-1px); }
+.em-card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; }
+.em-object-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 1px 7px; border-radius: 999px; background: #f3f6fa; color: #50677f; font-size: 10.5px; line-height: 1.7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.em-object-chip i { flex: none; width: 6px; height: 6px; border-radius: 2px; background: var(--em-dot, #748398); }
+.em-card-core { flex: none; padding: 1px 6px; border-radius: 4px; background: #fff1ea; color: #ae4f2e; font-size: 10px; font-weight: 600; }
+.em-card strong { font-size: 14px; line-height: 1.45; color: #20364c; }
+.em-card p { margin: 0; color: #6c7f94; font-size: 11.5px; line-height: 1.7; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; min-height: 39px; }
+.em-card-foot { display: flex; align-items: center; gap: 7px; width: 100%; margin-top: 2px; color: #8a98a9; font-size: 10.5px; }
+.em-card-foot code { font-family: var(--font-mono); font-size: 10px; color: #94a2b2; }
+.em-card-link { margin-left: auto; color: #8b6a45; font-weight: 600; }
+.em-empty { margin: 0; padding: 26px 16px; text-align: center; color: #8c99a9; font-size: 12px; }
+.em-pagination { margin: 4px 14px 0; }
+.em-pagination :deep(.pagination-bar) { padding: 10px 2px 6px; gap: 8px; border-top: 1px solid #edf1f6; color: #8795a7; font-size: 11px; }
+.em-pagination :deep(.pagination-actions) { gap: 5px; }
+.em-pagination :deep(.pagination-actions .button) { min-height: 28px; padding: 2px 9px; }
+.em-pagination :deep(.pagination-actions select) { min-height: 28px; font-size: 11.5px; }
+.em-backrow { display: flex; padding: 0 2px; }
+.em-back { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; color: #8a6a45; font: inherit; font-size: 12px; cursor: pointer; }
+.em-back:hover { color: var(--action); }
+.em-detail { overflow: hidden; }
+.em-detail-head { padding: 16px 18px 14px; border-bottom: 1px solid #edf1f6; background: linear-gradient(120deg, #f7f9fc, #fff); }
+.em-detail-topline { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; }
+.em-tags { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.em-tags code { color: #8191a4; font-family: var(--font-mono); font-size: 10.5px; }
+.em-core-badge { padding: 1px 7px; border-radius: 999px; background: #fff1ea; color: #ab4f2f; font-size: 10.5px; font-weight: 600; line-height: 1.7; }
+.em-detail-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+.em-detail-actions .button { min-height: 30px; padding: 4px 10px; font-size: 12px; background: rgba(255, 255, 255, 0.75); }
+.em-retire-btn { color: #a13b3b; }
+.em-retire-btn:hover:not(:disabled) { border-color: #e4b7b7; background: #fff5f5; color: #a22323; }
+.em-detail-head h2 { margin: 11px 0 8px; color: #20364c; font-size: 24px; line-height: 1.35; }
+.em-purpose { display: flex; align-items: flex-start; gap: 8px; }
+.em-purpose > span { flex: none; padding: 1px 7px; border-radius: 4px; background: #edf4fb; color: #3e6a98; font-size: 10.5px; font-weight: 600; line-height: 17px; }
+.em-purpose p { margin: 0; color: #4e6278; font-size: 12.5px; line-height: 1.8; }
+.em-facts { display: grid; grid-template-columns: 1.1fr 0.8fr 0.8fr 0.7fr; margin: 0; border-bottom: 1px solid #edf1f6; }
+.em-facts > div { padding: 11px 16px; border-right: 1px solid #edf1f6; min-width: 0; }
+.em-facts > div:last-child { border-right: 0; }
+.em-facts dt { color: #8b99aa; font-size: 10.5px; line-height: 1.5; }
+.em-facts dd { margin: 4px 0 0; color: #2e445a; font-size: 12.5px; line-height: 1.6; overflow-wrap: anywhere; }
+.em-detail-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-bottom: 1px solid #edf1f6; }
+.em-prose { padding: 15px 17px 16px; min-width: 0; }
+.em-prose + .em-prose { border-left: 1px solid #edf1f6; }
+.em-prose h3 { display: flex; align-items: center; gap: 6px; margin: 0 0 7px; color: #273d54; font-size: 13px; }
+.em-mark { width: 3px; height: 13px; border-radius: 2px; background: #b2543b; }
+.em-mark.is-warm { background: #a47b4e; }
+.em-prose p { margin: 0; color: #52677d; font-size: 12px; line-height: 1.85; white-space: pre-wrap; overflow-wrap: anywhere; }
+.em-related { padding: 14px 17px 16px; }
+.em-related-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 9px; flex-wrap: wrap; }
+.em-related-head h3 { margin: 0; color: #273d54; font-size: 13px; }
+.em-related-head small { margin-left: 4px; color: #8c99aa; font-size: 10.5px; font-weight: 500; }
+.em-related-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.em-related-row { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 4px 8px; border: 1px solid #e1e8f0; border-radius: 7px; background: #f9fbfd; color: #40586f; font: inherit; font-size: 11.5px; cursor: pointer; }
+.em-related-row:hover { border-color: #bdd0e2; background: #f2f8fd; color: #224f7c; }
+.em-related-dir { color: #a16a49; font-size: 11px; }
+.em-related-name { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.em-related-type { color: #8d9aab; font-size: 10.5px; }
+.em-rel-loading { display: flex; align-items: center; gap: 7px; padding: 8px 0; color: #8795a7; font-size: 11.5px; }
+.em-rel-error { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11.5px; }
+.em-rel-panel { min-height: 520px; display: flex; flex-direction: column; overflow: hidden; }
+.em-rel-head { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 15px 17px 12px; border-bottom: 1px solid #edf1f6; background: linear-gradient(120deg, #f7fafc, #fff); }
+.em-rel-title { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; min-width: 0; }
+.em-rel-title code { color: #8796a7; font-family: var(--font-mono); font-size: 10.5px; }
+.em-rel-title h2 { flex-basis: 100%; margin: 5px 0 0; color: #20364c; font-size: 22px; line-height: 1.35; }
+.em-rel-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+.em-rel-actions .button { min-height: 30px; padding: 4px 10px; font-size: 12px; }
+.em-diagram-scroll { flex: 1; max-height: min(68vh, 660px); overflow: auto; padding: 8px 4px 4px; background: #fbfcfe; }
+.em-diagram { display: block; width: 100%; height: auto; min-width: 560px; }
+.em-rel-panel .em-empty { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 280px; }
+@keyframes em-shimmer { 0% { background-position: 100% 0; } 100% { background-position: 0 0; } }
+@keyframes em-spin { to { transform: rotate(360deg); } }
+@keyframes em-dir-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: translateY(0); } }
+@media (max-width: 1180px) { .em-layout { grid-template-columns: 250px minmax(0, 1fr); } }
+@media (max-width: 900px) {
+  .em-layout { grid-template-columns: minmax(0, 1fr); }
+  .em-side { position: static; max-height: 48vh; }
+  .em-grid { grid-template-columns: minmax(0, 1fr); }
+  .em-detail-body { grid-template-columns: minmax(0, 1fr); }
+  .em-prose + .em-prose { border-left: 0; border-top: 1px solid #edf1f6; }
+  .em-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .em-facts > div:nth-child(2) { border-right: 0; }
+  .em-facts > div:nth-child(-n + 2) { border-bottom: 1px solid #edf1f6; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .em-model *, .em-model *::before, .em-model *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+}
+</style>

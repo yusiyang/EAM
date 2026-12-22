@@ -9,6 +9,8 @@ import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -71,6 +73,26 @@ class CoreData {
                 "compare".equals(view) || "processDetails".equals(view));
     }
 
+    /** 只读取指定类型的资产，避免按类型筛选时把整个业务域都装载、序列化一遍。 */
+    List<Asset> assetsOfTypes(String org, String baseline, Collection<String> types, String view) {
+        if (types.isEmpty()) return List.of();
+        String marks = String.join(",", Collections.nCopies(types.size(), "?"));
+        List<Object> args = new ArrayList<>();
+        args.add(org);
+        args.add(baseline);
+        args.addAll(types);
+        return jdbc.query("""
+                SELECT a.id, a.org_id, a.code, a.domain, a.asset_type, v.asset_name, v.status, v.version_number,
+                    v.attributes_json, v.created_at
+                FROM eam_baseline_member m
+                JOIN eam_asset a ON a.org_id = m.org_id AND a.id = m.asset_id
+                JOIN eam_asset_version v ON v.org_id = m.org_id AND v.asset_id = m.asset_id
+                    AND v.version_number = m.version_number
+                WHERE m.org_id = ? AND m.baseline_id = ? AND a.domain = 'BUSINESS'
+                    AND a.asset_type IN (""" + marks + ") ORDER BY a.asset_type, a.code, a.id",
+                (rs, row) -> assetRow(rs, view), args.toArray());
+    }
+
     Asset currentAsset(String org, String assetId) {
         return one(jdbc.query("""
                 SELECT a.id, a.org_id, a.code, a.domain, a.asset_type, v.asset_name, v.status, v.version_number, v.attributes_json, v.created_at
@@ -120,6 +142,9 @@ class CoreData {
             "businessDomain", "capability", "capabilities", "inputEntities", "outputEntities", "customers", "channels", "partners");
     private static final Set<String> PROCESS_INDEX = Set.of("owner", "tags", "category", "level", "parentCode", "boundary",
             "vendor", "location", "businessDomain", "所属业务域", "业务域", "prohibited", "banReason", "complianceLevel");
+    private static final Set<String> CRUD_PROCESS = Set.of("level", "processKind", "orderNo", "businessRole",
+            "operationMode", "parentCode", "parentName", "domainName", "domainCode", "businessDomain", "flowName",
+            "topic", "entityCrud", "valueStreamCode", "valueStreamName", "sourceCode");
 
     JsonNode attributes(String raw, String type, String view) {
         if (raw == null) return json.createObjectNode();
@@ -128,6 +153,10 @@ class CoreData {
             case "index" -> "PROCESS".equals(type) ? PROCESS_INDEX : null;
             case "process" -> "PROCESS".equals(type) ? DIRECTORY : "DOMAIN".equals(type) ? null : LINKS;
             case "object" -> "BUSINESS_OBJECT".equals(type) ? null : OBJECT_REFS;
+            case "objectSummary" -> "BUSINESS_OBJECT".equals(type) ? Set.of("subject") : Set.of();
+            case "entitySummary" -> "ENTITY".equals(type) ? Set.of("businessObject", "isCore", "implementationMode", "sourceAction") : Set.of();
+            case "crud" -> "PROCESS".equals(type) ? CRUD_PROCESS
+                    : "ENTITY".equals(type) ? Set.of("businessObject", "isCore") : Set.of();
             case "domain", "entity", "capability", "market", "product" -> PRIMARY.get(view).contains(type) ? null : LINKS;
             default -> null;
         };
