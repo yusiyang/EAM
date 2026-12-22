@@ -831,23 +831,25 @@ watch(
                 >按实体数</button>
               </div>
             </header>
-            <div class="bo-topic-map" role="group" aria-label="业务对象主题版图">
-              <button
-                v-for="item in topicBento"
-                :key="item.topic.name"
-                type="button"
-                class="bo-tm-cell"
-                :class="item.tier"
-                :style="bentoStyle(item)"
-                :title="bentoTitle(item.topic)"
-                @click="requestTopic(item.topic.name)"
-              >
-                <span class="bo-tm-name">{{ item.topic.name }}</span>
-                <span class="bo-tm-count"><b>{{ bentoPrimaryCount(item.topic) }}</b><span>{{ bentoPrimaryUnit() }}</span></span>
-                <span class="bo-tm-sub">{{ entitiesReady ? bentoSecondary(item.topic) : '实体关联加载中…' }}</span>
-                <span class="bo-tm-arrow">进入主题 →</span>
-              </button>
-            </div>
+            <Transition name="bo-metric" mode="out-in">
+              <div :key="treemapMetric" class="bo-topic-map" role="group" aria-label="业务对象主题版图">
+                <button
+                  v-for="item in topicBento"
+                  :key="item.topic.name"
+                  type="button"
+                  class="bo-tm-cell"
+                  :class="item.tier"
+                  :style="bentoStyle(item)"
+                  :title="bentoTitle(item.topic)"
+                  @click="requestTopic(item.topic.name)"
+                >
+                  <span class="bo-tm-name">{{ item.topic.name }}</span>
+                  <span class="bo-tm-count"><b>{{ bentoPrimaryCount(item.topic) }}</b><span>{{ bentoPrimaryUnit() }}</span></span>
+                  <span class="bo-tm-sub">{{ entitiesReady ? bentoSecondary(item.topic) : '实体关联加载中…' }}</span>
+                  <span class="bo-tm-arrow">进入主题 →</span>
+                </button>
+              </div>
+            </Transition>
             <p class="bo-viz-foot"><Info :size="12" aria-hidden="true" />主题版图不做严格面积比例，仅用区块宽度和排序粗略体现数量差异，确保每个主题的名称、对象数、实体数和入口都完整可读。悬停可预览代表对象。</p>
           </section>
 
@@ -1056,6 +1058,9 @@ watch(
 .bo-page-enter-active, .bo-page-leave-active { transition: opacity 0.16s ease, transform 0.16s ease; }
 .bo-page-enter-from { opacity: 0; transform: translateY(5px); }
 .bo-page-leave-to { opacity: 0; transform: translateY(-3px); }
+.bo-metric-enter-active, .bo-metric-leave-active { transition: opacity 0.2s ease, transform 0.2s cubic-bezier(0.22, 0.61, 0.36, 1); }
+.bo-metric-enter-from { opacity: 0; transform: translateY(6px) scale(0.995); }
+.bo-metric-leave-to { opacity: 0; transform: translateY(-4px) scale(0.995); }
 
 .bo-loading { display: grid; gap: 14px; padding: 18px 20px 22px; border: 1px solid #e4eaf1; border-radius: 12px; background: #fff; }
 .bo-loading-title { display: flex; align-items: center; gap: 8px; color: #3f5268; font-size: 13px; }
