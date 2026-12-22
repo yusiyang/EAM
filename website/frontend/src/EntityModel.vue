@@ -256,7 +256,7 @@ function selectEntity(entity: Asset) {
 }
 
 function autoSelectRelationEntity() {
-  if (selectedEntity.value || !sortedEntities.value.length) return
+  if (props.view !== 'relations' || selectedEntity.value || !sortedEntities.value.length) return
   const first = sortedEntities.value[0]
   selectedId.value = String(first.id)
   expandPath(first)
