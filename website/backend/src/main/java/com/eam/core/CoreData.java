@@ -154,7 +154,8 @@ class CoreData {
             case "process" -> "PROCESS".equals(type) ? DIRECTORY : "DOMAIN".equals(type) ? null : LINKS;
             case "object" -> "BUSINESS_OBJECT".equals(type) ? null : OBJECT_REFS;
             case "objectSummary" -> "BUSINESS_OBJECT".equals(type) ? Set.of("subject") : Set.of();
-            case "entitySummary" -> "ENTITY".equals(type) ? Set.of("businessObject", "isCore", "implementationMode", "sourceAction") : Set.of();
+            case "entitySummary" -> "ENTITY".equals(type) ? Set.of("businessObject", "isCore", "purpose", "description",
+                    "implementationMode", "sourceAction", "source") : Set.of();
             case "crud" -> "PROCESS".equals(type) ? CRUD_PROCESS
                     : "ENTITY".equals(type) ? Set.of("businessObject", "isCore") : Set.of();
             case "domain", "entity", "capability", "market", "product" -> PRIMARY.get(view).contains(type) ? null : LINKS;

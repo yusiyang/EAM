@@ -3,20 +3,20 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch,
 import { Download, RefreshCw, Search } from 'lucide-vue-next'
 import ResourceState from './ResourceState.vue'
 import { matches } from './ui'
-import { errorText, isData, user, type Asset } from './api'
-import { draft, indexGraph } from './businessModel'
+import { api, errorText, isData, user, type Asset } from './api'
+import { draft } from './businessModel'
 import { fetchEntityCrudWorkspace } from './entityModel'
 import { useRouter } from 'vue-router'
 const router=useRouter()
-const assets=shallowRef<Asset[]>([]), editTask=ref(''),editEntity=ref(''),editOps=ref<string[]>([]),saving=ref(false),saveError=ref('')
+const editTask=ref(''),editEntity=ref(''),editOps=ref<string[]>([]),saving=ref(false),saveError=ref('')
 const editable=computed(()=>['ADMIN','DESIGNER'].includes(user.value?.role||''))
 const editorOpen=ref(false)
 watch([editTask,editEntity],()=>{editOps.value=[...(fixture.value?.cells.find(c=>c.entity===editEntity.value&&c.task===editTask.value)?.ops||'')]})
 async function saveCell(){
-  const task=assets.value.find(a=>String(a.id)===editTask.value&&a.type==='PROCESS')
-  if(!editable.value||!task||!editEntity.value||saving.value)return
+  if(!editable.value||!editTask.value||!editEntity.value||saving.value)return
   saving.value=true;saveError.value=''
   try{
+    const task=await api<Asset>(`/modeling/assets/${editTask.value}`)
     const prev=task.attributes.entityCrud
     if(prev!=null&&!isData(prev))throw new Error('已有 CRUD 数据格式不兼容，已保留原数据。')
     const entityCrud={...prev,[editEntity.value]:ops.filter(o=>editOps.value.includes(o.code)).map(o=>o.code).join('')}
@@ -211,25 +211,20 @@ async function load() {
     if (!response.ok) throw new Error(`加载 CRUD 矩阵数据失败（${response.status}）`)
     const data = await response.json() as CrudFixture
     if (!Array.isArray(data.entities) || !Array.isArray(data.tasks) || !Array.isArray(data.cells)) throw new Error('CRUD 矩阵数据格式不正确')
-    assets.value = workspace.nodes
-    const idx=indexGraph({nodes:assets.value,edges:workspace.edges})
-    const entities=assets.value.filter(a=>a.type==='ENTITY').map(a=>({id:String(a.id),code:a.code,name:a.name,object:String(a.attributes.businessObject||''),core:a.attributes.isCore===true}))
-    const sourceTasks=new Map(data.tasks.map(t=>[String(t.id),t]))
-    const tasks=assets.value.filter(a=>a.type==='PROCESS'&&(a.attributes.level==='L4'||a.attributes.processKind==='TASK')).map(a=>{
-      const v=a.attributes,p=idx.parent.get(a),t=sourceTasks.get(String(a.id)),source=t?.code===a.code?t:undefined
-      const ancestors=new Set([a]);for(const n of ancestors){const up=idx.parent.get(n);if(up)ancestors.add(up)}
-      return {id:String(a.id),key:String(a.id),name:a.name,code:a.code,orderNo:String(v.orderNo||''),role:String(v.businessRole||''),mode:String(v.operationMode||''),activity:String(p?.name||source?.activity||v.flowName||'未归活动'),domain:String([...ancestors].find(n=>n.type==='DOMAIN')?.name||v.domainName||source?.domain||'未归领域')}
-    })
+    const entities=workspace.entities.map(e=>({id:String(e.id),code:e.code,name:e.name,object:String(e.object||''),core:e.core===true}))
+    const tasks=workspace.tasks.map(t=>({...t,id:String(t.id),key:String(t.key||t.id)}))
     const taskIds=new Set(tasks.map(t=>t.id)),entityIds=new Set(entities.map(e=>e.id))
-    const taskSource=new Map(data.tasks.filter(t=>taskIds.has(t.id)&&idx.ids.get(t.id)?.code===t.code).map(t=>[t.key,t.id]))
-    const entitySource=new Set(data.entities.filter(e=>entityIds.has(e.id)&&idx.ids.get(e.id)?.code===e.code).map(e=>e.id))
+    const taskCodeById=new Map(tasks.map(t=>[t.id,t.code]))
+    const entityCodeById=new Map(entities.map(e=>[e.id,e.code]))
+    const taskSource=new Map(data.tasks.filter(t=>taskCodeById.get(String(t.id))===t.code).map(t=>[t.key,String(t.id)]))
+    const entitySource=new Set(data.entities.filter(e=>entityCodeById.get(String(e.id))===e.code).map(e=>String(e.id)))
     const actual=new Map<string,CrudCell>()
     function set(task:string,entity:string,value:string){
       const key=task+'|'+entity,marks=ops.filter(o=>value.includes(o.code)).map(o=>o.code).join('')
       if(marks)actual.set(key,{task,entity,ops:marks});else actual.delete(key)
     }
     for(const c of data.cells){const id=taskSource.get(c.task);if(id&&entitySource.has(c.entity))set(id,c.entity,c.ops)}
-    for(const t of tasks){const mapping=idx.ids.get(t.id)?.attributes.entityCrud;if(isData(mapping))for(const [id,value] of Object.entries(mapping))if(entityIds.has(id)&&typeof value==='string')set(t.id,id,value)}
+    for(const t of tasks){const mapping=t.crud;if(isData(mapping))for(const [id,value] of Object.entries(mapping))if(entityIds.has(id)&&typeof value==='string')set(t.id,id,value)}
     const cells=[...actual.values()],opCounts=Object.fromEntries(ops.map(o=>[o.code,cells.filter(c=>c.ops.includes(o.code)).length]))
     fixture.value={...data,tasks,entities,cells,stats:{...data.stats,opCounts}}
     if (!tasks.some(task => task.domain === domain.value)) domain.value = suggestedDomain.value
@@ -271,15 +266,19 @@ function exportCsv() {
 
 <template>
   <section class="feature-view">
-    <header class="feature-head">
-      <div>
-        <h2>CRUD 矩阵</h2>
-        <p>以二维矩阵展示流程任务对业务实体的创建（C）、读取（R）、更新（U）、删除（D）操作，为数据权限管理与应用系统设计提供输入。</p>
+    <header class="crud-topbar">
+      <div class="crud-stats" aria-live="polite">
+        <template v-if="fixture">
+          <span><b>{{ fixture.entities.length }}</b> 实体</span><i aria-hidden="true"></i>
+          <span><b>{{ fixture.tasks.length }}</b> 任务</span><i aria-hidden="true"></i>
+          <span><b>{{ fixture.cells.length }}</b> 对接标记</span>
+        </template>
+        <span v-else class="crud-loading-label">CRUD 矩阵</span>
       </div>
       <div class="button-row">
         <button v-if="editable&&fixture" class="button" :disabled="busy" @click="editTask='';editEntity='';saveError='';editorOpen=true">维护任务权限草稿</button>
-        <button class="button" :disabled="busy" @click="load"><RefreshCw :size="16" />刷新</button>
-        <button class="button primary" :disabled="!rows.length || !cols.length" @click="exportCsv"><Download :size="16" />导出筛选结果 CSV</button>
+        <button class="button" :disabled="busy" @click="load"><RefreshCw :size="14" />刷新</button>
+        <button class="button primary" :disabled="!rows.length || !cols.length" @click="exportCsv"><Download :size="14" />导出筛选 CSV</button>
       </div>
     </header>
     <ResourceState :busy="busy" :error="error" :empty="!fixture" message="暂无 CRUD 矩阵数据" @retry="load">
@@ -304,8 +303,7 @@ function exportCsv() {
           </div>
           <div class="crud-legend">
             <span v-for="op in ops" :key="op.code"><span class="legend-chip" :class="`fill-${op.code.toLowerCase()}`">{{ op.code }}</span>{{ op.name }}</span>
-            <span v-if="!hoverTask && !hoverEntity" class="muted crud-hint">悬停内容单元格高亮所在行与列，点击色块查看任务与实体详情</span>
-            <span v-else class="crud-hover" aria-live="polite">
+            <span v-if="hoverTask || hoverEntity" class="crud-hover" aria-live="polite">
               <span v-if="hoverTask" class="hover-pill"><b class="col">列</b><span class="hover-name">{{ hoverTask.name }}</span><small>{{ hoverTask.orderNo || '无序号' }} · {{ hoverTask.activity }}</small></span>
               <span v-if="hoverEntity" class="hover-pill"><b class="row">行</b><span class="hover-name">{{ hoverEntity.name }}</span><small>{{ hoverEntity.object }}{{ hoverEntity.core ? ' · 核心实体' : '' }}</small></span>
             </span>
@@ -343,14 +341,6 @@ function exportCsv() {
           </div>
           <p v-else class="padded muted">{{ emptyHint }}</p>
         </section>
-        <section class="panel crud-notes">
-          <h3>数据说明</h3>
-          <ul>
-            <li>标注总览：{{ fixture.entities.length }} 个实体、{{ fixture.tasks.length }} 个流程任务、{{ fixture.cells.length }} 个对接单元格（C {{ fixture.stats.opCounts.C ?? 0 }} · R {{ fixture.stats.opCounts.R ?? 0 }} · U {{ fixture.stats.opCounts.U ?? 0 }} · D {{ fixture.stats.opCounts.D ?? 0 }}），点击色块查看详情。</li>
-            <li>初始标注来自 {{fixture.source}}（{{fixture.generatedAt}}），只保留当前生效基线中任务和实体 ID、编码均匹配的记录。</li>
-            <li>已评审生效的 L4 任务 CRUD 属性优先，空值移除对应标注。矩阵描述业务设计权限，不授予运行系统访问权。</li>
-          </ul>
-        </section>
       </template>
     </ResourceState>
     <el-dialog v-model="editorOpen" title="维护任务与实体对接" class="workspace-dialog">
@@ -379,10 +369,15 @@ function exportCsv() {
 </template>
 
 <style scoped>
-.feature-view { display: grid; gap: 16px; }
-.feature-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
-.feature-head h2 { font-size: 17px; }
-.feature-head p { color: var(--muted); font-size: 13px; margin-top: 2px; max-width: 820px; }
+.feature-view { display: grid; gap: 10px; }
+.crud-topbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; min-height: 30px; }
+.crud-stats { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 9px; color: #6f8195; font-size: 12px; }
+.crud-stats b { color: #21364d; font-size: 16px; font-variant-numeric: tabular-nums; margin-right: 2px; }
+.crud-stats i { width: 1px; height: 11px; background: #dbe4ed; }
+.crud-loading-label { color: #30475f; font-size: 14px; font-weight: 600; }
+.crud-topbar .button-row { margin-left: auto; }
+.crud-topbar .button { min-height: 31px; padding: 4px 10px; font-size: 12px; }
+.crud-topbar .button svg { flex: none; }
 .crud-filters { padding: 9px 14px; gap: 8px; }
 .crud-filters :is(select) { width: auto; max-width: 300px; }
 .crud-filters .search { flex: 1 1 180px; max-width: 260px; }

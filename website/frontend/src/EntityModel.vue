@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, ChevronDown, ChevronRight, Download, Layers3, ListTree, Network, Pencil, Plus, Printer, Search, Trash2, Upload, X } from 'lucide-vue-next'
-import { download, errorText, type Asset, type GraphData } from './api'
+import { api, download, errorText, type Asset, type GraphData } from './api'
 import BusinessMap from './BusinessMap.vue'
 import Pagination from './Pagination.vue'
 import { saveJson } from './businessModel'
@@ -38,8 +38,11 @@ function subjectColor(name: string): string {
 const entities = shallowRef<Asset[]>([])
 const objects = shallowRef<EntityObjectRef[]>([])
 const relations = shallowRef<EntityRelationEdge[]>([])
+const details = shallowRef<Record<string, Asset>>({})
 const loading = ref(true)
 const error = ref('')
+const detailLoading = ref(false)
+const detailError = ref('')
 const relationsLoading = ref(false)
 const relationsError = ref('')
 const query = ref('')
@@ -55,6 +58,8 @@ let loadSequence = 0
 let relationSequence = 0
 let loadAbort: AbortController | undefined
 let relationAbort: AbortController | undefined
+let detailSequence = 0
+let detailAbort: AbortController | undefined
 const CACHE_TTL = 60_000
 let workspaceCache: { key: string; data: EntityWorkspace; savedAt: number } | null = null
 let relationCache: { key: string; data: EntityRelationEdge[]; savedAt: number } | null = null
@@ -196,12 +201,14 @@ function clearQuery() {
 }
 
 const selectedEntity = computed(() => entityById.value.get(selectedId.value) || null)
+const selectedDetail = computed(() => details.value[selectedId.value] || null)
+const selectedRecord = computed(() => selectedDetail.value || selectedEntity.value)
 const selectedGroup = computed(() => entityGroup(selectedEntity.value))
 const selectedBusinessObject = computed(() => attr(selectedEntity.value, 'businessObject') || UNASSIGNED_OBJECT)
 const selectedSubjectName = computed(() => objectByName.value.get(selectedBusinessObject.value)?.subject || selectedGroup.value?.subject || '')
 const selectedPurpose = computed(() => entityPurpose(selectedEntity.value || {} as Asset))
-const selectedDefinition = computed(() => attr(selectedEntity.value, 'definition') || attr(selectedEntity.value, 'description') || '—')
-const selectedScope = computed(() => attr(selectedEntity.value, 'scope') || '—')
+const selectedDefinition = computed(() => attr(selectedRecord.value, 'definition') || attr(selectedRecord.value, 'description') || '')
+const selectedScope = computed(() => attr(selectedRecord.value, 'scope') || '')
 
 interface RelationRow {
   key: string
@@ -283,13 +290,65 @@ function syncSelectionFromRoute() {
 }
 
 function applyWorkspace(data: EntityWorkspace) {
-  entities.value = data.entities
+  entities.value = data.entities.map((item) => ({
+    id: item.id,
+    code: item.code,
+    name: item.name,
+    domain: 'BUSINESS',
+    type: 'ENTITY',
+    status: 'ACTIVE',
+    version: Number(item.version) || 1,
+    orgId: '',
+    attributes: {
+      businessObject: item.object || '',
+      isCore: item.core === true,
+      purpose: item.purpose || '',
+      description: item.description || '',
+      implementationMode: item.mode || '',
+      sourceAction: item.action || '',
+      source: item.source || '',
+    },
+  }))
   objects.value = data.objects
+  if (selectedId.value && !entityById.value.has(selectedId.value)) selectedId.value = ''
+}
+
+async function loadDetail(id: string, force = false): Promise<Asset | null> {
+  if (!id) return null
+  const cached = details.value[id]
+  if (cached && !force) return cached
+  const sequence = ++detailSequence
+  detailAbort?.abort()
+  const controller = new AbortController()
+  detailAbort = controller
+  detailLoading.value = true
+  detailError.value = ''
+  try {
+    const summary = entityById.value.get(id)
+    const version = summary?.version ? `?version=${encodeURIComponent(String(summary.version))}` : ''
+    const asset = await api<Asset>(`/modeling/assets/${encodeURIComponent(id)}${version}`, { signal: controller.signal })
+    if (sequence !== detailSequence) return null
+    details.value = { ...details.value, [id]: asset }
+    detailLoading.value = false
+    return asset
+  } catch (failure) {
+    if (sequence !== detailSequence || controller.signal.aborted) return null
+    detailError.value = errorText(failure)
+    detailLoading.value = false
+    return null
+  }
 }
 
 async function loadWorkspace(force = false) {
   const sequence = ++loadSequence
   loadAbort?.abort()
+  if (force) {
+    detailSequence += 1
+    detailAbort?.abort()
+    details.value = {}
+    detailLoading.value = false
+    detailError.value = ''
+  }
   const controller = new AbortController()
   loadAbort = controller
   const key = cacheKey()
@@ -378,13 +437,15 @@ function createEntity() {
 function createEntityFromTemplate() {
   void runTools((tools) => tools.openTemplates())
 }
-function editSelectedEntity() {
-  const entity = selectedEntity.value
-  if (entity) void runTools((tools) => tools.editBusinessObject(entity))
+async function editSelectedEntity() {
+  if (!canEdit.value || !selectedId.value) return
+  const entity = await loadDetail(selectedId.value)
+  if (entity) await runTools((tools) => tools.editBusinessObject(entity))
 }
-function retireSelectedEntity() {
-  const entity = selectedEntity.value
-  if (entity) void runTools((tools) => tools.retireBusinessObject(entity))
+async function retireSelectedEntity() {
+  if (!canEdit.value || !selectedId.value) return
+  const entity = await loadDetail(selectedId.value)
+  if (entity) await runTools((tools) => tools.retireBusinessObject(entity))
 }
 function exportEntities() {
   saveJson('实体清单', sortedEntities.value)
@@ -403,7 +464,7 @@ const objectAssets = computed<Asset[]>(() => objects.value.map((object) => ({
 })))
 
 const toolGraph = computed<GraphData>(() => ({
-  nodes: [...objectAssets.value, ...entities.value],
+  nodes: [...objectAssets.value, ...entities.value.map((entity) => details.value[String(entity.id)] || entity)],
   edges: relations.value.map((relation) => ({
     id: relation.id, sourceId: relation.sourceId, targetId: relation.targetId, type: relation.type,
   })),
@@ -461,13 +522,21 @@ watch(() => route.query.asset, (assetId) => {
     expandPath(target)
   }
 })
+watch(
+  [selectedId, () => props.view, () => (details.value[selectedId.value] ? selectedId.value : '')],
+  ([id, view, loaded]) => {
+    if (view === 'ledger' && id && !loaded && entityById.value.has(id)) void loadDetail(id)
+  },
+)
 
 onMounted(() => { void loadWorkspace(false) })
 onBeforeUnmount(() => {
   loadSequence += 1
   relationSequence += 1
+  detailSequence += 1
   loadAbort?.abort()
   relationAbort?.abort()
+  detailAbort?.abort()
 })
 </script>
 
@@ -683,14 +752,21 @@ onBeforeUnmount(() => {
               <div><dt>来源标记</dt><dd>{{ entityAction(selectedEntity) }}</dd></div>
               <div><dt>直接关系</dt><dd>{{ relationsLoading ? '…' : relationRows.length }} 个</dd></div>
             </dl>
-            <div class="em-detail-body">
+            <div v-if="detailError && !selectedDetail" class="em-detail-load-error inline-error" role="alert">
+              详情加载失败：{{ detailError }}
+              <button type="button" class="link" @click="loadDetail(selectedId, true)">重试</button>
+            </div>
+            <div v-else-if="detailLoading && !selectedDetail" class="em-detail-loading" role="status" aria-live="polite">
+              <span class="em-spinner" aria-hidden="true"></span>正在读取实体属性…
+            </div>
+            <div v-else class="em-detail-body">
               <section class="em-prose">
                 <h3><span class="em-mark" aria-hidden="true"></span>定义</h3>
-                <p>{{ selectedDefinition }}</p>
+                <p>{{ selectedDefinition || '—' }}</p>
               </section>
               <section class="em-prose">
                 <h3><span class="em-mark is-warm" aria-hidden="true"></span>范围</h3>
-                <p>{{ selectedScope }}</p>
+                <p>{{ selectedScope || '—' }}</p>
               </section>
             </div>
             <section class="em-related">
@@ -888,6 +964,7 @@ onBeforeUnmount(() => {
 .em-mark { width: 3px; height: 13px; border-radius: 2px; background: #b2543b; }
 .em-mark.is-warm { background: #a47b4e; }
 .em-prose p { margin: 0; color: #52677d; font-size: 12px; line-height: 1.85; white-space: pre-wrap; overflow-wrap: anywhere; }
+.em-detail-loading, .em-detail-load-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 16px 17px; min-height: 62px; box-sizing: border-box; color: #8795a7; font-size: 12px; border-bottom: 1px solid #edf1f6; }
 .em-related { padding: 14px 17px 16px; }
 .em-related-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 9px; flex-wrap: wrap; }
 .em-related-head h3 { margin: 0; color: #273d54; font-size: 13px; }

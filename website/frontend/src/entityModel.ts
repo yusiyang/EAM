@@ -1,4 +1,4 @@
-import { api, type Asset, type Edge } from './api'
+import { api, type Asset, type Data } from './api'
 
 export interface EntityObjectRef {
   id: string
@@ -7,9 +7,23 @@ export interface EntityObjectRef {
   subject: string
 }
 
+export interface EntitySummary {
+  id: string
+  code: string
+  name: string
+  version: number
+  object: string
+  core: boolean
+  purpose: string
+  description: string
+  mode: string
+  action: string
+  source: string
+}
+
 export interface EntityWorkspace {
   baselineId?: string
-  entities: Asset[]
+  entities: EntitySummary[]
   objects: EntityObjectRef[]
 }
 
@@ -40,10 +54,31 @@ export async function fetchEntityRelations(signal: AbortSignal, baselineId = '')
   return Array.isArray(result) ? result : []
 }
 
+export interface CrudEntityRef {
+  id: string
+  code: string
+  name: string
+  object: string
+  core: boolean
+}
+
+export interface CrudTaskRef {
+  id: string
+  key: string
+  code: string
+  name: string
+  orderNo: string
+  activity: string
+  domain: string
+  role: string
+  mode: string
+  crud?: Data | null
+}
+
 export interface EntityCrudWorkspace {
   baselineId?: string
-  nodes: Asset[]
-  edges: Edge[]
+  entities: CrudEntityRef[]
+  tasks: CrudTaskRef[]
 }
 
 /** CRUD 页签只需要实体摘要、流程任务字段和流程隶属边，不下载流程画布与全量业务架构。 */
@@ -52,7 +87,7 @@ export async function fetchEntityCrudWorkspace(signal: AbortSignal, baselineId =
   const result = await api<EntityCrudWorkspace>(`/modeling/entities/crud-workspace${query}`, { signal, timeout: 60000 })
   return {
     baselineId: result?.baselineId,
-    nodes: Array.isArray(result?.nodes) ? result.nodes : [],
-    edges: Array.isArray(result?.edges) ? result.edges : [],
+    entities: Array.isArray(result?.entities) ? result.entities : [],
+    tasks: Array.isArray(result?.tasks) ? result.tasks : [],
   }
 }
