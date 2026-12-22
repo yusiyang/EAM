@@ -63,6 +63,7 @@ const canvasWrap = ref<HTMLElement>()
 const zoom = ref(1)
 const dragId = ref('')
 const dragPreview = ref<{ x: number; y: number; laneIndex: number; target: number } | null>(null)
+const panDrag = ref<{ startX: number; startY: number; scrollLeft: number; scrollTop: number; moved: boolean } | null>(null)
 let sequence = 0
 
 function uid(prefix: string): string {
@@ -396,7 +397,7 @@ function clearAll() {
 }
 
 function setZoom(value: number) {
-  zoom.value = Math.max(0.2, Math.min(1.6, Math.round(value * 100) / 100))
+  zoom.value = Math.max(0.2, Math.min(2.5, Math.round(value * 100) / 100))
 }
 
 function fitWidth() {
@@ -466,6 +467,68 @@ function onPointerUp() {
   const next = nodes.value.filter((node) => node.id !== id)
   next.splice(Math.max(0, Math.min(next.length, preview.target)), 0, moved)
   if (moved.laneId !== nodes.value[fromIndex].laneId || preview.target !== fromIndex) nodes.value = next
+}
+
+function onWheelZoom(event: WheelEvent) {
+  const wrap = canvasWrap.value
+  if (!wrap) return
+  event.preventDefault()
+  const rect = wrap.getBoundingClientRect()
+  const px = event.clientX - rect.left
+  const py = event.clientY - rect.top
+  const oldZoom = zoom.value
+  const contentX = (wrap.scrollLeft + px) / oldZoom
+  const contentY = (wrap.scrollTop + py) / oldZoom
+  const factor = Math.max(0.8, Math.min(1.25, Math.exp(-event.deltaY * 0.0015)))
+  const nextZoom = Math.max(0.2, Math.min(2.5, Math.round(oldZoom * factor * 100) / 100))
+  if (nextZoom === oldZoom) return
+  zoom.value = nextZoom
+  void nextTick(() => {
+    const target = canvasWrap.value
+    if (!target) return
+    target.scrollLeft = Math.max(0, contentX * nextZoom - px)
+    target.scrollTop = Math.max(0, contentY * nextZoom - py)
+  })
+}
+
+function onCanvasPointerDown(event: PointerEvent) {
+  if (event.button !== 0 && event.pointerType === 'mouse') return
+  const wrap = canvasWrap.value
+  if (!wrap) return
+  panDrag.value = {
+    startX: event.clientX,
+    startY: event.clientY,
+    scrollLeft: wrap.scrollLeft,
+    scrollTop: wrap.scrollTop,
+    moved: false,
+  }
+  try {
+    wrap.setPointerCapture(event.pointerId)
+  } catch {
+    // Pointer capture is an enhancement only.
+  }
+  event.preventDefault()
+}
+
+function onCanvasPointerMove(event: PointerEvent) {
+  const pan = panDrag.value
+  if (pan && canvasWrap.value) {
+    const dx = event.clientX - pan.startX
+    const dy = event.clientY - pan.startY
+    if (Math.abs(dx) + Math.abs(dy) > 2) pan.moved = true
+    canvasWrap.value.scrollLeft = pan.scrollLeft - dx
+    canvasWrap.value.scrollTop = pan.scrollTop - dy
+    return
+  }
+  onPointerMove(event)
+}
+
+function onCanvasPointerUp() {
+  if (panDrag.value) {
+    panDrag.value = null
+    return
+  }
+  onPointerUp()
 }
 
 function exportJson() {
@@ -547,7 +610,17 @@ watch([lanes, nodes, edges], () => emit('change', flow.value), { deep: true })
     </div>
     <p v-if="editorMessage" class="swe-message" role="status">{{ editorMessage }}</p>
     <div class="swe-body">
-      <div ref="canvasWrap" class="swe-canvas-wrap">
+      <div
+        ref="canvasWrap"
+        class="swe-canvas-wrap"
+        :class="{ 'is-panning': !!panDrag }"
+        title="滚轮缩放 · 在空白处按住拖动可平移画布"
+        @wheel.prevent="onWheelZoom"
+        @pointerdown="onCanvasPointerDown"
+        @pointermove="onCanvasPointerMove"
+        @pointerup="onCanvasPointerUp"
+        @pointercancel="onCanvasPointerUp"
+      >
         <svg
           ref="svgRef"
           class="swe-canvas"
@@ -558,9 +631,6 @@ watch([lanes, nodes, edges], () => emit('change', flow.value), { deep: true })
           :viewBox="`0 0 ${flow.width} ${flow.height}`"
           role="img"
           aria-label="直接绘制源泳道图"
-          @pointermove="onPointerMove"
-          @pointerup="onPointerUp"
-          @pointercancel="onPointerUp"
         >
           <defs>
             <marker id="swe-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -738,7 +808,7 @@ watch([lanes, nodes, edges], () => emit('change', flow.value), { deep: true })
             <button type="button" class="button swe-danger" @click="deleteSelection"><Trash2 :size="13" />删除连线</button>
           </div>
         </div>
-        <p class="swe-tip">选中节点后点「连线」，再点画布中的目标节点即可创建连线；选中节点或连线可按 Delete 删除。拖动节点可调整所属泳道和顺序；“载入结构泳道图”会重置当前绘制内容。</p>
+        <p class="swe-tip">滚轮缩放画布；在空白处按住拖动可平移画布。选中节点后点「连线」，再点画布中的目标节点即可创建连线；选中节点或连线可按 Delete 删除。拖动节点可调整所属泳道和顺序；“载入结构泳道图”会重置当前绘制内容。</p>
       </aside>
     </div>
   </div>
@@ -764,7 +834,9 @@ watch([lanes, nodes, edges], () => emit('change', flow.value), { deep: true })
 .swe-connect-banner .link { font-size: 12px; }
 .swe-message { margin: 0; padding: 5px 9px; border: 1px solid #e5d2a6; border-radius: 6px; background: #fffaf0; color: #72591f; font-size: 12px; }
 .swe-body { display: grid; grid-template-columns: minmax(0, 1fr) 256px; gap: 12px; min-width: 0; align-items: start; }
-.swe-canvas-wrap { border: 1px solid var(--line); border-radius: 10px; overflow: auto; max-height: calc(100vh - 300px); background: #fff; min-width: 0; }
+.swe-canvas-wrap { border: 1px solid var(--line); border-radius: 10px; overflow: auto; max-height: calc(100vh - 300px); background: #fff; min-width: 0; cursor: grab; }
+.swe-canvas-wrap.is-panning { cursor: grabbing; }
+.swe-canvas-wrap.is-panning .swe-node { cursor: grabbing; }
 .swe-canvas { display: block; touch-action: none; user-select: none; font-family: var(--font-sans); }
 .swe-canvas.is-connecting .swe-node { cursor: crosshair; }
 .swe-node { cursor: grab; }
