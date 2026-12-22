@@ -62,8 +62,6 @@ const topicPage = ref(1)
 const topicPageSize = ref(24)
 const entityPage = ref(1)
 const entityPageSize = ref(12)
-const previewOpen = ref(false)
-const previewObjectId = ref('')
 const topicPreviewOpen = ref(false)
 const topicPreviewName = ref('')
 
@@ -123,18 +121,6 @@ const pagedTopicObjects = computed(() => {
   const list = activeTopicData.value?.objectsByName || []
   const start = (topicPage.value - 1) * topicPageSize.value
   return list.slice(start, start + topicPageSize.value)
-})
-const previewObject = computed(() => objects.value.find((object) => String(object.id) === previewObjectId.value) || null)
-const previewTopicName = computed(() => (previewObject.value ? objectSubject(previewObject.value) : ''))
-const previewPurpose = computed(() => attr(previewObject.value, 'purpose') || '源清单未填写目的')
-const previewDefinition = computed(() => attr(previewObject.value, 'definition') || '源清单未填写定义')
-const previewScope = computed(() => attr(previewObject.value, 'scope') || '源清单未填写范围')
-const previewEntities = computed(() => {
-  const object = previewObject.value
-  if (!object) return []
-  return [...(atlas.value.entitiesByObject.get(String(object.id)) || [])].sort((a, b) =>
-    String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN'),
-  )
 })
 const topicPreviewData = computed(() => topicByName.value.get(topicPreviewName.value) || null)
 const topicPreviewTopObjects = computed(() => {
@@ -261,7 +247,6 @@ function openAll() {
   selectedId.value = ''
   query.value = ''
   topicPage.value = 1
-  previewOpen.value = false
   topicPreviewOpen.value = false
 }
 
@@ -270,7 +255,6 @@ function openTopic(name: string) {
   selectedId.value = ''
   query.value = ''
   topicPage.value = 1
-  previewOpen.value = false
   topicPreviewOpen.value = false
   expandTopic(name)
 }
@@ -331,24 +315,7 @@ function openObject(object: Asset) {
   selectedId.value = String(object.id)
 }
 
-function openObjectPreview(object: Asset) {
-  previewObjectId.value = String(object.id)
-  previewOpen.value = true
-}
-
-function closePreview() {
-  previewOpen.value = false
-}
-
-function goFromPreview() {
-  const target = previewObject.value
-  if (!target) return
-  previewOpen.value = false
-  selectedId.value = String(target.id)
-}
-
 async function runInLedger(action: (ledger: InstanceType<typeof BusinessMap>) => void) {
-  previewOpen.value = false
   topicPreviewOpen.value = false
   displayMode.value = 'ledger'
   await nextTick()
@@ -386,7 +353,6 @@ function openSearchObject(object: Asset) {
   selectedId.value = String(object.id)
   query.value = ''
   topicPage.value = 1
-  previewOpen.value = false
   topicPreviewOpen.value = false
 }
 
@@ -571,10 +537,6 @@ watch(
     if (loadingObjects.value && !objects.value.length) return
     const ids = new Set(atlas.value.objects.map((object) => String(object.id)))
     if (selectedId.value && !ids.has(selectedId.value)) selectedId.value = ''
-    if (previewObjectId.value && !ids.has(previewObjectId.value)) {
-      previewOpen.value = false
-      previewObjectId.value = ''
-    }
     if (topicPreviewName.value && !atlas.value.topics.some((topic) => topic.name === topicPreviewName.value)) {
       topicPreviewOpen.value = false
       topicPreviewName.value = ''
@@ -862,7 +824,7 @@ watch(
                   type="button"
                   class="bo-object-card"
                   :style="topicStyle(activeTopicData.name)"
-                  @click="openObjectPreview(object)"
+                  @click="openObject(object)"
                 >
                   <span class="bo-obj-card-top">
                     <span class="bo-action-badge" :class="actionClass(objectAction(object))">{{ objectAction(object) }}</span>
@@ -965,7 +927,7 @@ watch(
                 </p>
               </div>
               <div v-else class="bo-rank-list">
-                <button v-for="(object, index) in topObjects" :key="object.id" type="button" class="bo-rank-item" @click="openObjectPreview(object)">
+                <button v-for="(object, index) in topObjects" :key="object.id" type="button" class="bo-rank-item" @click="openObject(object)">
                   <span class="bo-rank-index" :class="{ 'is-top': index < 3 }">{{ index + 1 }}</span>
                   <span class="bo-rank-info">
                     <span class="bo-rank-name">{{ object.name }}</span>
@@ -998,68 +960,6 @@ watch(
       </main>
     </div>
     </template>
-
-    <el-drawer
-      v-model="previewOpen"
-      :with-header="false"
-      :title="previewObject ? `${previewObject.name} · 对象信息` : '业务对象信息'"
-      size="min(540px, 94vw)"
-      class="bo-peek-drawer"
-      modal-class="bo-peek-overlay"
-      body-class="bo-peek-host"
-    >
-      <div v-if="previewObject" class="bo-peek" :style="topicStyle(previewTopicName)">
-        <header class="bo-peek-head">
-          <div class="bo-peek-head-top">
-            <nav class="bo-peek-crumbs" aria-label="对象预览">
-              <span class="bo-peek-cur">对象预览</span>
-            </nav>
-            <button type="button" class="bo-peek-close" aria-label="关闭对象信息" title="关闭" @click="closePreview">
-              <X :size="16" aria-hidden="true" />
-            </button>
-          </div>
-          <h3>{{ previewObject.name }}</h3>
-          <div class="bo-peek-meta">
-            <span class="bo-peek-badge">{{ previewTopicName }}</span>
-            <span class="bo-peek-action" :class="actionClass(objectAction(previewObject))">{{ objectAction(previewObject) }}</span>
-            <code>{{ previewObject.code }}</code>
-          </div>
-        </header>
-
-        <div class="bo-peek-scroll">
-          <section class="bo-peek-purpose">
-            <span>目的</span>
-            <p>{{ previewPurpose }}</p>
-          </section>
-          <section class="bo-peek-sec">
-            <h4><span class="bo-prose-mark" aria-hidden="true"></span>定义</h4>
-            <p>{{ previewDefinition }}</p>
-          </section>
-          <section class="bo-peek-sec">
-            <h4><span class="bo-prose-mark is-warm" aria-hidden="true"></span>范围</h4>
-            <p>{{ previewScope }}</p>
-          </section>
-          <section class="bo-peek-sec">
-            <h4><span class="bo-prose-mark is-teal" aria-hidden="true"></span>承载实体 <small>{{ entitiesReady ? `${previewEntities.length} 个` : '加载中…' }}</small></h4>
-            <div v-if="entitiesReady && previewEntities.length" class="bo-peek-entities">
-              <span v-for="entity in previewEntities.slice(0, 6)" :key="entity.id">{{ entity.name }}</span>
-              <span v-if="previewEntities.length > 6" class="is-more">等 {{ previewEntities.length }} 个</span>
-            </div>
-            <p v-else-if="!entitiesReady" class="bo-peek-muted">实体关联加载中…</p>
-            <p v-else class="bo-peek-muted">暂无关联实体</p>
-          </section>
-        </div>
-
-        <footer class="bo-peek-foot">
-          <div class="bo-peek-actions">
-            <button type="button" class="button bo-peek-cancel" @click="closePreview">取消</button>
-            <button type="button" class="button primary bo-peek-go" @click="goFromPreview">
-              <ArrowRight :size="14" aria-hidden="true" />跳转到对象详情
-            </button>
-          </div>
-        </footer>
-      </div>
-    </el-drawer>
 
     <el-drawer
       v-model="topicPreviewOpen"
