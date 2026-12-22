@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Download, Info, Layers3, ListTree, Network, Pencil, Plus, Search, Trash2, Upload, X } from 'lucide-vue-next'
+import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Download, Layers3, ListTree, Network, Pencil, Plus, Search, Trash2, Upload, X } from 'lucide-vue-next'
 import { ApiError, api, errorText, loadGraph, type Asset, type Edge, type GraphData } from './api'
 import BusinessMap from './BusinessMap.vue'
 import Pagination from './Pagination.vue'
 import { saveJson } from './businessModel'
-import { time } from './ui'
 import {
   buildBusinessObjectAtlas,
   entityCountOf,
@@ -157,7 +156,6 @@ const mainStateKey = computed(() => {
 
 const linkedEntityCount = computed(() => atlas.value.linkedEntityCount || atlas.value.entityCount)
 const averageEntities = computed(() => (objects.value.length ? (linkedEntityCount.value / objects.value.length).toFixed(1) : '0'))
-const topTopic = computed(() => topics.value[0] || null)
 const topObjects = computed(() =>
   [...objects.value].sort((a, b) => entityCountOf(atlas.value, b.id) - entityCountOf(atlas.value, a.id) || String(a.name).localeCompare(String(b.name), 'zh-CN')).slice(0, 10),
 )
@@ -192,8 +190,8 @@ const topicBento = computed(() => {
 })
 
 const activeActions = computed(() => atlas.value.actionTotals)
-const selectedOwner = computed(() => attr(selectedObject.value, 'objectOwner') || '未登记')
-const selectedArchitect = computed(() => attr(selectedObject.value, 'architect') || '未登记')
+const selectedOwner = computed(() => attr(selectedObject.value, 'objectOwner') || '—')
+const selectedArchitect = computed(() => attr(selectedObject.value, 'architect') || '—')
 const selectedPurpose = computed(() => attr(selectedObject.value, 'purpose') || '源清单未填写目的')
 const selectedDefinition = computed(() => attr(selectedObject.value, 'definition') || '源清单未填写定义')
 const selectedScope = computed(() => attr(selectedObject.value, 'scope') || '源清单未填写范围')
@@ -568,16 +566,6 @@ watch(
           <ListTree :size="14" aria-hidden="true" />对象台账
         </button>
       </div>
-      <span v-if="displayMode === 'atlas'" class="bo-source-note">
-        <Info :size="13" aria-hidden="true" />
-        <template v-if="loadingObjects && !objects.length">正在读取业务对象清单…</template>
-        <template v-else>
-          源清单 {{ objects.length }} 条 · 按「主题」归为 {{ topics.length }} 类
-          <template v-if="!entitiesReady"> · 实体关联加载中…</template>
-          <template v-else> · 可向下查看承载实体</template>
-        </template>
-      </span>
-      <span v-else class="bo-source-note">在台账中新增、编辑、导入导出或查看版本历史</span>
       <span v-if="historical" class="bo-history-tag">历史基线 · 只读</span>
     </div>
 
@@ -607,14 +595,12 @@ watch(
       <button type="button" class="button" @click="exportAtlasObjects">
         <Download :size="14" aria-hidden="true" />导出清单 · {{ objects.length }}
       </button>
-      <span class="bo-actions-note">数据实时读取当前基线；增删改通过对象台账进入草稿评审流程。</span>
     </div>
 
     <div v-if="loadingObjects && !objects.length" class="bo-loading" role="status" aria-live="polite">
       <div class="bo-loading-title"><span class="bo-loading-spinner" aria-hidden="true"></span>正在读取业务对象清单…</div>
       <div class="bo-loading-cards" aria-hidden="true"><i v-for="n in 4" :key="n"></i></div>
       <div class="bo-loading-map" aria-hidden="true"><i v-for="n in 4" :key="n"></i></div>
-      <p class="bo-loading-note">先展示业务对象，实体关联数据到达后自动补充。</p>
     </div>
     <div v-else-if="loadError && !objects.length" class="bo-load-error inline-error" role="alert">
       业务对象加载失败：{{ loadError }}
@@ -666,9 +652,9 @@ watch(
               <span class="bo-dir-obj-meta">{{ objectSubject(object) }} · {{ objectAction(object) }} · {{ entitiesReady ? `${entityCountOf(atlas, object.id)} 个实体` : '实体加载中' }}</span>
             </button>
             <p v-if="searchResults.length > searchResultsShown.length" class="bo-side-empty">
-              共匹配 {{ searchResults.length }} 条，仅显示前 {{ searchResultsShown.length }} 条，请继续输入缩小范围。
+              共匹配 {{ searchResults.length }} 条，仅显示前 {{ searchResultsShown.length }} 条
             </p>
-            <p v-if="!searchResults.length" class="bo-side-empty">没有找到匹配的业务对象，换一个名称、编码或关键词试试。</p>
+            <p v-if="!searchResults.length" class="bo-side-empty">未找到匹配的业务对象</p>
           </template>
           <template v-else>
             <button type="button" class="bo-dir-all" :class="{ 'is-active': !activeTopic && !selectedObject }" @click="openAll">
@@ -707,9 +693,6 @@ watch(
             </div>
           </template>
         </div>
-        <footer class="bo-side-foot">
-          按源清单「主题」归类；点击主题查看对象，点击对象查看定义、范围与关联实体。
-        </footer>
       </aside>
 
       <main class="bo-main">
@@ -727,7 +710,7 @@ watch(
               <div class="bo-detail-topline">
                 <div class="bo-detail-tags">
                   <span class="bo-topic-badge"><span class="bo-topic-dot" aria-hidden="true"></span>主题 · {{ selectedTopicName }}</span>
-                  <span class="bo-action-badge" :class="actionClass(objectAction(selectedObject))">清单操作 · {{ objectAction(selectedObject) }}</span>
+                  <span class="bo-action-badge" :class="actionClass(objectAction(selectedObject))" title="源清单操作标记">{{ objectAction(selectedObject) }}</span>
                   <code>{{ selectedObject.code }}</code>
                 </div>
                 <div class="bo-detail-actions">
@@ -761,16 +744,12 @@ watch(
                 <dd>{{ entitiesReady ? `${selectedEntities.length} 个` : '加载中…' }}</dd>
               </div>
               <div>
-                <dt>主题</dt>
-                <dd>{{ selectedTopicName }}</dd>
+                <dt>负责人</dt>
+                <dd :class="{ 'is-empty': selectedOwner === '—' }">{{ selectedOwner }}</dd>
               </div>
               <div>
-                <dt>业务对象负责人</dt>
-                <dd :class="{ 'is-empty': selectedOwner === '未登记' }">{{ selectedOwner }}</dd>
-              </div>
-              <div>
-                <dt>专项架构师 · 业务架构方向</dt>
-                <dd :class="{ 'is-empty': selectedArchitect === '未登记' }">{{ selectedArchitect }}</dd>
+                <dt>专项架构师</dt>
+                <dd :class="{ 'is-empty': selectedArchitect === '—' }">{{ selectedArchitect }}</dd>
               </div>
             </dl>
 
@@ -789,7 +768,6 @@ watch(
               <header class="bo-section-head">
                 <div>
                   <h3>承载实体 <small>{{ entitiesReady ? `${selectedEntities.length} 个` : '加载中…' }}</small></h3>
-                  <p>实体清单中通过「归属业务对象」关系挂接到当前业务对象的实体。</p>
                 </div>
               </header>
               <div v-if="!entitiesReady && entityError" class="bo-entity-load-error inline-error" role="alert">
@@ -818,14 +796,8 @@ watch(
                   />
                 </div>
               </template>
-              <p v-else class="bo-empty-note">当前基线没有读取到归属于该对象的实体。</p>
+              <p v-else class="bo-empty-note">暂无关联实体</p>
             </section>
-
-            <footer class="bo-detail-foot">
-              <span>源清单专题：{{ attr(selectedObject, 'topic') || '实体模型' }}</span>
-              <span>标准编码：{{ attr(selectedObject, 'standardCode') || selectedObject.code }}</span>
-              <span>最后更新：{{ time(selectedObject.updatedAt) }}</span>
-            </footer>
           </article>
         </template>
 
@@ -836,9 +808,7 @@ watch(
           </div>
           <header class="bo-topic-hero" :style="topicStyle(activeTopicData.name)">
             <div class="bo-topic-hero-main">
-              <div class="bo-eyebrow">主题 · {{ activeTopicData.name }}</div>
               <h2>{{ activeTopicData.name }}</h2>
-              <p>源清单中以「{{ activeTopicData.name }}」为主题的 {{ activeTopicData.objects.length }} 个业务对象，{{ entitiesReady ? `共关联 ${activeTopicData.entityCount} 个实体。` : '正在补充实体关联…' }}</p>
             </div>
             <div class="bo-topic-stats">
               <div><b>{{ activeTopicData.objects.length }}</b><span>业务对象</span></div>
@@ -858,14 +828,13 @@ watch(
                   @click="openObjectPreview(object)"
                 >
                   <span class="bo-obj-card-top">
-                    <span class="bo-topic-mini"><span class="bo-mini-dot" aria-hidden="true"></span>{{ activeTopicData.name }}</span>
                     <span class="bo-action-badge" :class="actionClass(objectAction(object))">{{ objectAction(object) }}</span>
                   </span>
                   <h3>{{ object.name }}</h3>
                   <p>{{ attr(object, 'purpose') || '源清单未填写目的' }}</p>
                   <span class="bo-obj-card-foot">
                     <span class="bo-obj-entities"><Layers3 :size="13" aria-hidden="true" />{{ entitiesReady ? `${entityCountOf(atlas, object.id)} 个关联实体` : '实体关联加载中…' }}</span>
-                    <span class="bo-obj-link">查看信息 →</span>
+                    <span class="bo-obj-link">查看 →</span>
                   </span>
                 </button>
               </div>
@@ -884,27 +853,25 @@ watch(
         <!-- 主题全景 -->
         <template v-else>
           <header class="bo-hero">
-            <div class="bo-eyebrow">BUSINESS OBJECT ATLAS</div>
             <h2>业务对象全景</h2>
-            <p>业务对象是业务概念层的稳定载体。按源清单「主题」铺开 {{ objects.length }} 个业务对象，看清主题构成与实体覆盖，再向下穿透到对象定义、范围和承载实体。</p>
           </header>
 
           <div class="bo-metrics">
             <article class="bo-metric is-primary">
               <span class="bo-metric-icon"><Layers3 :size="18" aria-hidden="true" /></span>
-              <div><small>业务对象</small><strong>{{ objects.length }}</strong><em>来自当前基线业务对象清单</em></div>
+              <div><small>业务对象</small><strong>{{ objects.length }}</strong></div>
             </article>
             <article class="bo-metric">
               <span class="bo-metric-icon is-teal"><Network :size="18" aria-hidden="true" /></span>
-              <div><small>关联实体</small><strong>{{ entitiesReady ? linkedEntityCount : '…' }}</strong><em>{{ entitiesReady ? '实体清单归属关系' : '实体关联加载中…' }}</em></div>
+              <div><small>关联实体</small><strong>{{ entitiesReady ? linkedEntityCount : '…' }}</strong></div>
             </article>
             <article class="bo-metric">
               <span class="bo-metric-icon is-amber"><ListTree :size="18" aria-hidden="true" /></span>
-              <div><small>主题分类</small><strong>{{ topics.length }}</strong><em>最大主题「{{ topTopic?.name || '—' }}」</em></div>
+              <div><small>主题分类</small><strong>{{ topics.length }}</strong></div>
             </article>
             <article class="bo-metric">
               <span class="bo-metric-icon is-violet"><Layers3 :size="18" aria-hidden="true" /></span>
-              <div><small>平均实体覆盖</small><strong>{{ entitiesReady ? averageEntities : '…' }}</strong><em>{{ entitiesReady ? '每个业务对象承载实体数' : '实体关联加载中…' }}</em></div>
+              <div><small>平均实体覆盖</small><strong>{{ entitiesReady ? averageEntities : '…' }}</strong></div>
             </article>
           </div>
 
@@ -912,7 +879,6 @@ watch(
             <header class="bo-card-head">
               <div>
                 <h3 id="bo-treemap-title">主题版图</h3>
-                <p>用区块宽度和排序粗略体现{{ treemapMetric === 'objects' ? '业务对象数量' : '关联实体数量' }}的层级差异，优先完整展示每个主题的信息；点击进入对象清单。</p>
               </div>
               <div class="segmented bo-metric-switch" role="group" aria-label="主题版图排序口径">
                 <button type="button" :aria-pressed="treemapMetric === 'objects'" @click="treemapMetric = 'objects'">按对象数</button>
@@ -944,7 +910,6 @@ watch(
                 </button>
               </div>
             </Transition>
-            <p class="bo-viz-foot"><Info :size="12" aria-hidden="true" />主题版图不做严格面积比例，仅用区块宽度和排序粗略体现数量差异，确保每个主题的名称、对象数、实体数和入口都完整可读。悬停可预览代表对象。</p>
           </section>
 
           <div class="bo-overview-cols">
@@ -952,13 +917,11 @@ watch(
               <header class="bo-card-head">
                 <div>
                   <h3 id="bo-rank-title">实体关联 Top 10</h3>
-                  <p>按承载实体数量排序，点击对象查看其定义与实体清单。</p>
                 </div>
-                <span class="bo-card-badge">{{ entitiesReady ? `共 ${linkedEntityCount} 个关联实体` : '实体关联加载中…' }}</span>
               </header>
               <div v-if="!entitiesReady" class="bo-rank-loading" role="status" aria-live="polite">
                 <div v-for="n in 6" :key="n" class="bo-rank-skeleton-row" aria-hidden="true"><i></i><span></span><em></em><b></b></div>
-                <p>{{ entityError ? `实体关联加载失败：${entityError}` : '实体关联数据加载中，完成后自动展示 Top 10。' }}
+                <p>{{ entityError ? `实体关联加载失败：${entityError}` : '实体关联加载中…' }}
                   <button v-if="entityError" type="button" class="link" @click="retryLoad">重试</button>
                 </p>
               </div>
@@ -978,8 +941,7 @@ watch(
             <section class="bo-card bo-action-card" aria-labelledby="bo-action-title">
               <header class="bo-card-head">
                 <div>
-                  <h3 id="bo-action-title">源清单操作标记</h3>
-                  <p>「操作」字段反映对象在本次清单中的标记动作。</p>
+                  <h3 id="bo-action-title">操作标记</h3>
                 </div>
               </header>
               <div class="bo-action-grid">
@@ -989,15 +951,8 @@ watch(
                   <small>{{ actionPercent(item.count) }}</small>
                 </div>
               </div>
-              <p class="bo-action-note">
-                业务对象负责人、专项架构师字段在源清单中暂为空，详情中保留登记状态；可从台账继续补充维护。
-              </p>
             </section>
           </div>
-
-          <footer class="bo-source-foot">
-            数据口径：当前基线业务对象清单 · {{ objects.length }} 条记录 · 关联实体来自实体清单「业务对象」归属关系（{{ entitiesReady ? `${linkedEntityCount} 条` : '加载中…' }}）。
-          </footer>
         </template>
           </div>
         </Transition>
@@ -1017,8 +972,8 @@ watch(
       <div v-if="previewObject" class="bo-peek" :style="topicStyle(previewTopicName)">
         <header class="bo-peek-head">
           <div class="bo-peek-head-top">
-            <nav class="bo-peek-crumbs" aria-label="对象归属主题">
-              <span>业务对象</span><span class="bo-peek-sep" aria-hidden="true">›</span><span class="bo-peek-cur">{{ previewTopicName }}</span>
+            <nav class="bo-peek-crumbs" aria-label="对象预览">
+              <span class="bo-peek-cur">对象预览</span>
             </nav>
             <button type="button" class="bo-peek-close" aria-label="关闭对象信息" title="关闭" @click="closePreview">
               <X :size="16" aria-hidden="true" />
@@ -1026,8 +981,8 @@ watch(
           </div>
           <h3>{{ previewObject.name }}</h3>
           <div class="bo-peek-meta">
-            <span class="bo-peek-badge">主题 · {{ previewTopicName }}</span>
-            <span class="bo-peek-action" :class="actionClass(objectAction(previewObject))">清单操作 · {{ objectAction(previewObject) }}</span>
+            <span class="bo-peek-badge">{{ previewTopicName }}</span>
+            <span class="bo-peek-action" :class="actionClass(objectAction(previewObject))">{{ objectAction(previewObject) }}</span>
             <code>{{ previewObject.code }}</code>
           </div>
         </header>
@@ -1051,14 +1006,12 @@ watch(
               <span v-for="entity in previewEntities.slice(0, 6)" :key="entity.id">{{ entity.name }}</span>
               <span v-if="previewEntities.length > 6" class="is-more">等 {{ previewEntities.length }} 个</span>
             </div>
-            <p v-else-if="!entitiesReady" class="bo-peek-muted">实体关联加载中，稍后可在详情页查看完整实体清单。</p>
-            <p v-else class="bo-peek-muted">当前基线没有读取到归属于该对象的实体。</p>
+            <p v-else-if="!entitiesReady" class="bo-peek-muted">实体关联加载中…</p>
+            <p v-else class="bo-peek-muted">暂无关联实体</p>
           </section>
-          <p class="bo-peek-note">这里仅做关键信息预览，完整属性、承载实体与来源信息可在对象详情页查看。</p>
         </div>
 
         <footer class="bo-peek-foot">
-          <span class="bo-peek-foot-note">先确认这是你要查看的对象，再跳转到详情，避免直接切页。</span>
           <div class="bo-peek-actions">
             <button type="button" class="button bo-peek-cancel" @click="closePreview">取消</button>
             <button type="button" class="button primary bo-peek-go" @click="goFromPreview">
@@ -1082,7 +1035,7 @@ watch(
         <header class="bo-peek-head">
           <div class="bo-peek-head-top">
             <nav class="bo-peek-crumbs" aria-label="主题预览">
-              <span>全部主题</span><span class="bo-peek-sep" aria-hidden="true">›</span><span class="bo-peek-cur">{{ topicPreviewData.name }}</span>
+              <span class="bo-peek-cur">主题预览</span>
             </nav>
             <button type="button" class="bo-peek-close" aria-label="关闭主题概览" title="关闭" @click="closeTopicPreview">
               <X :size="16" aria-hidden="true" />
@@ -1090,43 +1043,31 @@ watch(
           </div>
           <h3>{{ topicPreviewData.name }}</h3>
           <div class="bo-peek-meta">
-            <span class="bo-peek-badge">业务对象主题</span>
-            <span>占全部对象的 {{ topicPreviewShare }}%</span>
+            <span class="bo-peek-badge">占全部对象 {{ topicPreviewShare }}%</span>
           </div>
         </header>
 
         <div class="bo-peek-scroll">
-          <section class="bo-peek-purpose">
-            <span>概览</span>
-            <p>源清单中以「{{ topicPreviewData.name }}」为主题的 {{ topicPreviewData.objects.length }} 个业务对象，{{ entitiesReady ? `共关联 ${topicPreviewData.entityCount} 个实体。` : '正在补充关联实体数据…' }}</p>
-          </section>
           <div class="bo-topic-peek-stats">
             <div><b>{{ topicPreviewData.objects.length }}</b><span>业务对象</span></div>
             <div><b>{{ entitiesReady ? topicPreviewData.entityCount : '…' }}</b><span>关联实体</span></div>
             <div><b>{{ entitiesReady ? topicAverage(topicPreviewData) : '…' }}</b><span>平均每个对象</span></div>
           </div>
           <section class="bo-peek-sec">
-            <h4><span class="bo-prose-mark is-teal" aria-hidden="true"></span>主题覆盖</h4>
-            <div class="bo-topic-share" aria-hidden="true"><i :style="{ width: `${topicPreviewShare}%`, background: toneOf(topicPreviewData.name).main }"></i></div>
-            <p class="bo-peek-muted">业务对象数量占全部 {{ objects.length }} 个对象的 {{ topicPreviewShare }}%。</p>
-          </section>
-          <section class="bo-peek-sec">
-            <h4><span class="bo-prose-mark" aria-hidden="true"></span>代表性业务对象 <small>{{ entitiesReady ? '按关联实体数取前' : '示例' }} {{ topicPreviewTopObjects.length }} 个</small></h4>
+            <h4><span class="bo-prose-mark" aria-hidden="true"></span>代表对象</h4>
             <div class="bo-peek-entities">
               <span v-for="object in topicPreviewTopObjects" :key="object.id">{{ object.name }}</span>
             </div>
           </section>
           <section class="bo-peek-sec">
-            <h4><span class="bo-prose-mark is-warm" aria-hidden="true"></span>源清单操作标记</h4>
+            <h4><span class="bo-prose-mark is-warm" aria-hidden="true"></span>操作标记</h4>
             <div class="bo-topic-peek-actions">
               <span v-for="item in topicPreviewData.actionCounts" :key="item.name"><b>{{ item.count }}</b>{{ item.name }}</span>
             </div>
           </section>
-          <p class="bo-peek-note">这里仅做主题概览。跳转后将进入该主题下的业务对象清单，可继续打开单个对象预览。</p>
         </div>
 
         <footer class="bo-peek-foot">
-          <span class="bo-peek-foot-note">先确认主题方向和数量，再跳转到主题清单。</span>
           <div class="bo-peek-actions">
             <button type="button" class="button bo-peek-cancel" @click="closeTopicPreview">取消</button>
             <button type="button" class="button primary bo-peek-go" @click="goFromTopicPreview">
@@ -1319,7 +1260,7 @@ watch(
 .bo-object-card { display: flex; flex-direction: column; align-items: flex-start; gap: 7px; min-width: 0; padding: 12px 13px 11px; border: 1px solid #e2e9f1; border-radius: 9px; background: #fff; font: inherit; text-align: left; cursor: pointer; transition: border-color 0.18s ease, box-shadow 0.2s ease, transform 0.2s cubic-bezier(0.22, 0.61, 0.36, 1); }
 .bo-object-card:hover { border-color: var(--bo-tone-line); box-shadow: 0 5px 16px rgba(35, 57, 83, 0.08); transform: translateY(-1px); }
 .bo-object-card:active:not(:disabled) { transform: translateY(0) scale(0.992); }
-.bo-obj-card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; }
+.bo-obj-card-top { display: flex; align-items: center; justify-content: flex-end; gap: 6px; width: 100%; }
 .bo-topic-mini { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; background: var(--bo-tone-bg); color: var(--bo-tone); font-size: 10.5px; font-weight: 600; }
 .bo-mini-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--bo-tone); }
 .bo-object-card h3 { margin: 0; color: #293a4f; font-size: 14px; line-height: 1.5; }
@@ -1350,7 +1291,7 @@ watch(
 .bo-purpose > span { flex: none; margin-top: 2px; padding: 1px 7px; border-radius: 4px; background: #f3e8da; color: #8a5d2c; font-size: 10.5px; font-weight: 600; line-height: 17px; }
 .bo-purpose p { margin: 0; color: #4e6075; font-size: 13px; line-height: 1.8; }
 
-.bo-detail-facts { display: grid; grid-template-columns: 0.8fr 0.8fr 1.1fr 1.4fr; margin: 0; border-bottom: 1px solid #edf1f6; }
+.bo-detail-facts { display: grid; grid-template-columns: 0.8fr 1fr 1.35fr; margin: 0; border-bottom: 1px solid #edf1f6; }
 .bo-detail-facts > div { min-width: 0; padding: 11px 18px; border-right: 1px solid #edf1f6; }
 .bo-detail-facts > div:last-child { border-right: 0; }
 .bo-detail-facts dt { color: #8896a7; font-size: 10.5px; line-height: 1.5; }
