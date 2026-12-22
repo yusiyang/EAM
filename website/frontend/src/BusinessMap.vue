@@ -782,7 +782,6 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
   >
   <div class="layout business-layout">
     <DirectoryTree
-      show-all
       class="tree-panel"
       :title="treeDirTitle"
       :rows="hierarchyRows"
@@ -803,7 +802,6 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
       @inline-edit="locate($event, true)"
       @retire="beginRetire"
       @locate="locate"
-      @all="open()"
       @drop="onTreeDrop"
     />
     <div class="main panel details-pane">

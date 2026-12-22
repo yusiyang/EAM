@@ -1720,7 +1720,6 @@ if (!selected.value) selected.value = defaultSelection()
     <div v-if="view === 'tree'" class="market-layout">
       <DirectoryTree
         ref="dirTree"
-        show-all
         :key="category"
         class="tree-panel"
         title="分类目录"
@@ -1742,7 +1741,6 @@ if (!selected.value) selected.value = defaultSelection()
         @inline-edit="inlineFromTree"
         @retire="retireFromTree"
         @locate="locateFromTree"
-        @all="selectRoot"
         @drop="onTreeDrop"
       >
         <template #notice>

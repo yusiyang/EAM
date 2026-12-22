@@ -1141,7 +1141,6 @@ onBeforeUnmount(() => {
     <div v-if="view === 'tree'" class="product-layout">
       <DirectoryTree
         ref="dirTree"
-        show-all
         class="tree-panel"
         title="产品目录"
         :rows="dirRows"
@@ -1163,7 +1162,6 @@ onBeforeUnmount(() => {
         @inline-edit="inlineFromTree"
         @retire="retireFromTree"
         @locate="locateFromTree"
-        @all="selectRoot"
         @drop="onTreeDrop"
       />
 
