@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Info, Layers3, ListTree, Network, Search, X } from 'lucide-vue-next'
-import { api, errorText, loadGraph, type Asset, type Edge, type GraphData } from './api'
+import { ApiError, api, errorText, loadGraph, type Asset, type Edge, type GraphData } from './api'
 import BusinessMap from './BusinessMap.vue'
 import Pagination from './Pagination.vue'
 import { time } from './ui'
 import {
   buildBusinessObjectAtlas,
   entityCountOf,
+  fetchObjectEntityLinks,
   objectAction,
   objectSubject,
   type BusinessObjectTopic,
+  type ObjectEntityLink,
 } from './businessObjectModel'
 
 const props = withDefaults(defineProps<{
@@ -397,8 +399,8 @@ async function loadAtlas(force = false) {
     return
   }
 
-  // 重要：先只加载业务对象清单（约 260KB）立即完成首屏；随后再请求实体关联图谱（约 1.2MB）
-  // 自动补齐统计与实体明细。这样不会让图谱的耗时和带宽拖慢对象列表/主题版图的首屏。
+  // 重要：先只加载业务对象清单（约 260KB）立即完成首屏；随后只请求轻量的
+  // “对象 → 承载实体”归属索引（约 1949 条四字段记录），不再下载完整图谱。
   rawObjects.value = []
   rawEntities.value = []
   rawEdges.value = []
@@ -420,24 +422,56 @@ async function loadAtlas(force = false) {
     rawObjects.value = objectsForLoad
     loadingObjects.value = false
 
-    // 对象清单渲染后才开始第二阶段：实体关联在后台补齐，页面保持可交互。
-    const graphTask = loadGraph('businessView=object', { signal, refresh: force })
-      .then((graph) => ({ ok: true as const, graph }))
+    // 对象清单渲染后才开始第二阶段：轻量实体归属索引在后台补齐，页面保持可交互。
+    const linksTask = fetchObjectEntityLinks(signal)
+      .then((links) => ({ ok: true as const, links }))
       .catch((error: unknown) => ({ ok: false as const, error }))
-    const second = await graphTask
+    const second = await linksTask
     if (sequence !== loadSequence) return
     if (!second.ok) {
+      // 兼容尚未升级后端的短暂窗口：旧接口不支持轻量索引时回退到完整图谱。
+      if (second.error instanceof ApiError && second.error.status === 404) {
+        const graph = await loadGraph('businessView=object', { signal, refresh: force })
+        if (sequence !== loadSequence) return
+        const entities = graph.nodes.filter((node) => node.type === 'ENTITY')
+        rawEntities.value = entities
+        rawEdges.value = graph.edges || []
+        entitiesReady.value = true
+        loadingEntities.value = false
+        currentBaselineSnapshot = { objects: objectsForLoad, entities, edges: graph.edges || [], savedAt: Date.now() }
+        return
+      }
       entityError.value = errorText(second.error)
       loadingEntities.value = false
       return
     }
-    const graph = second.graph
-    const entities = graph.nodes.filter((node) => node.type === 'ENTITY')
+    const links: ObjectEntityLink[] = second.links
+    const objectNameById = new Map(objectsForLoad.map((object) => [String(object.id), String(object.name || '')]))
+    const entityById = new Map<string, Asset>()
+    const edges: Edge[] = links.map((link, index) => {
+      const entityId = String(link.entityId)
+      const objectId = String(link.objectId)
+      if (!entityById.has(entityId)) {
+        entityById.set(entityId, {
+          id: entityId,
+          code: String(link.entityCode || ''),
+          name: String(link.entityName || ''),
+          domain: 'BUSINESS',
+          type: 'ENTITY',
+          status: 'ACTIVE',
+          version: 1,
+          orgId: objectsForLoad[0]?.orgId || '',
+          attributes: { businessObject: objectNameById.get(objectId) || '' },
+        })
+      }
+      return { id: `bo-entity-link-${index}`, sourceId: entityId, targetId: objectId, type: 'BELONGS_TO_OBJECT' }
+    })
+    const entities = [...entityById.values()]
     rawEntities.value = entities
-    rawEdges.value = graph.edges || []
+    rawEdges.value = edges
     entitiesReady.value = true
     loadingEntities.value = false
-    currentBaselineSnapshot = { objects: objectsForLoad, entities, edges: graph.edges || [], savedAt: Date.now() }
+    currentBaselineSnapshot = { objects: objectsForLoad, entities, edges, savedAt: Date.now() }
   } catch (error) {
     if (sequence !== loadSequence) return
     if (!rawObjects.value.length) loadError.value = errorText(error)

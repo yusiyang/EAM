@@ -1,4 +1,18 @@
-import type { Asset, GraphData } from './api'
+import { api, type Asset, type GraphData } from './api'
+
+export interface ObjectEntityLink {
+  objectId: string
+  entityId: string
+  entityCode: string
+  entityName: string
+}
+
+/** 轻量获取业务对象 → 承载实体归属索引，不再传输完整图谱。 */
+export async function fetchObjectEntityLinks(signal: AbortSignal, baselineId = ''): Promise<ObjectEntityLink[]> {
+  const query = baselineId ? `?baselineId=${encodeURIComponent(baselineId)}` : ''
+  const result = await api<ObjectEntityLink[]>(`/modeling/business-objects/entity-links${query}`, { signal, timeout: 60000 })
+  return Array.isArray(result) ? result : []
+}
 
 export interface ObjectActionCount {
   name: string
