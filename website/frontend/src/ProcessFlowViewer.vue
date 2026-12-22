@@ -16,6 +16,7 @@ import {
 } from 'lucide-vue-next'
 import { download } from './api'
 import type { FlowDoc, FlowLane, FlowNode, ProcessDiagram } from './processModel'
+import { validateSourceDiagramFlow } from './sourceDiagramValidation'
 import {
   buildEdgePathD,
   computeFlowScene,
@@ -98,6 +99,8 @@ type FlowDragState =
       origCy: number
       cx: number
       cy: number
+      /** 未吸附的节点中心横坐标，用于判断在目标泳道节点序列中的插入位置。 */
+      pointerX: number
       moved: boolean
       laneId: string
     }
@@ -169,6 +172,8 @@ const edits = ref<Record<string, DiagramEdit>>(loadEdits())
 const editOn = ref(false)
 const editMode = ref<EditMode>('structured')
 const editSel = ref<{ kind: 'node' | 'edge'; id: string } | null>(null)
+const editValidationNotice = ref('')
+let editSessionSnapshot: Record<string, DiagramEdit> | null = null
 const flowDrag = ref<FlowDragState | null>(null)
 const hoverNodeId = ref('')
 const hoverEdgeId = ref('')
@@ -843,7 +848,9 @@ function updateEdit(mutate: (e: DiagramEdit) => void) {
   if (!e.doc && !e.manual) delete store[key]
   else store[key] = e
   edits.value = store
-  saveEdits()
+  editValidationNotice.value = ''
+  // 编辑会话内先只更新预览；点击“完成编辑”才真正写入本机存储，退出则回滚。
+  if (!editOn.value) saveEdits()
 }
 
 /* ---------- 选中态派生 ---------- */
@@ -1096,6 +1103,7 @@ function onFlowNodeDown(node: FlowNodeView, event: PointerEvent) {
     origCy: node.cy,
     cx: node.cx,
     cy: node.cy,
+    pointerX: node.cx,
     moved: false,
     laneId: node.laneId,
   }
@@ -1109,8 +1117,10 @@ function updateNodeDrag(d: Extract<FlowDragState, { kind: 'node' }>, event: Poin
   const node = nodeMap.value.get(d.id)
   if (!node) return
   if (editMode.value === 'structured') {
-    // 结构化：只改所属泳道，横向吸附所在列中线，纵向吸附目标泳道中线
+    // 结构化：横向可拖到其他节点左侧/右侧并实时吸附到目标槽位，纵向吸附目标泳道中线
     const lanes = scene.value.lanes
+    const pointerX = p.x - d.grabX
+    d.pointerX = pointerX
     if (lanes.length) {
       const idx = Math.max(0, Math.min(lanes.length - 1, laneIndexAtY(p.y - d.grabY)))
       const lane = lanes[idx]
@@ -1120,8 +1130,21 @@ function updateNodeDrag(d: Extract<FlowDragState, { kind: 'node' }>, event: Poin
       d.laneId = ''
       d.cy = d.origCy
     }
-    const col = scene.value.columns[node.col]
-    d.cx = col ? col.cx : d.origCx
+    const sameLaneSlots = scene.value.nodes
+      .filter((item) => item.id !== node.id && item.laneId === d.laneId)
+      .map((item) => item.cx)
+      .sort((a, b) => a - b)
+    const snapSlots = [...sameLaneSlots, node.cx].sort((a, b) => a - b)
+    let nearest = node.cx
+    let nearestDistance = Number.POSITIVE_INFINITY
+    for (const cx of snapSlots) {
+      const distance = Math.abs(pointerX - cx)
+      if (distance < nearestDistance) {
+        nearestDistance = distance
+        nearest = cx
+      }
+    }
+    d.cx = nearest
   } else {
     // 自由：跟随光标，限制在表格外扩 160px 内
     const t = scene.value.table
@@ -1143,6 +1166,36 @@ function finishNodeDrag(d: Extract<FlowDragState, { kind: 'node' }>) {
   if (!node) return
   if (editMode.value === 'structured') {
     const laneChanged = Boolean(d.laneId) && d.laneId !== node.laneId
+    // 同一泳道内横向拖到其他节点左侧/右侧：按当前真实横坐标顺序重排，
+    // 被挤开的节点依次移动到相邻槽位，实现“自动挤进去”。
+    if (!laneChanged) {
+      const sameLaneNodes = scene.value.nodes
+        .filter((item) => item.laneId === node.laneId)
+        .sort((a, b) => a.cx - b.cx)
+      const without = sameLaneNodes.filter((item) => item.id !== node.id)
+      const oldIndex = sameLaneNodes.findIndex((item) => item.id === node.id)
+      let insertAt = 0
+      while (insertAt < without.length && d.pointerX > without[insertAt].cx) insertAt += 1
+      if (insertAt !== oldIndex) {
+        const centers = sameLaneNodes.map((item) => item.cx)
+        const nextOrder = [...without]
+        nextOrder.splice(insertAt, 0, node)
+        updateEdit((e) => {
+          for (let rank = 0; rank < nextOrder.length; rank += 1) {
+            const item = nextOrder[rank]
+            const center = centers[rank]
+            if (item.id === d.id) {
+              const mn = manualNode(e, d.id)
+              mn.cx = round2(center)
+              mn.cy = round2(d.cy)
+            } else if (Math.abs(item.cx - center) > 0.01) {
+              manualNode(e, item.id).cx = round2(center)
+            }
+          }
+        })
+        return
+      }
+    }
     const hasManualPos = Boolean(activeEdit.value?.manual?.nodes?.[d.id])
     if (!laneChanged && !hasManualPos) return
     updateEdit((e) => {
@@ -1510,18 +1563,83 @@ function finishSegDrag(d: Extract<FlowDragState, { kind: 'seg' }>) {
 
 /* ---------- 编辑命令（工具栏 / 属性面板 / 键盘） ---------- */
 
-function toggleEdit() {
-  editOn.value = !editOn.value
+function cloneEdits(value: Record<string, DiagramEdit>): Record<string, DiagramEdit> {
+  return JSON.parse(JSON.stringify(value)) as Record<string, DiagramEdit>
+}
+
+function clearEditSession() {
   cancelFlowDrag()
   editSel.value = null
   hoverNodeId.value = ''
   hoverEdgeId.value = ''
-  if (editOn.value) {
-    selectedNodeId.value = ''
-    activeLaneId.value = ''
-    // 进入编辑即默认全屏，编辑期间尽量把画布空间全部让给当前泳道图。
-    expanded.value = true
+  selectedNodeId.value = ''
+  activeLaneId.value = ''
+  editValidationNotice.value = ''
+  editOn.value = false
+}
+
+function startEdit() {
+  editSessionSnapshot = cloneEdits(edits.value)
+  editValidationNotice.value = ''
+  editOn.value = true
+  cancelFlowDrag()
+  editSel.value = null
+  hoverNodeId.value = ''
+  hoverEdgeId.value = ''
+  selectedNodeId.value = ''
+  activeLaneId.value = ''
+  // 进入编辑即默认全屏，编辑期间尽量把画布空间全部让给当前泳道图。
+  expanded.value = true
+}
+
+function completeEdit() {
+  if (!editOn.value) return
+  const validation = validateSourceDiagramFlow(flow.value)
+  if (!validation.ok) {
+    editValidationNotice.value = `源泳道图校验未通过：${validation.hardErrors.map((issue) => issue.message).join('；')}`
+    return
   }
+  if (validation.warnings.length) {
+    const items = validation.warnings.slice(0, 4).map((issue, index) => `${index + 1}. 【${issue.category}】${issue.message}`).join('\n')
+    const rest = validation.warnings.length > 4 ? `\n…另有 ${validation.warnings.length - 4} 项` : ''
+    const accepted = window.confirm(`完成编辑前有 ${validation.warnings.length} 项建议提示：\n\n${items}${rest}\n\n点击“确定”忽略提示并保存；点击“取消”返回修改。`)
+    if (!accepted) return
+  }
+  saveEdits()
+  editSessionSnapshot = null
+  clearEditSession()
+  expanded.value = false
+}
+
+function requestExitEdit() {
+  if (!editOn.value) {
+    expanded.value = false
+    return
+  }
+  const accepted = window.confirm('确认退出编辑？退出后本次尚未完成的修改将丢失。')
+  if (!accepted) return
+  if (editSessionSnapshot) {
+    edits.value = cloneEdits(editSessionSnapshot)
+    editSessionSnapshot = null
+    saveEdits()
+  }
+  clearEditSession()
+  expanded.value = false
+}
+
+function toggleEdit() {
+  if (editOn.value) completeEdit()
+  else startEdit()
+}
+
+function toggleFullscreenOrExit() {
+  if (editOn.value) requestExitEdit()
+  else expanded.value = !expanded.value
+}
+
+function onFlowBackdropClick() {
+  if (editOn.value) requestExitEdit()
+  else expanded.value = false
 }
 
 function setEditMode(mode: EditMode) {
@@ -1592,7 +1710,7 @@ function resetFlowEdits() {
   const store: Record<string, DiagramEdit> = { ...edits.value }
   delete store[key]
   edits.value = store
-  saveEdits()
+  if (!editOn.value) saveEdits()
 }
 
 function onNodeNameInput(event: Event) {
@@ -1804,7 +1922,8 @@ function onKeydown(event: KeyboardEvent) {
   if (expanded.value && event.key === 'Escape') {
     event.preventDefault()
     event.stopPropagation()
-    expanded.value = false
+    if (editOn.value) requestExitEdit()
+    else expanded.value = false
   }
 }
 
@@ -1843,7 +1962,7 @@ onBeforeUnmount(() => {
   <div v-if="diagram" class="process-flow-root">
     <Teleport to="body" :disabled="!expanded">
       <Transition name="flow-fade">
-        <div v-if="expanded" class="flow-backdrop" @click="expanded = false"></div>
+        <div v-if="expanded" class="flow-backdrop" @click="onFlowBackdropClick"></div>
       </Transition>
       <section
         class="flow-frame"
@@ -1901,10 +2020,10 @@ onBeforeUnmount(() => {
               class="flow-btn flow-text flow-edit-toggle"
               :class="{ 'is-on': editOn }"
               :aria-pressed="editOn"
-              :title="editOn ? '完成编辑' : '编辑泳道图（结构化 / 自由），仅本机展示，不改模型数据'"
+              :title="editOn ? '校验并保存本次编辑' : '编辑泳道图（结构化 / 自由），仅本机展示，不改模型数据'"
               @click="toggleEdit"
             >
-              <Pencil :size="13" /><span>{{ editOn ? '完成' : '编辑' }}</span>
+              <Pencil :size="13" /><span>{{ editOn ? '完成编辑' : '编辑' }}</span>
             </button>
             <button type="button" class="flow-btn flow-text" title="导出 SVG 矢量图" :disabled="exportBusy === 'png'" @click="exportSvg">
               <Download :size="13" /><span>SVG</span>
@@ -1915,12 +2034,12 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="flow-btn flow-expand"
-              :title="expanded ? '退出全屏（Esc）' : '全屏查看'"
-              :aria-label="expanded ? '退出全屏' : '全屏查看'"
-              @click="expanded = !expanded"
+              :title="editOn ? '退出编辑（未完成的修改将丢失）' : expanded ? '退出全屏（Esc）' : '全屏查看'"
+              :aria-label="editOn ? '退出编辑' : expanded ? '退出全屏' : '全屏查看'"
+              @click="toggleFullscreenOrExit"
             >
               <Minimize2 v-if="expanded" :size="14" /><Maximize2 v-else :size="14" />
-              <span>{{ expanded ? '关闭' : '全屏' }}</span>
+              <span>{{ editOn ? '退出' : expanded ? '关闭' : '全屏' }}</span>
             </button>
           </div>
         </div>
@@ -1949,15 +2068,15 @@ onBeforeUnmount(() => {
           <button type="button" class="flow-btn" :disabled="!editSel" title="删除选中的节点或连线（Delete）" @click="deleteEditSelection"><Trash2 :size="12" /><span>删除</span></button>
           <button type="button" class="flow-btn" :class="{ 'has-edits': hasEdits }" :disabled="!hasEdits" title="放弃本图全部手动编辑，恢复自动布局" @click="resetFlowEdits"><RotateCcw :size="12" /><span>还原</span></button>
           <span class="editbar-hint" :title="editMode === 'structured'
-            ? '拖拽节点：吸附目标泳道中线与所在列中线 · 悬停节点从 + 端口拖出连线：两端实时模拟“光标所在边 +1 锚点”自动均分，松开吸附 · 拖拽起点/终点文字：沿圆环绕行并保持净空，接近正上/下/左/右轻微吸附 · 点选或悬停连线后拖拽段锚点：横线上下拖、竖线左右拖，对齐 4px 网格'
+            ? '拖拽节点：吸附目标泳道中线与目标节点槽位；左右拖过其他节点会自动挤入并重排 · 悬停节点从 + 端口拖出连线：两端实时模拟“光标所在边 +1 锚点”自动均分，松开吸附 · 拖拽起点/终点文字：沿圆环绕行并保持净空，接近正上/下/左/右轻微吸附 · 点选或悬停连线后拖拽段锚点：横线上下拖、竖线左右拖，对齐 4px 网格'
             : '自由拖拽：节点任意摆放并跟随光标 · 连线端口随光标投影在边上 · 文字框任意移动 · 折线段锚点任意微调'">
-            {{ editMode === 'structured' ? '拖节点吸附泳道中线 · 从 + 端口拖出连线自动均分锚点 · 拖文字绕圆吸附 · 拖折线段锚点按 4px 网格' : '节点 / 文字 / 连线端与折线段均可任意拖拽，不套用吸附规则' }}
+            {{ editMode === 'structured' ? '拖节点换泳道 / 左右拖过其他节点自动挤入重排 · 从 + 端口拖出连线自动均分锚点 · 拖文字绕圆吸附 · 拖折线段锚点按 4px 网格' : '节点 / 文字 / 连线端与折线段均可任意拖拽，不套用吸附规则' }}
             <em class="editbar-local">仅本机展示</em>
           </span>
         </div>
-        <p v-if="notice" class="flow-notice">
+        <p v-if="editValidationNotice || notice" class="flow-notice">
           <Info :size="14" />
-          <span>{{ notice }}</span>
+          <span>{{ editValidationNotice || notice }}</span>
         </p>
         <div ref="wrapRef" class="flow-canvas-wrap">
           <svg
@@ -2922,12 +3041,10 @@ onBeforeUnmount(() => {
 
 .flow-nodes .flow-node.is-selected > rect,
 .flow-nodes .flow-node.is-selected > polygon {
-  stroke: #c00000;
   stroke-width: 2.6;
 }
 
 .flow-nodes .flow-node.is-selected > ellipse {
-  stroke: #c00000;
   stroke-width: 3;
 }
 

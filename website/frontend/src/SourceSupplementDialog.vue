@@ -49,6 +49,9 @@ const fileInput = ref<HTMLInputElement>()
 const pendingWarnings = ref<ValidationIssue[]>([])
 const pendingFingerprint = ref('')
 const pendingCandidate = ref<SourceSupplementInput | null>(null)
+const exitConfirmVisible = ref(false)
+const pendingTabSwitch = ref<Tab | null>(null)
+let pendingCloseDone: (() => void) | null = null
 
 const visible = computed({
   get: () => props.modelValue,
@@ -92,6 +95,9 @@ function resetFromProps() {
   pendingWarnings.value = []
   pendingFingerprint.value = ''
   pendingCandidate.value = null
+  exitConfirmVisible.value = false
+  pendingTabSwitch.value = null
+  pendingCloseDone = null
   const existing = props.existing
   tab.value = existing?.mode || props.initialTab || 'upload'
   title.value = existing?.title || props.seedTitle || (props.activity ? `${props.activity.name} · 源泳道图` : '')
@@ -213,9 +219,58 @@ async function onFileChange(event: Event) {
 }
 
 function switchTab(next: Tab) {
+  if (next === tab.value) return
+  // 绘制模式就是全屏编辑态。离开全屏前先确认，确认后视为结束编辑并放弃未保存的绘制修改。
+  if (tab.value === 'draw' && next === 'upload') {
+    pendingCloseDone = null
+    pendingTabSwitch.value = next
+    exitConfirmVisible.value = true
+    return
+  }
   localError.value = ''
   clearPending()
   tab.value = next
+}
+
+function askExitDraw() {
+  pendingTabSwitch.value = null
+  pendingCloseDone = null
+  exitConfirmVisible.value = true
+}
+
+function cancelExitEdit() {
+  exitConfirmVisible.value = false
+  pendingTabSwitch.value = null
+  pendingCloseDone = null
+}
+
+function confirmExitEdit() {
+  const nextTab = pendingTabSwitch.value
+  const done = pendingCloseDone
+  exitConfirmVisible.value = false
+  pendingTabSwitch.value = null
+  pendingCloseDone = null
+  if (nextTab) {
+    resetFromProps()
+    tab.value = nextTab
+    return
+  }
+  if (done) {
+    done()
+    visible.value = false
+    return
+  }
+  visible.value = false
+}
+
+function beforeDialogClose(done: () => void) {
+  if (tab.value !== 'draw') {
+    done()
+    return
+  }
+  pendingTabSwitch.value = null
+  pendingCloseDone = done
+  exitConfirmVisible.value = true
 }
 
 function clearPending() {
@@ -315,6 +370,7 @@ watch([tab, title, dataUrl, uploadedFlow, drawFlow], () => {
     top="4vh"
     :fullscreen="tab === 'draw'"
     :close-on-click-modal="false"
+    :before-close="beforeDialogClose"
     class="source-supp-dialog"
   >
     <div v-if="activity" class="ssd">
@@ -409,13 +465,26 @@ watch([tab, title, dataUrl, uploadedFlow, drawFlow], () => {
           <Trash2 :size="14" aria-hidden="true" />移除补齐
         </button>
         <span class="ssd-footer-spacer"></span>
-        <button type="button" class="button" @click="visible = false">取消</button>
+        <button v-if="tab === 'draw'" type="button" class="button" @click="askExitDraw">退出</button>
+        <button v-else type="button" class="button" @click="visible = false">取消</button>
         <button v-if="!pendingWarnings.length" type="button" class="button primary" :disabled="imageBusy" @click="submit">
-          {{ existing || seedFlow ? '保存修改' : '保存并补齐' }}
+          {{ tab === 'draw' ? '完成编辑' : existing || seedFlow ? '保存修改' : '保存并补齐' }}
         </button>
       </div>
     </template>
   </el-dialog>
+  <Teleport to="body">
+    <div v-if="exitConfirmVisible" class="ssd-exit-mask" @click.self="cancelExitEdit">
+      <div class="ssd-exit-dialog" role="dialog" aria-modal="true" aria-label="退出编辑确认">
+        <strong>{{ pendingTabSwitch ? '退出编辑并切换到上传导入？' : '确认退出编辑？' }}</strong>
+        <p>{{ pendingTabSwitch ? '退出后当前尚未保存的绘制修改将丢失。' : '退出后将放弃尚未保存的修改，并退出全屏和编辑界面。' }}</p>
+        <div class="ssd-exit-actions">
+          <button type="button" class="button" @click="cancelExitEdit">继续编辑</button>
+          <button type="button" class="button primary" @click="confirmExitEdit">{{ pendingTabSwitch ? '退出并切换' : '确认退出' }}</button>
+        </div>
+      </div>
+    </div>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -453,4 +522,9 @@ watch([tab, title, dataUrl, uploadedFlow, drawFlow], () => {
 .ssd-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .ssd-footer-spacer { flex: 1; }
 .ssd-remove { color: #a42a2a; }
+.ssd-exit-mask { position: fixed; inset: 0; z-index: 5000; display: grid; place-items: center; padding: 20px; background: rgba(22, 34, 50, 0.36); }
+.ssd-exit-dialog { width: min(420px, 92vw); display: grid; gap: 10px; padding: 20px 22px 18px; border-radius: 12px; background: #fff; box-shadow: 0 18px 54px rgba(17, 31, 50, 0.26); color: #253447; }
+.ssd-exit-dialog strong { font-size: 16px; }
+.ssd-exit-dialog p { margin: 0; color: #5c6c80; font-size: 13px; line-height: 1.75; }
+.ssd-exit-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 4px; }
 </style>

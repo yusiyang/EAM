@@ -292,6 +292,14 @@ function nodeFill(kind: NodeKind): string {
   return '#ffffff'
 }
 
+function nodeStroke(kind: NodeKind): string {
+  if (kind === 'start') return '#2e9d6c'
+  if (kind === 'end') return '#c9493f'
+  if (kind === 'gateway') return '#c8a24a'
+  if (kind === 'event') return '#8fa2b8'
+  return '#9fb2c8'
+}
+
 function selectNode(id: string) {
   selectedNodeId.value = id
   selectedEdgeId.value = ''
@@ -443,16 +451,34 @@ function onNodePointerDown(id: string, event: PointerEvent) {
 
 function onPointerMove(event: PointerEvent) {
   if (!dragId.value || !svgRef.value) return
+  const wrap = canvasWrap.value
+  if (wrap) {
+    const view = wrap.getBoundingClientRect()
+    const edge = 44
+    if (event.clientX < view.left + edge) wrap.scrollLeft = Math.max(0, wrap.scrollLeft - 18)
+    else if (event.clientX > view.right - edge) wrap.scrollLeft += 18
+    if (event.clientY < view.top + edge) wrap.scrollTop = Math.max(0, wrap.scrollTop - 14)
+    else if (event.clientY > view.bottom - edge) wrap.scrollTop += 14
+  }
   const rect = svgRef.value.getBoundingClientRect()
   const scale = flow.value.width ? rect.width / flow.value.width : 1
   const x = (event.clientX - rect.left) / scale
   const y = (event.clientY - rect.top) / scale
-  dragPreview.value = {
+  const preview = {
     x,
     y,
     laneIndex: Math.max(0, Math.min(lanes.value.length - 1, Math.floor((y - TOP) / LANE_H))),
     target: Math.max(0, Math.min(nodes.value.length - 1, Math.floor((x - LEFT + NODE_GAP / 2) / (NODE_W + NODE_GAP)))),
   }
+  // 拖过相邻节点的中线时立即重排，其他节点实时让位，形成“挤进去”的效果。
+  const currentIndex = nodes.value.findIndex((node) => node.id === dragId.value)
+  if (currentIndex >= 0 && preview.target !== currentIndex) {
+    const next = [...nodes.value]
+    const [moved] = next.splice(currentIndex, 1)
+    next.splice(Math.max(0, Math.min(next.length, preview.target)), 0, moved)
+    nodes.value = next
+  }
+  dragPreview.value = preview
 }
 
 function onPointerUp() {
@@ -687,20 +713,21 @@ watch([lanes, nodes, edges], () => emit('change', flow.value), { deep: true })
             :transform="nodeTransform(item.id)"
             @pointerdown.stop="onNodePointerDown(item.id, $event)"
           >
+            <rect class="swe-node-hit" x="0" y="0" :width="NODE_W" :height="NODE_H" fill="transparent" pointer-events="all" />
             <rect
               v-if="item.kind === 'task'"
               :width="item.shapeW"
               :height="item.shapeH"
               rx="10"
               :fill="nodeFill(item.kind)"
-              :stroke="item.id === selectedNodeId ? '#c95a16' : '#9fb2c8'"
+              :stroke="nodeStroke(item.kind)"
               :stroke-width="item.id === selectedNodeId ? 2 : 1.4"
             />
             <polygon
               v-else-if="item.kind === 'gateway'"
               :points="`${item.shapeCenterX},${item.shapeCenterY - item.shapeH / 2} ${item.shapeCenterX + item.shapeW / 2},${item.shapeCenterY} ${item.shapeCenterX},${item.shapeCenterY + item.shapeH / 2} ${item.shapeCenterX - item.shapeW / 2},${item.shapeCenterY}`"
               :fill="nodeFill(item.kind)"
-              :stroke="item.id === selectedNodeId ? '#c95a16' : '#c8a24a'"
+              :stroke="nodeStroke(item.kind)"
               :stroke-width="item.id === selectedNodeId ? 2 : 1.4"
             />
             <circle
@@ -709,7 +736,7 @@ watch([lanes, nodes, edges], () => emit('change', flow.value), { deep: true })
               :cy="item.shapeCenterY"
               :r="item.shapeW / 2"
               :fill="nodeFill(item.kind)"
-              :stroke="item.id === selectedNodeId ? '#c95a16' : item.kind === 'end' ? '#c67878' : item.kind === 'start' ? '#4f9e7d' : '#8fa2b8'"
+              :stroke="nodeStroke(item.kind)"
               :stroke-width="item.id === selectedNodeId ? 2.4 : 1.6"
             />
             <text
@@ -840,6 +867,7 @@ watch([lanes, nodes, edges], () => emit('change', flow.value), { deep: true })
 .swe-canvas { display: block; touch-action: none; user-select: none; font-family: var(--font-sans); }
 .swe-canvas.is-connecting .swe-node { cursor: crosshair; }
 .swe-node { cursor: grab; }
+.swe-node.is-selected { filter: drop-shadow(0 0 3px rgba(201, 90, 22, 0.42)); }
 .swe-node.is-dragging { cursor: grabbing; opacity: .82; }
 .swe-edge-hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; pointer-events: stroke; }
 .swe-side { display: grid; gap: 10px; align-content: start; min-width: 0; max-height: calc(100vh - 280px); overflow: auto; padding-right: 2px; }
