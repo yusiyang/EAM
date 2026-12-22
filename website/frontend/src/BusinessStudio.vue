@@ -23,6 +23,7 @@ const busy = ref(false),
 const editor = computed(() => !baseline.value && ['ADMIN', 'DESIGNER'].includes(user.value?.role || ''))
 const ledger = ref(false)
 const processRefresh = ref(0)
+const objectRefresh = ref(0)
 let ticket = 0
 let pending: AbortController | undefined
 const historyRequest = new AbortController()
@@ -59,6 +60,13 @@ async function load(refresh = true) {
     busy.value = false
     error.value = ''
     if (refresh) processRefresh.value++
+    return
+  }
+  if (props.tab === 'object') {
+    // 业务对象模块自行分阶段加载：先读取对象清单渲染页面，再补充实体关联，避免进入时整页等待。
+    busy.value = false
+    error.value = ''
+    if (refresh) objectRefresh.value += 1
     return
   }
   const id = ++ticket
@@ -169,10 +177,11 @@ watch([baseline, () => props.tab], () => {
     <BusinessObjectModel
       v-else-if="tab === 'object'"
       :key="tab"
-      :graph="graph"
       :types="types"
       :editor="editor"
       :historical="!!baseline"
+      :baseline="baseline"
+      :refresh-key="objectRefresh"
     />
     <BusinessMap
       v-else

@@ -1,25 +1,28 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { ArrowLeft, ChevronDown, ChevronRight, Info, Layers3, ListTree, Network, Search, X } from 'lucide-vue-next'
-import type { Asset, GraphData } from './api'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Info, Layers3, ListTree, Network, Search, X } from 'lucide-vue-next'
+import { api, errorText, loadGraph, type Asset, type Edge, type GraphData } from './api'
 import BusinessMap from './BusinessMap.vue'
+import Pagination from './Pagination.vue'
 import { time } from './ui'
 import {
   buildBusinessObjectAtlas,
   entityCountOf,
-  layoutTreemap,
   objectAction,
   objectSubject,
   type BusinessObjectTopic,
-  type TreemapCell,
 } from './businessObjectModel'
 
-const props = defineProps<{
-  graph: GraphData
+const props = withDefaults(defineProps<{
   types: string[]
   editor: boolean
   historical: boolean
-}>()
+  baseline?: string
+  refreshKey?: number
+}>(), {
+  baseline: '',
+  refreshKey: 0,
+})
 
 type DisplayMode = 'atlas' | 'ledger'
 type TreemapMetric = 'objects' | 'entities'
@@ -50,8 +53,47 @@ const activeTopic = ref('')
 const selectedId = ref('')
 const query = ref('')
 const treemapMetric = ref<TreemapMetric>('objects')
+const topicPage = ref(1)
+const topicPageSize = ref(24)
+const entityPage = ref(1)
+const entityPageSize = ref(12)
+const previewOpen = ref(false)
+const previewObjectId = ref('')
 
-const atlas = computed(() => buildBusinessObjectAtlas(props.graph))
+const rawObjects = shallowRef<Asset[]>([])
+const rawEntities = shallowRef<Asset[]>([])
+const rawEdges = shallowRef<Edge[]>([])
+const loadingObjects = ref(true)
+const loadingEntities = ref(false)
+const entitiesReady = ref(false)
+const loadError = ref('')
+const entityError = ref('')
+let loadSequence = 0
+let loadAbort: AbortController | undefined
+
+interface AssetPage {
+  items: Asset[]
+  total: number
+  page: number
+  pageSize: number
+  baselineId?: string
+}
+
+interface ObjectSnapshot {
+  objects: Asset[]
+  entities: Asset[]
+  edges: Edge[]
+  savedAt: number
+}
+
+let currentBaselineSnapshot: ObjectSnapshot | null = null
+const SNAPSHOT_TTL = 60_000
+
+const ledgerGraph = computed<GraphData>(() => ({
+  nodes: [...rawObjects.value, ...rawEntities.value],
+  edges: rawEdges.value,
+}))
+const atlas = computed(() => buildBusinessObjectAtlas(ledgerGraph.value))
 const objects = computed(() => atlas.value.objects)
 const topics = computed(() => atlas.value.topics)
 const topicByName = computed(() => new Map(topics.value.map((topic) => [topic.name, topic])))
@@ -66,6 +108,32 @@ const selectedEntities = computed(() => {
 const selectedEntitiesByName = computed(() =>
   [...selectedEntities.value].sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN')),
 )
+const pagedSelectedEntities = computed(() => {
+  const start = (entityPage.value - 1) * entityPageSize.value
+  return selectedEntitiesByName.value.slice(start, start + entityPageSize.value)
+})
+const pagedTopicObjects = computed(() => {
+  const list = activeTopicData.value?.objectsByName || []
+  const start = (topicPage.value - 1) * topicPageSize.value
+  return list.slice(start, start + topicPageSize.value)
+})
+const previewObject = computed(() => objects.value.find((object) => String(object.id) === previewObjectId.value) || null)
+const previewTopicName = computed(() => (previewObject.value ? objectSubject(previewObject.value) : ''))
+const previewPurpose = computed(() => attr(previewObject.value, 'purpose') || '源清单未填写目的')
+const previewDefinition = computed(() => attr(previewObject.value, 'definition') || '源清单未填写定义')
+const previewScope = computed(() => attr(previewObject.value, 'scope') || '源清单未填写范围')
+const previewEntities = computed(() => {
+  const object = previewObject.value
+  if (!object) return []
+  return [...(atlas.value.entitiesByObject.get(String(object.id)) || [])].sort((a, b) =>
+    String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN'),
+  )
+})
+const mainStateKey = computed(() => {
+  if (selectedObject.value) return `detail:${selectedObject.value.id}`
+  if (activeTopicData.value) return `topic:${activeTopicData.value.name}`
+  return 'overview'
+})
 
 const linkedEntityCount = computed(() => atlas.value.linkedEntityCount || atlas.value.entityCount)
 const averageEntities = computed(() => (objects.value.length ? (linkedEntityCount.value / objects.value.length).toFixed(1) : '0'))
@@ -87,17 +155,21 @@ const searchResults = computed(() => {
     })
     .sort((a, b) => entityCountOf(atlas.value, b.id) - entityCountOf(atlas.value, a.id) || String(a.name).localeCompare(String(b.name), 'zh-CN'))
 })
+const searchResultsShown = computed(() => searchResults.value.slice(0, 40))
 
-const treemapCells = computed(() =>
-  layoutTreemap(
-    topics.value.map((topic) => ({
-      name: topic.name,
-      value: treemapMetric.value === 'objects' ? topic.objects.length : Math.max(1, topic.entityCount),
-    })),
-    1000,
-    540,
-  ),
-)
+const metricTopics = computed(() => {
+  const metric = (topic: BusinessObjectTopic) => (treemapMetric.value === 'objects' ? topic.objects.length : topic.entityCount)
+  return [...topics.value].sort((a, b) => metric(b) - metric(a) || a.name.localeCompare(b.name, 'zh-CN'))
+})
+const topicBento = computed(() => {
+  const list = metricTopics.value
+  const spans = list.length === 9 ? [9, 8, 7, 4, 4, 4, 4, 4, 4] : list.map(() => 4)
+  return list.map((topic, index) => ({
+    topic,
+    span: spans[index] || 4,
+    tier: index < 3 ? 'is-primary' : 'is-secondary',
+  }))
+})
 
 const activeActions = computed(() => atlas.value.actionTotals)
 const selectedOwner = computed(() => attr(selectedObject.value, 'objectOwner') || '未登记')
@@ -120,38 +192,27 @@ function topicStyle(topic: string): Record<string, string> {
   return { '--bo-tone': tone.main, '--bo-tone-deep': tone.deep, '--bo-tone-bg': tone.bg, '--bo-tone-line': tone.line }
 }
 
-function topicOf(cell: TreemapCell): BusinessObjectTopic | null {
-  return topicByName.value.get(cell.name) || null
-}
-
-function treemapStyle(cell: TreemapCell): Record<string, string> {
-  const tone = toneOf(cell.name)
+function bentoStyle(item: { topic: BusinessObjectTopic; span: number }): Record<string, string> {
   return {
-    left: `${(cell.x / 1000) * 100}%`,
-    top: `${(cell.y / 540) * 100}%`,
-    width: `${(cell.w / 1000) * 100}%`,
-    height: `${(cell.h / 540) * 100}%`,
-    '--bo-tone': tone.main,
-    '--bo-tone-deep': tone.deep,
+    gridColumn: `span ${item.span}`,
+    '--bo-tone': toneOf(item.topic.name).main,
+    '--bo-tone-deep': toneOf(item.topic.name).deep,
   }
 }
 
-function treemapClass(cell: TreemapCell): string {
-  if (cell.w >= 360 || cell.h >= 250) return 'is-large'
-  if (cell.w >= 200 || cell.h >= 170) return 'is-medium'
-  if (cell.w < 96 || cell.h < 72) return 'is-small is-tiny'
-  return 'is-small'
+function bentoPrimaryCount(topic: BusinessObjectTopic): number {
+  return treemapMetric.value === 'objects' ? topic.objects.length : topic.entityCount
 }
 
-function treemapDetail(cell: TreemapCell): string {
-  const topic = topicOf(cell)
-  if (!topic) return ''
-  return treemapMetric.value === 'objects' ? `关联 ${topic.entityCount} 个实体` : `${topic.objects.length} 个业务对象`
+function bentoPrimaryUnit(): string {
+  return treemapMetric.value === 'objects' ? '个业务对象' : '个关联实体'
 }
 
-function treemapTitle(cell: TreemapCell): string {
-  const topic = topicOf(cell)
-  if (!topic) return cell.name
+function bentoSecondary(topic: BusinessObjectTopic): string {
+  return treemapMetric.value === 'objects' ? `关联 ${topic.entityCount} 个实体` : `包含 ${topic.objects.length} 个对象`
+}
+
+function bentoTitle(topic: BusinessObjectTopic): string {
   const examples = [...topic.objects]
     .sort((a, b) => entityCountOf(atlas.value, b.id) - entityCountOf(atlas.value, a.id) || String(a.name).localeCompare(String(b.name), 'zh-CN'))
     .slice(0, 4)
@@ -183,22 +244,44 @@ function openAll() {
   activeTopic.value = ''
   selectedId.value = ''
   query.value = ''
+  topicPage.value = 1
+  previewOpen.value = false
 }
 
 function openTopic(name: string) {
   activeTopic.value = name
   selectedId.value = ''
   query.value = ''
+  topicPage.value = 1
+  previewOpen.value = false
 }
 
 function openObject(object: Asset) {
   selectedId.value = String(object.id)
 }
 
+function openObjectPreview(object: Asset) {
+  previewObjectId.value = String(object.id)
+  previewOpen.value = true
+}
+
+function closePreview() {
+  previewOpen.value = false
+}
+
+function goFromPreview() {
+  const target = previewObject.value
+  if (!target) return
+  previewOpen.value = false
+  selectedId.value = String(target.id)
+}
+
 function openSearchObject(object: Asset) {
   activeTopic.value = objectSubject(object)
   selectedId.value = String(object.id)
   query.value = ''
+  topicPage.value = 1
+  previewOpen.value = false
 }
 
 function backFromDetail() {
@@ -209,11 +292,145 @@ function clearQuery() {
   query.value = ''
 }
 
+async function fetchObjectPages(signal: AbortSignal): Promise<Asset[]> {
+  const firstTwo = await Promise.all([1, 2].map((page) => api<AssetPage>(
+    `/modeling/assets?domain=BUSINESS&types=BUSINESS_OBJECT&page=${page}&pageSize=200`,
+    { signal, timeout: 60000 },
+  )))
+  const total = firstTwo[0]?.total || 0
+  const items = firstTwo.flatMap((page) => page.items || [])
+  const pageCount = Math.max(1, Math.ceil(total / 200))
+  if (pageCount > 2) {
+    const rest = await Promise.all(Array.from({ length: pageCount - 2 }, (_, index) => api<AssetPage>(
+      `/modeling/assets?domain=BUSINESS&types=BUSINESS_OBJECT&page=${index + 3}&pageSize=200`,
+      { signal, timeout: 60000 },
+    )))
+    for (const page of rest) items.push(...(page.items || []))
+  }
+  return items.filter((item) => item.type === 'BUSINESS_OBJECT').slice(0, total || items.length)
+}
+
+async function loadAtlas(force = false) {
+  const sequence = ++loadSequence
+  loadAbort?.abort()
+  const controller = new AbortController()
+  loadAbort = controller
+  const signal = controller.signal
+
+  loadError.value = ''
+  entityError.value = ''
+  loadingObjects.value = true
+  loadingEntities.value = true
+  entitiesReady.value = false
+
+  if (props.baseline) {
+    rawObjects.value = []
+    rawEntities.value = []
+    rawEdges.value = []
+    try {
+      const graph = await loadGraph(`businessView=object&baselineId=${encodeURIComponent(props.baseline)}`, { signal, refresh: true })
+      if (sequence !== loadSequence) return
+      rawObjects.value = graph.nodes.filter((node) => node.type === 'BUSINESS_OBJECT')
+      rawEntities.value = graph.nodes.filter((node) => node.type === 'ENTITY')
+      rawEdges.value = graph.edges || []
+      entitiesReady.value = true
+      loadingObjects.value = false
+      loadingEntities.value = false
+    } catch (error) {
+      if (sequence !== loadSequence) return
+      loadError.value = errorText(error)
+      loadingObjects.value = false
+      loadingEntities.value = false
+    }
+    return
+  }
+
+  if (!force && currentBaselineSnapshot && Date.now() - currentBaselineSnapshot.savedAt < SNAPSHOT_TTL) {
+    rawObjects.value = currentBaselineSnapshot.objects
+    rawEntities.value = currentBaselineSnapshot.entities
+    rawEdges.value = currentBaselineSnapshot.edges
+    loadingObjects.value = false
+    loadingEntities.value = false
+    entitiesReady.value = true
+    loadAbort = undefined
+    return
+  }
+
+  // 重要：先只加载业务对象清单（约 260KB）立即完成首屏；随后再请求实体关联图谱（约 1.2MB）
+  // 自动补齐统计与实体明细。这样不会让图谱的耗时和带宽拖慢对象列表/主题版图的首屏。
+  rawObjects.value = []
+  rawEntities.value = []
+  rawEdges.value = []
+  let objectsForLoad: Asset[] = []
+  try {
+    const objectsTask = fetchObjectPages(signal)
+      .then((list) => ({ ok: true as const, list }))
+      .catch((error: unknown) => ({ ok: false as const, error }))
+
+    const first = await objectsTask
+    if (sequence !== loadSequence) return
+    if (!first.ok) {
+      loadError.value = errorText(first.error)
+      loadingObjects.value = false
+      loadingEntities.value = false
+      return
+    }
+    objectsForLoad = first.list
+    rawObjects.value = objectsForLoad
+    loadingObjects.value = false
+
+    // 对象清单渲染后才开始第二阶段：实体关联在后台补齐，页面保持可交互。
+    const graphTask = loadGraph('businessView=object', { signal, refresh: force })
+      .then((graph) => ({ ok: true as const, graph }))
+      .catch((error: unknown) => ({ ok: false as const, error }))
+    const second = await graphTask
+    if (sequence !== loadSequence) return
+    if (!second.ok) {
+      entityError.value = errorText(second.error)
+      loadingEntities.value = false
+      return
+    }
+    const graph = second.graph
+    const entities = graph.nodes.filter((node) => node.type === 'ENTITY')
+    rawEntities.value = entities
+    rawEdges.value = graph.edges || []
+    entitiesReady.value = true
+    loadingEntities.value = false
+    currentBaselineSnapshot = { objects: objectsForLoad, entities, edges: graph.edges || [], savedAt: Date.now() }
+  } catch (error) {
+    if (sequence !== loadSequence) return
+    if (!rawObjects.value.length) loadError.value = errorText(error)
+    else entityError.value = errorText(error)
+    loadingObjects.value = false
+    loadingEntities.value = false
+  }
+}
+
+function retryLoad() {
+  void loadAtlas(true)
+}
+
+watch(selectedId, () => { entityPage.value = 1 })
+watch(activeTopic, () => { topicPage.value = 1 })
+
+onMounted(() => { void loadAtlas() })
+onBeforeUnmount(() => {
+  loadSequence += 1
+  loadAbort?.abort()
+})
+watch(() => props.baseline, () => { void loadAtlas(true) })
+watch(() => props.refreshKey, () => { void loadAtlas(true) })
+
 watch(
-  () => props.graph,
+  objects,
   () => {
+    if (loadingObjects.value && !objects.value.length) return
     const ids = new Set(atlas.value.objects.map((object) => String(object.id)))
     if (selectedId.value && !ids.has(selectedId.value)) selectedId.value = ''
+    if (previewObjectId.value && !ids.has(previewObjectId.value)) {
+      previewOpen.value = false
+      previewObjectId.value = ''
+    }
     if (activeTopic.value && !atlas.value.topics.some((topic) => topic.name === activeTopic.value)) activeTopic.value = ''
   },
 )
@@ -232,23 +449,39 @@ watch(
       </div>
       <span v-if="displayMode === 'atlas'" class="bo-source-note">
         <Info :size="13" aria-hidden="true" />
-        源清单 {{ objects.length }} 条 · 按「主题」归为 {{ topics.length }} 类 · 可向下查看承载实体
+        <template v-if="loadingObjects && !objects.length">正在读取业务对象清单…</template>
+        <template v-else>
+          源清单 {{ objects.length }} 条 · 按「主题」归为 {{ topics.length }} 类
+          <template v-if="!entitiesReady"> · 实体关联加载中…</template>
+          <template v-else> · 可向下查看承载实体</template>
+        </template>
       </span>
       <span v-else class="bo-source-note">在台账中新增、编辑、导入导出或查看版本历史</span>
       <span v-if="historical" class="bo-history-tag">历史基线 · 只读</span>
     </div>
 
-    <BusinessMap
-      v-if="displayMode === 'ledger'"
-      key="bo-ledger"
-      :graph="graph"
-      :types="types"
-      :editor="editor"
-      :historical="historical"
-      :relations="false"
-    />
+    <div v-if="loadingObjects && !objects.length" class="bo-loading" role="status" aria-live="polite">
+      <div class="bo-loading-title"><span class="bo-loading-spinner" aria-hidden="true"></span>正在读取业务对象清单…</div>
+      <div class="bo-loading-cards" aria-hidden="true"><i v-for="n in 4" :key="n"></i></div>
+      <div class="bo-loading-map" aria-hidden="true"><i v-for="n in 4" :key="n"></i></div>
+      <p class="bo-loading-note">先展示业务对象，实体关联数据到达后自动补充。</p>
+    </div>
+    <div v-else-if="loadError && !objects.length" class="bo-load-error inline-error" role="alert">
+      业务对象加载失败：{{ loadError }}
+      <button type="button" class="link" @click="retryLoad">重试</button>
+    </div>
+    <template v-else>
+      <BusinessMap
+        v-if="displayMode === 'ledger'"
+        key="bo-ledger"
+        :graph="ledgerGraph"
+        :types="types"
+        :editor="editor"
+        :historical="historical"
+        :relations="false"
+      />
 
-    <div v-else class="bo-layout">
+      <div v-else class="bo-layout">
       <aside class="bo-side panel" aria-label="业务对象目录">
         <header class="bo-side-head">
           <div>
@@ -271,7 +504,7 @@ watch(
           <template v-if="normalizedQuery">
             <div class="bo-side-caption"><span>搜索结果</span><b>{{ searchResults.length }}</b></div>
             <button
-              v-for="object in searchResults"
+              v-for="object in searchResultsShown"
               :key="object.id"
               type="button"
               class="bo-dir-object"
@@ -279,8 +512,11 @@ watch(
               @click="openSearchObject(object)"
             >
               <span class="bo-dir-obj-name">{{ object.name }}</span>
-              <span class="bo-dir-obj-meta">{{ objectSubject(object) }} · {{ objectAction(object) }} · {{ entityCountOf(atlas, object.id) }} 个实体</span>
+              <span class="bo-dir-obj-meta">{{ objectSubject(object) }} · {{ objectAction(object) }} · {{ entitiesReady ? `${entityCountOf(atlas, object.id)} 个实体` : '实体加载中' }}</span>
             </button>
+            <p v-if="searchResults.length > searchResultsShown.length" class="bo-side-empty">
+              共匹配 {{ searchResults.length }} 条，仅显示前 {{ searchResultsShown.length }} 条，请继续输入缩小范围。
+            </p>
             <p v-if="!searchResults.length" class="bo-side-empty">没有找到匹配的业务对象，换一个名称、编码或关键词试试。</p>
           </template>
           <template v-else>
@@ -299,7 +535,7 @@ watch(
               >
                 <span class="bo-dir-dot" :style="{ background: toneOf(topic.name).main }" aria-hidden="true"></span>
                 <span class="bo-dir-topic-name">{{ topic.name }}</span>
-                <small>{{ topic.entityCount }} 实体</small>
+                <small>{{ entitiesReady ? `${topic.entityCount} 实体` : '实体加载中' }}</small>
                 <b>{{ topic.objects.length }}</b>
                 <ChevronDown v-if="activeTopic === topic.name" :size="13" aria-hidden="true" />
                 <ChevronRight v-else :size="13" aria-hidden="true" />
@@ -314,7 +550,7 @@ watch(
                   @click="openObject(object)"
                 >
                   <span class="bo-dir-obj-name">{{ object.name }}</span>
-                  <span class="bo-dir-obj-meta">{{ entityCountOf(atlas, object.id) }} 个关联实体</span>
+                  <span class="bo-dir-obj-meta">{{ entitiesReady ? `${entityCountOf(atlas, object.id)} 个关联实体` : '实体加载中' }}</span>
                 </button>
               </div>
             </div>
@@ -326,6 +562,8 @@ watch(
       </aside>
 
       <main class="bo-main">
+        <Transition name="bo-swap" mode="out-in">
+          <div :key="mainStateKey" class="bo-main-state">
         <!-- 业务对象详情 -->
         <template v-if="selectedObject">
           <div class="bo-backrow">
@@ -347,7 +585,7 @@ watch(
             <dl class="bo-detail-facts">
               <div>
                 <dt>关联实体</dt>
-                <dd>{{ selectedEntities.length }} 个</dd>
+                <dd>{{ entitiesReady ? `${selectedEntities.length} 个` : '加载中…' }}</dd>
               </div>
               <div>
                 <dt>主题</dt>
@@ -377,19 +615,36 @@ watch(
             <section class="bo-entity-section">
               <header class="bo-section-head">
                 <div>
-                  <h3>承载实体 <small>{{ selectedEntities.length }} 个</small></h3>
+                  <h3>承载实体 <small>{{ entitiesReady ? `${selectedEntities.length} 个` : '加载中…' }}</small></h3>
                   <p>实体清单中通过「归属业务对象」关系挂接到当前业务对象的实体。</p>
                 </div>
               </header>
-              <div v-if="selectedEntities.length" class="bo-entity-grid">
-                <article v-for="(entity, index) in selectedEntitiesByName" :key="entity.id" class="bo-entity-card">
-                  <span class="bo-entity-no">{{ String(index + 1).padStart(2, '0') }}</span>
-                  <span class="bo-entity-info">
-                    <span class="bo-entity-name" :title="entity.name">{{ entity.name }}</span>
-                    <code class="bo-entity-code">{{ entity.code }}</code>
-                  </span>
-                </article>
+              <div v-if="!entitiesReady && entityError" class="bo-entity-load-error inline-error" role="alert">
+                实体关联加载失败：{{ entityError }}
+                <button type="button" class="link" @click="retryLoad">重试</button>
               </div>
+              <div v-else-if="!entitiesReady" class="bo-entity-loading" role="status" aria-live="polite">
+                <span class="bo-loading-spinner" aria-hidden="true"></span>正在加载承载实体…
+              </div>
+              <template v-else-if="selectedEntities.length">
+                <div class="bo-entity-grid">
+                  <article v-for="(entity, index) in pagedSelectedEntities" :key="entity.id" class="bo-entity-card">
+                    <span class="bo-entity-no">{{ String((entityPage - 1) * entityPageSize + index + 1).padStart(2, '0') }}</span>
+                    <span class="bo-entity-info">
+                      <span class="bo-entity-name" :title="entity.name">{{ entity.name }}</span>
+                      <code class="bo-entity-code">{{ entity.code }}</code>
+                    </span>
+                  </article>
+                </div>
+                <div v-if="selectedEntities.length > entityPageSize" class="bo-pagination">
+                  <Pagination
+                    v-model:page="entityPage"
+                    v-model:page-size="entityPageSize"
+                    :total="selectedEntities.length"
+                    :sizes="[12, 24, 48]"
+                  />
+                </div>
+              </template>
               <p v-else class="bo-empty-note">当前基线没有读取到归属于该对象的实体。</p>
             </section>
 
@@ -410,35 +665,47 @@ watch(
             <div class="bo-topic-hero-main">
               <div class="bo-eyebrow">主题 · {{ activeTopicData.name }}</div>
               <h2>{{ activeTopicData.name }}</h2>
-              <p>源清单中以「{{ activeTopicData.name }}」为主题的 {{ activeTopicData.objects.length }} 个业务对象，共关联 {{ activeTopicData.entityCount }} 个实体。</p>
+              <p>源清单中以「{{ activeTopicData.name }}」为主题的 {{ activeTopicData.objects.length }} 个业务对象，{{ entitiesReady ? `共关联 ${activeTopicData.entityCount} 个实体。` : '正在补充实体关联…' }}</p>
             </div>
             <div class="bo-topic-stats">
               <div><b>{{ activeTopicData.objects.length }}</b><span>业务对象</span></div>
-              <div><b>{{ activeTopicData.entityCount }}</b><span>关联实体</span></div>
-              <div><b>{{ topicAverage(activeTopicData) }}</b><span>平均每个对象</span></div>
+              <div><b>{{ entitiesReady ? activeTopicData.entityCount : '…' }}</b><span>关联实体</span></div>
+              <div><b>{{ entitiesReady ? topicAverage(activeTopicData) : '…' }}</b><span>平均每个对象</span></div>
             </div>
           </header>
-          <div class="bo-object-grid">
-            <button
-              v-for="object in activeTopicData.objectsByName"
-              :key="object.id"
-              type="button"
-              class="bo-object-card"
-              :style="topicStyle(activeTopicData.name)"
-              @click="openObject(object)"
-            >
-              <span class="bo-obj-card-top">
-                <span class="bo-topic-mini"><span class="bo-mini-dot" aria-hidden="true"></span>{{ activeTopicData.name }}</span>
-                <span class="bo-action-badge" :class="actionClass(objectAction(object))">{{ objectAction(object) }}</span>
-              </span>
-              <h3>{{ object.name }}</h3>
-              <p>{{ attr(object, 'purpose') || '源清单未填写目的' }}</p>
-              <span class="bo-obj-card-foot">
-                <span class="bo-obj-entities"><Layers3 :size="13" aria-hidden="true" />{{ entityCountOf(atlas, object.id) }} 个关联实体</span>
-                <span class="bo-obj-link">查看定义 →</span>
-              </span>
-            </button>
-          </div>
+          <section class="bo-topic-list panel" aria-label="主题下的业务对象">
+            <Transition name="bo-page" mode="out-in">
+              <div :key="`${activeTopicData.name}:${topicPage}:${topicPageSize}`" class="bo-object-grid">
+                <button
+                  v-for="object in pagedTopicObjects"
+                  :key="object.id"
+                  type="button"
+                  class="bo-object-card"
+                  :style="topicStyle(activeTopicData.name)"
+                  @click="openObjectPreview(object)"
+                >
+                  <span class="bo-obj-card-top">
+                    <span class="bo-topic-mini"><span class="bo-mini-dot" aria-hidden="true"></span>{{ activeTopicData.name }}</span>
+                    <span class="bo-action-badge" :class="actionClass(objectAction(object))">{{ objectAction(object) }}</span>
+                  </span>
+                  <h3>{{ object.name }}</h3>
+                  <p>{{ attr(object, 'purpose') || '源清单未填写目的' }}</p>
+                  <span class="bo-obj-card-foot">
+                    <span class="bo-obj-entities"><Layers3 :size="13" aria-hidden="true" />{{ entitiesReady ? `${entityCountOf(atlas, object.id)} 个关联实体` : '实体关联加载中…' }}</span>
+                    <span class="bo-obj-link">查看信息 →</span>
+                  </span>
+                </button>
+              </div>
+            </Transition>
+            <div v-if="activeTopicData.objects.length > topicPageSize" class="bo-pagination">
+              <Pagination
+                v-model:page="topicPage"
+                v-model:page-size="topicPageSize"
+                :total="activeTopicData.objects.length"
+                :sizes="[12, 24, 36, 48]"
+              />
+            </div>
+          </section>
         </template>
 
         <!-- 主题全景 -->
@@ -456,7 +723,7 @@ watch(
             </article>
             <article class="bo-metric">
               <span class="bo-metric-icon is-teal"><Network :size="18" aria-hidden="true" /></span>
-              <div><small>关联实体</small><strong>{{ linkedEntityCount }}</strong><em>实体清单归属关系</em></div>
+              <div><small>关联实体</small><strong>{{ entitiesReady ? linkedEntityCount : '…' }}</strong><em>{{ entitiesReady ? '实体清单归属关系' : '实体关联加载中…' }}</em></div>
             </article>
             <article class="bo-metric">
               <span class="bo-metric-icon is-amber"><ListTree :size="18" aria-hidden="true" /></span>
@@ -464,39 +731,45 @@ watch(
             </article>
             <article class="bo-metric">
               <span class="bo-metric-icon is-violet"><Layers3 :size="18" aria-hidden="true" /></span>
-              <div><small>平均实体覆盖</small><strong>{{ averageEntities }}</strong><em>每个业务对象承载实体数</em></div>
+              <div><small>平均实体覆盖</small><strong>{{ entitiesReady ? averageEntities : '…' }}</strong><em>{{ entitiesReady ? '每个业务对象承载实体数' : '实体关联加载中…' }}</em></div>
             </article>
           </div>
 
-          <section class="bo-card bo-treemap-card" aria-labelledby="bo-treemap-title">
+          <section class="bo-card bo-bento-card" aria-labelledby="bo-treemap-title">
             <header class="bo-card-head">
               <div>
                 <h3 id="bo-treemap-title">主题版图</h3>
-                <p>矩形面积代表{{ treemapMetric === 'objects' ? '业务对象数量' : '关联实体数量' }}，点击主题进入该主题下的对象清单。</p>
+                <p>用区块宽度和排序粗略体现{{ treemapMetric === 'objects' ? '业务对象数量' : '关联实体数量' }}的层级差异，优先完整展示每个主题的信息；点击进入对象清单。</p>
               </div>
-              <div class="segmented bo-metric-switch" role="group" aria-label="主题版图面积口径">
+              <div class="segmented bo-metric-switch" role="group" aria-label="主题版图排序口径">
                 <button type="button" :aria-pressed="treemapMetric === 'objects'" @click="treemapMetric = 'objects'">按对象数</button>
-                <button type="button" :aria-pressed="treemapMetric === 'entities'" @click="treemapMetric = 'entities'">按实体数</button>
+                <button
+                  type="button"
+                  :aria-pressed="treemapMetric === 'entities'"
+                  :disabled="!entitiesReady"
+                  :title="entitiesReady ? '按关联实体数量排序与区分区块宽度' : '实体关联数据加载中'"
+                  @click="treemapMetric = 'entities'"
+                >按实体数</button>
               </div>
             </header>
-            <div class="bo-treemap" role="group" aria-label="业务对象主题版图">
+            <div class="bo-topic-map" role="group" aria-label="业务对象主题版图">
               <button
-                v-for="cell in treemapCells"
-                :key="cell.name"
+                v-for="item in topicBento"
+                :key="item.topic.name"
                 type="button"
                 class="bo-tm-cell"
-                :class="treemapClass(cell)"
-                :style="treemapStyle(cell)"
-                :title="treemapTitle(cell)"
-                @click="openTopic(cell.name)"
+                :class="item.tier"
+                :style="bentoStyle(item)"
+                :title="bentoTitle(item.topic)"
+                @click="openTopic(item.topic.name)"
               >
-                <span class="bo-tm-name">{{ cell.name }}</span>
-                <span class="bo-tm-count"><b>{{ cell.value }}</b><span>{{ treemapMetric === 'objects' ? '个对象' : '个实体' }}</span></span>
-                <span class="bo-tm-sub">{{ treemapDetail(cell) }}</span>
+                <span class="bo-tm-name">{{ item.topic.name }}</span>
+                <span class="bo-tm-count"><b>{{ bentoPrimaryCount(item.topic) }}</b><span>{{ bentoPrimaryUnit() }}</span></span>
+                <span class="bo-tm-sub">{{ entitiesReady ? bentoSecondary(item.topic) : '实体关联加载中…' }}</span>
                 <span class="bo-tm-arrow">进入主题 →</span>
               </button>
             </div>
-            <p class="bo-viz-foot"><Info :size="12" aria-hidden="true" />「主题」取自业务对象源清单；面积随所选口径变化。悬停区块可预览代表对象，点击查看全部。</p>
+            <p class="bo-viz-foot"><Info :size="12" aria-hidden="true" />主题版图不做严格面积比例，仅用区块宽度和排序粗略体现数量差异，确保每个主题的名称、对象数、实体数和入口都完整可读。悬停可预览代表对象。</p>
           </section>
 
           <div class="bo-overview-cols">
@@ -506,10 +779,16 @@ watch(
                   <h3 id="bo-rank-title">实体关联 Top 10</h3>
                   <p>按承载实体数量排序，点击对象查看其定义与实体清单。</p>
                 </div>
-                <span class="bo-card-badge">共 {{ linkedEntityCount }} 个关联实体</span>
+                <span class="bo-card-badge">{{ entitiesReady ? `共 ${linkedEntityCount} 个关联实体` : '实体关联加载中…' }}</span>
               </header>
-              <div class="bo-rank-list">
-                <button v-for="(object, index) in topObjects" :key="object.id" type="button" class="bo-rank-item" @click="openObject(object)">
+              <div v-if="!entitiesReady" class="bo-rank-loading" role="status" aria-live="polite">
+                <div v-for="n in 6" :key="n" class="bo-rank-skeleton-row" aria-hidden="true"><i></i><span></span><em></em><b></b></div>
+                <p>{{ entityError ? `实体关联加载失败：${entityError}` : '实体关联数据加载中，完成后自动展示 Top 10。' }}
+                  <button v-if="entityError" type="button" class="link" @click="retryLoad">重试</button>
+                </p>
+              </div>
+              <div v-else class="bo-rank-list">
+                <button v-for="(object, index) in topObjects" :key="object.id" type="button" class="bo-rank-item" @click="openObjectPreview(object)">
                   <span class="bo-rank-index" :class="{ 'is-top': index < 3 }">{{ index + 1 }}</span>
                   <span class="bo-rank-info">
                     <span class="bo-rank-name">{{ object.name }}</span>
@@ -542,16 +821,105 @@ watch(
           </div>
 
           <footer class="bo-source-foot">
-            数据口径：2.12 业务对象清单 v0.7 · {{ objects.length }} 条源记录 · 关联实体来自实体清单「业务对象」归属关系（{{ linkedEntityCount }} 条）。
+            数据口径：2.12 业务对象清单 v0.7 · {{ objects.length }} 条源记录 · 关联实体来自实体清单「业务对象」归属关系（{{ entitiesReady ? `${linkedEntityCount} 条` : '加载中…' }}）。
           </footer>
         </template>
+          </div>
+        </Transition>
       </main>
     </div>
+    </template>
+
+    <el-drawer
+      v-model="previewOpen"
+      :with-header="false"
+      :title="previewObject ? `${previewObject.name} · 对象信息` : '业务对象信息'"
+      size="min(540px, 94vw)"
+      class="bo-peek-drawer"
+      modal-class="bo-peek-overlay"
+      body-class="bo-peek-host"
+    >
+      <div v-if="previewObject" class="bo-peek" :style="topicStyle(previewTopicName)">
+        <header class="bo-peek-head">
+          <div class="bo-peek-head-top">
+            <nav class="bo-peek-crumbs" aria-label="对象归属主题">
+              <span>业务对象</span><span class="bo-peek-sep" aria-hidden="true">›</span><span class="bo-peek-cur">{{ previewTopicName }}</span>
+            </nav>
+            <button type="button" class="bo-peek-close" aria-label="关闭对象信息" title="关闭" @click="closePreview">
+              <X :size="16" aria-hidden="true" />
+            </button>
+          </div>
+          <h3>{{ previewObject.name }}</h3>
+          <div class="bo-peek-meta">
+            <span class="bo-peek-badge">主题 · {{ previewTopicName }}</span>
+            <span class="bo-peek-action" :class="actionClass(objectAction(previewObject))">清单操作 · {{ objectAction(previewObject) }}</span>
+            <code>{{ previewObject.code }}</code>
+          </div>
+        </header>
+
+        <div class="bo-peek-scroll">
+          <section class="bo-peek-purpose">
+            <span>目的</span>
+            <p>{{ previewPurpose }}</p>
+          </section>
+          <section class="bo-peek-sec">
+            <h4><span class="bo-prose-mark" aria-hidden="true"></span>定义</h4>
+            <p>{{ previewDefinition }}</p>
+          </section>
+          <section class="bo-peek-sec">
+            <h4><span class="bo-prose-mark is-warm" aria-hidden="true"></span>范围</h4>
+            <p>{{ previewScope }}</p>
+          </section>
+          <section class="bo-peek-sec">
+            <h4><span class="bo-prose-mark is-teal" aria-hidden="true"></span>承载实体 <small>{{ entitiesReady ? `${previewEntities.length} 个` : '加载中…' }}</small></h4>
+            <div v-if="entitiesReady && previewEntities.length" class="bo-peek-entities">
+              <span v-for="entity in previewEntities.slice(0, 6)" :key="entity.id">{{ entity.name }}</span>
+              <span v-if="previewEntities.length > 6" class="is-more">等 {{ previewEntities.length }} 个</span>
+            </div>
+            <p v-else-if="!entitiesReady" class="bo-peek-muted">实体关联加载中，稍后可在详情页查看完整实体清单。</p>
+            <p v-else class="bo-peek-muted">当前基线没有读取到归属于该对象的实体。</p>
+          </section>
+          <p class="bo-peek-note">这里仅做关键信息预览，完整属性、承载实体与来源信息可在对象详情页查看。</p>
+        </div>
+
+        <footer class="bo-peek-foot">
+          <span class="bo-peek-foot-note">先确认这是你要查看的对象，再跳转到详情，避免直接切页。</span>
+          <div class="bo-peek-actions">
+            <button type="button" class="button bo-peek-cancel" @click="closePreview">取消</button>
+            <button type="button" class="button primary bo-peek-go" @click="goFromPreview">
+              <ArrowRight :size="14" aria-hidden="true" />跳转到对象详情
+            </button>
+          </div>
+        </footer>
+      </div>
+    </el-drawer>
   </div>
 </template>
 
 <style scoped>
 .bo-model { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.bo-model button { transition: background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, transform 0.16s ease, filter 0.18s ease, opacity 0.18s ease; }
+.bo-model button:active:not(:disabled) { transform: scale(0.985); }
+.bo-model button:focus-visible { outline: 2px solid rgba(79, 123, 181, 0.45); outline-offset: 2px; }
+.bo-main { display: block; min-width: 0; }
+.bo-main-state { display: grid; gap: 12px; align-content: start; min-width: 0; }
+.bo-swap-enter-active, .bo-swap-leave-active { transition: opacity 0.18s ease, transform 0.18s ease; }
+.bo-swap-enter-from { opacity: 0; transform: translateY(7px); }
+.bo-swap-leave-to { opacity: 0; transform: translateY(-4px); }
+.bo-page-enter-active, .bo-page-leave-active { transition: opacity 0.16s ease, transform 0.16s ease; }
+.bo-page-enter-from { opacity: 0; transform: translateY(5px); }
+.bo-page-leave-to { opacity: 0; transform: translateY(-3px); }
+
+.bo-loading { display: grid; gap: 14px; padding: 18px 20px 22px; border: 1px solid #e4eaf1; border-radius: 12px; background: #fff; }
+.bo-loading-title { display: flex; align-items: center; gap: 8px; color: #3f5268; font-size: 13px; }
+.bo-loading-spinner { display: inline-block; flex: none; width: 16px; height: 16px; border: 2px solid #d8e3ee; border-top-color: #4b7bb5; border-radius: 50%; animation: bo-spin 0.8s linear infinite; }
+.bo-loading-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.bo-loading-cards i { display: block; height: 72px; border-radius: 10px; background: linear-gradient(90deg, #eef2f7 25%, #f8fafc 37%, #eef2f7 63%); background-size: 400% 100%; animation: bo-shimmer 1.5s ease infinite; }
+.bo-loading-map { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.bo-loading-map i { display: block; height: 180px; border-radius: 10px; background: linear-gradient(90deg, #eef2f7 25%, #f8fafc 37%, #eef2f7 63%); background-size: 400% 100%; animation: bo-shimmer 1.5s ease infinite; }
+.bo-loading-map i:first-child { grid-column: span 2; }
+.bo-loading-note { margin: 0; color: #929fb0; font-size: 11px; }
+.bo-load-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .bo-modebar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 30px; }
 .bo-modes button { display: inline-flex; align-items: center; gap: 5px; }
 .bo-source-note { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; color: #8895a6; font-size: 11.5px; line-height: 1.6; }
@@ -563,7 +931,7 @@ watch(
 .bo-side-head { padding: 13px 14px 8px; }
 .bo-side-head strong { font-size: 13.5px; color: #27394d; }
 .bo-side-total { margin-left: 7px; color: #8997a8; font-size: 11.5px; }
-.bo-search { display: flex; align-items: center; gap: 6px; margin: 0 10px 8px; padding: 0 8px; border: 1px solid #dce4ed; border-radius: 8px; background: #fff; }
+.bo-search { display: flex; align-items: center; gap: 6px; margin: 0 10px 8px; padding: 0 8px; border: 1px solid #dce4ed; border-radius: 8px; background: #fff; transition: border-color 0.18s ease, box-shadow 0.18s ease; }
 .bo-search:focus-within { border-color: #adc3da; box-shadow: 0 0 0 2px rgba(75, 123, 181, 0.1); }
 .bo-search > svg { flex: none; color: #8d9aab; }
 .bo-search input { flex: 1; min-width: 0; height: 32px; border: 0; outline: 0; background: transparent; color: #2f4054; font-size: 12.5px; }
@@ -592,17 +960,16 @@ watch(
 .bo-dir-topic small { color: #8c99a9; font-size: 10.5px; font-variant-numeric: tabular-nums; }
 .bo-dir-topic b { min-width: 24px; text-align: right; color: #6f7f93; font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .bo-dir-topic > svg { flex: none; color: #a2afbd; }
-.bo-dir-children { display: grid; gap: 1px; margin: 1px 0 4px 14px; padding-left: 5px; border-left: 1px dashed #dbe4ee; }
+.bo-dir-children { display: grid; gap: 1px; margin: 1px 0 4px 14px; padding-left: 5px; border-left: 1px dashed #dbe4ee; animation: bo-dir-in 0.2s cubic-bezier(0.22, 0.61, 0.36, 1) both; }
 .bo-dir-object { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%; padding: 5px 7px; border: 0; border-radius: 5px; background: none; font: inherit; text-align: left; cursor: pointer; }
 .bo-dir-object:hover { background: #f5f8fb; }
 .bo-dir-object.is-selected { background: #edf4fc; box-shadow: inset 2px 0 0 #4d7dab; }
 .bo-dir-obj-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #324357; font-size: 12px; line-height: 1.55; }
 .bo-dir-obj-meta { color: #93a0af; font-size: 10.5px; line-height: 1.45; }
 
-.bo-main { display: grid; gap: 12px; align-content: start; min-width: 0; }
 .bo-backrow { min-height: 20px; }
 .bo-back { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; color: #8a5b2f; font: inherit; font-size: 12px; cursor: pointer; }
-.bo-back:hover { color: var(--action); }
+.bo-back:hover { color: var(--action); transform: translateX(-2px); }
 
 .bo-hero { padding: 2px 2px 0; }
 .bo-eyebrow { color: #9a6b3c; font-size: 10.5px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; }
@@ -627,38 +994,40 @@ watch(
 .bo-card-badge { padding: 2px 7px; border-radius: 999px; background: #f2f6fa; color: #6e8299; font-size: 10.5px; white-space: nowrap; }
 .bo-metric-switch button { padding: 3px 9px; font-size: 11.5px; }
 
-.bo-treemap { position: relative; width: 100%; aspect-ratio: 1000 / 540; overflow: hidden; border-radius: 8px; background: #f1f5fa; }
-.bo-tm-cell { position: absolute; display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 2px; box-sizing: border-box; padding: 13px 14px; overflow: hidden; border: 2px solid #fff; border-radius: 9px; background: linear-gradient(142deg, var(--bo-tone), var(--bo-tone-deep)); color: #fff; font: inherit; text-align: left; cursor: pointer; transition: filter 0.15s ease, box-shadow 0.15s ease; }
-.bo-tm-cell:hover, .bo-tm-cell:focus-visible { z-index: 2; filter: brightness(1.06); box-shadow: 0 0 0 2px #fff, 0 6px 18px rgba(29, 48, 72, 0.28); outline: none; }
-.bo-tm-name { font-size: 17px; font-weight: 700; line-height: 1.3; letter-spacing: 0.01em; }
-.bo-tm-count { font-size: 11.5px; line-height: 1.5; opacity: 0.92; white-space: nowrap; }
-.bo-tm-count b { font-size: 21px; line-height: 1.2; font-weight: 700; font-variant-numeric: tabular-nums; margin-right: 2px; }
-.bo-tm-count > span { margin-left: 2px; }
-.bo-tm-sub { margin-top: 2px; font-size: 10.5px; line-height: 1.5; opacity: 0.8; }
-.bo-tm-arrow { margin-top: auto; font-size: 10.5px; line-height: 1.5; opacity: 0.9; }
-.bo-tm-cell.is-large { padding: 18px 20px; gap: 3px; }
-.bo-tm-cell.is-large .bo-tm-name { font-size: 25px; }
-.bo-tm-cell.is-large .bo-tm-count b { font-size: 30px; }
-.bo-tm-cell.is-large .bo-tm-count { font-size: 12.5px; }
-.bo-tm-cell.is-large .bo-tm-sub { font-size: 11.5px; }
-.bo-tm-cell.is-medium { padding: 15px 16px; }
-.bo-tm-cell.is-medium .bo-tm-name { font-size: 20px; }
-.bo-tm-cell.is-medium .bo-tm-count b { font-size: 25px; }
-.bo-tm-cell.is-small { padding: 8px 9px; gap: 1px; }
-.bo-tm-cell.is-small .bo-tm-name { font-size: 13px; }
-.bo-tm-cell.is-small .bo-tm-count { font-size: 10px; }
-.bo-tm-cell.is-small .bo-tm-count b { font-size: 16px; }
-.bo-tm-cell.is-small .bo-tm-sub, .bo-tm-cell.is-small .bo-tm-arrow { display: none; }
-.bo-tm-cell.is-tiny { padding: 7px 6px; }
-.bo-tm-cell.is-tiny .bo-tm-name { font-size: 12.5px; letter-spacing: 0; white-space: nowrap; }
-.bo-tm-cell.is-tiny .bo-tm-count > span { display: none; }
+.bo-topic-map { display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); grid-auto-rows: 162px; gap: 9px; }
+.bo-tm-cell { position: relative; display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 3px; min-width: 0; overflow: hidden; box-sizing: border-box; padding: 13px 14px; border: 0; border-radius: 10px; background: linear-gradient(142deg, var(--bo-tone), var(--bo-tone-deep)); color: #fff; font: inherit; text-align: left; cursor: pointer; transition: transform 0.2s cubic-bezier(0.22, 0.61, 0.36, 1), box-shadow 0.2s ease, filter 0.2s ease; }
+.bo-tm-cell::after { content: ''; position: absolute; right: -34px; bottom: -48px; width: 130px; height: 130px; border-radius: 50%; background: rgba(255, 255, 255, 0.08); pointer-events: none; }
+.bo-tm-cell > * { position: relative; z-index: 1; }
+.bo-tm-cell:hover, .bo-tm-cell:focus-visible { z-index: 2; transform: translateY(-2px); filter: brightness(1.06); box-shadow: 0 8px 22px rgba(25, 43, 65, 0.24); outline: none; }
+.bo-tm-cell:active:not(:disabled) { transform: translateY(0) scale(0.992); }
+.bo-tm-name { font-size: 16px; font-weight: 700; line-height: 1.3; white-space: nowrap; }
+.bo-tm-count { display: inline-flex; align-items: baseline; gap: 3px; font-size: 10px; line-height: 1.4; opacity: 0.94; white-space: nowrap; }
+.bo-tm-count b { font-size: 21px; line-height: 1.2; font-weight: 700; font-variant-numeric: tabular-nums; }
+.bo-tm-sub { font-size: 10px; line-height: 1.5; opacity: 0.84; white-space: nowrap; }
+.bo-tm-arrow { margin-top: auto; font-size: 10px; line-height: 1.5; opacity: 0.9; white-space: nowrap; }
+.bo-tm-cell.is-primary { padding: 16px 18px; gap: 4px; }
+.bo-tm-cell.is-primary .bo-tm-name { font-size: 23px; }
+.bo-tm-cell.is-primary .bo-tm-count { font-size: 12px; }
+.bo-tm-cell.is-primary .bo-tm-count b { font-size: 29px; }
+.bo-tm-cell.is-primary .bo-tm-sub, .bo-tm-cell.is-primary .bo-tm-arrow { font-size: 11px; }
+.bo-tm-cell.is-secondary { padding: 11px 10px; gap: 1px; }
+.bo-tm-cell.is-secondary .bo-tm-count b { font-size: 20px; }
 .bo-viz-foot { display: flex; align-items: flex-start; gap: 5px; margin: 8px 0 0; color: #909cab; font-size: 10.5px; line-height: 1.65; }
 .bo-viz-foot svg { flex: none; margin-top: 2px; }
 
 .bo-overview-cols { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(260px, 0.65fr); align-items: stretch; gap: 12px; min-width: 0; }
+.bo-rank-loading { display: grid; gap: 5px; padding: 3px 0 0; }
+.bo-rank-loading p { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 5px 0 0; color: #8d9aab; font-size: 11px; line-height: 1.6; }
+.bo-rank-skeleton-row { display: flex; align-items: center; gap: 8px; height: 27px; }
+.bo-rank-skeleton-row i, .bo-rank-skeleton-row span, .bo-rank-skeleton-row em, .bo-rank-skeleton-row b { display: block; border-radius: 4px; background: linear-gradient(90deg, #eef2f7 25%, #f8fafc 37%, #eef2f7 63%); background-size: 400% 100%; animation: bo-shimmer 1.5s ease infinite; }
+.bo-rank-skeleton-row i { width: 15px; height: 10px; }
+.bo-rank-skeleton-row span { width: 128px; height: 11px; margin-right: auto; }
+.bo-rank-skeleton-row em { width: 120px; height: 6px; }
+.bo-rank-skeleton-row b { width: 22px; height: 10px; }
 .bo-rank-list { display: grid; gap: 0; }
-.bo-rank-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 2px; border: 0; border-bottom: 1px solid #f0f3f7; background: none; font: inherit; text-align: left; cursor: pointer; }
+.bo-rank-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 3px; border: 0; border-bottom: 1px solid #f0f3f7; border-radius: 5px; background: none; font: inherit; text-align: left; cursor: pointer; }
 .bo-rank-item:last-child { border-bottom: 0; }
+.bo-rank-item:hover { background: #f7fafc; }
 .bo-rank-item:hover .bo-rank-name { color: #a14d18; }
 .bo-rank-index { flex: none; width: 17px; color: #9ba7b6; font-size: 10.5px; text-align: right; font-variant-numeric: tabular-nums; }
 .bo-rank-index.is-top { color: #b06a28; font-weight: 700; }
@@ -688,9 +1057,18 @@ watch(
 .bo-topic-stats div { display: flex; flex-direction: column; align-items: flex-end; }
 .bo-topic-stats b { color: #263a50; font-size: 22px; line-height: 1.3; font-variant-numeric: tabular-nums; }
 .bo-topic-stats span { color: #8290a1; font-size: 10.5px; }
+.bo-topic-list { padding: 12px 14px 5px; background: #fff; }
+.bo-topic-list .bo-object-grid { padding: 2px; }
+.bo-pagination { margin-top: 8px; }
+.bo-pagination :deep(.pagination-bar) { padding: 10px 2px 6px; gap: 8px; border-top: 1px solid #edf1f6; color: #8795a7; font-size: 11px; }
+.bo-pagination :deep(.pagination-actions) { gap: 5px; }
+.bo-pagination :deep(.pagination-actions .button) { min-height: 28px; padding: 2px 9px; transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.16s ease; }
+.bo-pagination :deep(.pagination-actions .button:active:not(:disabled)) { transform: translateY(1px); }
+.bo-pagination :deep(.pagination-actions select) { min-height: 28px; font-size: 11.5px; }
 .bo-object-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; min-width: 0; }
-.bo-object-card { display: flex; flex-direction: column; align-items: flex-start; gap: 7px; min-width: 0; padding: 12px 13px 11px; border: 1px solid #e2e9f1; border-radius: 9px; background: #fff; font: inherit; text-align: left; cursor: pointer; transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease; }
+.bo-object-card { display: flex; flex-direction: column; align-items: flex-start; gap: 7px; min-width: 0; padding: 12px 13px 11px; border: 1px solid #e2e9f1; border-radius: 9px; background: #fff; font: inherit; text-align: left; cursor: pointer; transition: border-color 0.18s ease, box-shadow 0.2s ease, transform 0.2s cubic-bezier(0.22, 0.61, 0.36, 1); }
 .bo-object-card:hover { border-color: var(--bo-tone-line); box-shadow: 0 5px 16px rgba(35, 57, 83, 0.08); transform: translateY(-1px); }
+.bo-object-card:active:not(:disabled) { transform: translateY(0) scale(0.992); }
 .bo-obj-card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; }
 .bo-topic-mini { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; background: var(--bo-tone-bg); color: var(--bo-tone); font-size: 10.5px; font-weight: 600; }
 .bo-mini-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--bo-tone); }
@@ -743,8 +1121,69 @@ watch(
 .bo-entity-info { display: flex; flex-direction: column; min-width: 0; }
 .bo-entity-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #37495e; font-size: 12px; font-weight: 500; line-height: 1.55; }
 .bo-entity-code { color: #94a1b0; font-family: var(--font-mono); font-size: 9.5px; line-height: 1.45; }
+.bo-entity-loading { display: flex; align-items: center; gap: 8px; padding: 16px; border: 1px dashed #dbe4ee; border-radius: 8px; color: #77899d; font-size: 12px; background: #fbfcfe; }
+.bo-entity-load-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; }
 .bo-empty-note { margin: 0; padding: 12px; border: 1px dashed #dbe4ee; border-radius: 8px; color: #8c99a9; font-size: 12px; }
 .bo-detail-foot { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 9px 20px; border-top: 1px solid #edf1f6; background: #fbfcfd; color: #94a0af; font-size: 10.5px; line-height: 1.6; }
+
+/* ---------- 对象信息预览抽屉 ---------- */
+:global(.el-drawer__body.bo-peek-host) { padding: 0; overflow: hidden; display: flex; flex-direction: column; }
+.bo-peek { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #f5f7fb; color: #2b3340; }
+.bo-peek-head { position: relative; flex: none; padding: 16px 18px 18px; overflow: hidden; color: #fff; background: linear-gradient(135deg, var(--bo-tone, #546371), var(--bo-tone-deep, #354b60)); }
+.bo-peek-head::after { content: ''; position: absolute; right: -48px; top: -60px; width: 190px; height: 190px; border-radius: 50%; background: rgba(255, 255, 255, 0.1); pointer-events: none; }
+.bo-peek-head-top { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.bo-peek-crumbs { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; color: rgba(255, 255, 255, 0.84); font-size: 11.5px; line-height: 18px; }
+.bo-peek-sep { opacity: 0.62; }
+.bo-peek-cur { color: #fff; font-weight: 600; }
+.bo-peek-close { flex: none; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 1px solid rgba(255, 255, 255, 0.35); border-radius: 8px; background: rgba(255, 255, 255, 0.14); color: #fff; cursor: pointer; transition: background-color 0.18s ease, transform 0.18s ease; }
+.bo-peek-close:hover { background: rgba(255, 255, 255, 0.27); }
+.bo-peek-close:active { transform: scale(0.94); }
+.bo-peek-head h3 { position: relative; z-index: 1; margin: 10px 0 9px; font-size: 23px; line-height: 1.35; letter-spacing: 0.01em; }
+.bo-peek-meta { position: relative; z-index: 1; display: flex; align-items: center; flex-wrap: wrap; gap: 7px; color: rgba(255, 255, 255, 0.84); font-size: 10.5px; }
+.bo-peek-badge, .bo-peek-action { display: inline-flex; align-items: center; padding: 1px 7px; border: 1px solid rgba(255, 255, 255, 0.24); border-radius: 999px; background: rgba(255, 255, 255, 0.16); color: #fff; line-height: 18px; }
+.bo-peek-meta code { color: rgba(255, 255, 255, 0.78); font-family: var(--font-mono); font-size: 10px; }
+.bo-peek-scroll { flex: 1; min-height: 0; display: grid; gap: 11px; align-content: start; overflow: auto; padding: 14px 16px 16px; background: #f5f7fb; animation: bo-peek-in 0.24s ease both; }
+.bo-peek-purpose { display: flex; align-items: flex-start; gap: 8px; padding: 11px 12px; border: 1px solid #e3e9f1; border-radius: 9px; background: #fff; }
+.bo-peek-purpose > span { flex: none; margin-top: 2px; padding: 1px 7px; border-radius: 4px; background: var(--bo-tone-bg); color: var(--bo-tone); font-size: 10.5px; font-weight: 600; line-height: 17px; }
+.bo-peek-purpose p { margin: 0; color: #43566c; font-size: 12.5px; line-height: 1.8; }
+.bo-peek-sec { padding: 12px 13px 13px; border: 1px solid #e3e9f1; border-radius: 9px; background: #fff; }
+.bo-peek-sec h4 { display: flex; align-items: center; gap: 5px; margin: 0 0 6px; color: #2e435a; font-size: 12.5px; }
+.bo-peek-sec h4 small { margin-left: 2px; color: #8e9baa; font-size: 10.5px; font-weight: 500; }
+.bo-peek-sec p { margin: 0; color: #566a80; font-size: 12px; line-height: 1.85; white-space: pre-wrap; overflow-wrap: anywhere; }
+.bo-prose-mark.is-warm { background: #b18958; }
+.bo-prose-mark.is-teal { background: #2e8d7f; }
+.bo-peek-entities { display: flex; flex-wrap: wrap; gap: 5px; }
+.bo-peek-entities > span { display: inline-flex; max-width: 100%; padding: 2px 7px; border-radius: 5px; background: #f1f6fb; color: #45627f; font-size: 11px; line-height: 1.65; overflow-wrap: anywhere; }
+.bo-peek-entities > span.is-more { background: #f4f1ea; color: #8d6838; }
+.bo-peek-muted { color: #8a98a9 !important; font-size: 11.5px !important; }
+.bo-peek-note { margin: 0; padding: 0 2px; color: #8e9baa; font-size: 10.5px; line-height: 1.65; }
+.bo-peek-foot { flex: none; display: flex; flex-direction: column; gap: 9px; padding: 11px 16px 13px; border-top: 1px solid #e3e8ef; background: #fff; box-shadow: 0 -4px 14px rgba(20, 30, 50, 0.05); animation: bo-peek-foot-in 0.26s ease 0.08s both; }
+.bo-peek-foot-note { color: #8d97a7; font-size: 11px; line-height: 1.55; }
+.bo-peek-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.bo-peek-cancel { min-width: 72px; }
+.bo-peek-go { padding-left: 15px; padding-right: 15px; box-shadow: 0 3px 10px rgba(192, 0, 0, 0.2); }
+.bo-peek-go:hover { box-shadow: 0 4px 12px rgba(192, 0, 0, 0.27); }
+.bo-peek-actions .button:active { transform: translateY(1px); }
+
+@keyframes bo-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: 0 0; }
+}
+@keyframes bo-spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes bo-dir-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes bo-peek-in {
+  from { opacity: 0; transform: translateX(7px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes bo-peek-foot-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
 
 @media (max-width: 1180px) {
   .bo-layout { grid-template-columns: 250px minmax(0, 1fr); }
@@ -762,5 +1201,13 @@ watch(
   .bo-detail-body { grid-template-columns: minmax(0, 1fr); }
   .bo-prose + .bo-prose { border-left: 0; border-top: 1px solid #edf1f6; }
   .bo-rank-info { flex-basis: 150px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bo-model *, .bo-model *::before, .bo-model *::after,
+  .bo-peek *, .bo-peek *::before, .bo-peek *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 </style>
