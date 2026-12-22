@@ -3,7 +3,6 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Download, Layers3, ListTree, Network, Pencil, Plus, Search, Trash2, Upload, X } from 'lucide-vue-next'
 import { ApiError, api, errorText, loadGraph, type Asset, type Edge, type GraphData } from './api'
 import BusinessMap from './BusinessMap.vue'
-import Pagination from './Pagination.vue'
 import { saveJson } from './businessModel'
 import {
   buildBusinessObjectAtlas,
@@ -58,10 +57,6 @@ const expandedTopics = ref<string[]>([])
 const selectedId = ref('')
 const query = ref('')
 const treemapMetric = ref<TreemapMetric>('objects')
-const topicPage = ref(1)
-const topicPageSize = ref(24)
-const entityPage = ref(1)
-const entityPageSize = ref(12)
 const topicPreviewOpen = ref(false)
 const topicPreviewName = ref('')
 
@@ -113,15 +108,6 @@ const selectedEntities = computed(() => {
 const selectedEntitiesByName = computed(() =>
   [...selectedEntities.value].sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN')),
 )
-const pagedSelectedEntities = computed(() => {
-  const start = (entityPage.value - 1) * entityPageSize.value
-  return selectedEntitiesByName.value.slice(start, start + entityPageSize.value)
-})
-const pagedTopicObjects = computed(() => {
-  const list = activeTopicData.value?.objectsByName || []
-  const start = (topicPage.value - 1) * topicPageSize.value
-  return list.slice(start, start + topicPageSize.value)
-})
 const topicPreviewData = computed(() => topicByName.value.get(topicPreviewName.value) || null)
 const topicPreviewTopObjects = computed(() => {
   const topic = topicPreviewData.value
@@ -246,7 +232,6 @@ function openAll() {
   activeTopic.value = ''
   selectedId.value = ''
   query.value = ''
-  topicPage.value = 1
   topicPreviewOpen.value = false
 }
 
@@ -254,7 +239,6 @@ function openTopic(name: string) {
   activeTopic.value = name
   selectedId.value = ''
   query.value = ''
-  topicPage.value = 1
   topicPreviewOpen.value = false
   expandTopic(name)
 }
@@ -363,7 +347,6 @@ function openSearchObject(object: Asset) {
   expandTopic(objectSubject(object))
   selectedId.value = String(object.id)
   query.value = ''
-  topicPage.value = 1
   topicPreviewOpen.value = false
 }
 
@@ -525,9 +508,6 @@ function retryLoad() {
   void loadAtlas(true)
 }
 
-watch(selectedId, () => { entityPage.value = 1 })
-watch(activeTopic, () => { topicPage.value = 1 })
-
 onMounted(() => { void loadAtlas() })
 onBeforeUnmount(() => {
   loadSequence += 1
@@ -624,6 +604,7 @@ watch(
             :historical="historical"
             :relations="false"
             hide-toolbar
+            hide-pagination
           />
         </div>
         <div v-else key="atlas" class="bo-layout">
@@ -791,21 +772,13 @@ watch(
               </div>
               <template v-else-if="selectedEntities.length">
                 <div class="bo-entity-grid">
-                  <article v-for="(entity, index) in pagedSelectedEntities" :key="entity.id" class="bo-entity-card">
-                    <span class="bo-entity-no">{{ String((entityPage - 1) * entityPageSize + index + 1).padStart(2, '0') }}</span>
+                  <article v-for="(entity, index) in selectedEntitiesByName" :key="entity.id" class="bo-entity-card">
+                    <span class="bo-entity-no">{{ String(index + 1).padStart(2, '0') }}</span>
                     <span class="bo-entity-info">
                       <span class="bo-entity-name" :title="entity.name">{{ entity.name }}</span>
                       <code class="bo-entity-code">{{ entity.code }}</code>
                     </span>
                   </article>
-                </div>
-                <div v-if="selectedEntities.length > entityPageSize" class="bo-pagination">
-                  <Pagination
-                    v-model:page="entityPage"
-                    v-model:page-size="entityPageSize"
-                    :total="selectedEntities.length"
-                    :sizes="[12, 24, 48]"
-                  />
                 </div>
               </template>
               <p v-else class="bo-empty-note">暂无关联实体</p>
@@ -829,10 +802,9 @@ watch(
             </div>
           </header>
           <section class="bo-topic-list panel" aria-label="主题下的业务对象">
-            <Transition name="bo-page" mode="out-in">
-              <div :key="`${activeTopicData.name}:${topicPage}:${topicPageSize}`" class="bo-object-grid">
+              <div class="bo-object-grid">
                 <button
-                  v-for="object in pagedTopicObjects"
+                  v-for="object in activeTopicData.objectsByName"
                   :key="object.id"
                   type="button"
                   class="bo-object-card"
@@ -850,15 +822,6 @@ watch(
                   </span>
                 </button>
               </div>
-            </Transition>
-            <div v-if="activeTopicData.objects.length > topicPageSize" class="bo-pagination">
-              <Pagination
-                v-model:page="topicPage"
-                v-model:page-size="topicPageSize"
-                :total="activeTopicData.objects.length"
-                :sizes="[12, 24, 36, 48]"
-              />
-            </div>
           </section>
         </template>
 
@@ -1047,9 +1010,6 @@ watch(
 .bo-view-leave-active { transition: opacity 0.15s ease, transform 0.15s ease; }
 .bo-view-enter-from { opacity: 0; transform: translateY(6px); }
 .bo-view-leave-to { opacity: 0; transform: translateY(-4px); }
-.bo-page-enter-active, .bo-page-leave-active { transition: opacity 0.16s ease, transform 0.16s ease; }
-.bo-page-enter-from { opacity: 0; transform: translateY(5px); }
-.bo-page-leave-to { opacity: 0; transform: translateY(-3px); }
 .bo-metric-text-enter-active, .bo-metric-text-leave-active { transition: opacity 0.16s ease, transform 0.16s ease; }
 .bo-metric-text-enter-from { opacity: 0; transform: translateY(3px); }
 .bo-metric-text-leave-to { opacity: 0; transform: translateY(-3px); }
@@ -1214,12 +1174,6 @@ watch(
 .bo-topic-stats span { color: #8290a1; font-size: 10.5px; }
 .bo-topic-list { padding: 12px 14px 5px; background: #fff; }
 .bo-topic-list .bo-object-grid { padding: 2px; }
-.bo-pagination { margin-top: 8px; }
-.bo-pagination :deep(.pagination-bar) { padding: 10px 2px 6px; gap: 8px; border-top: 1px solid #edf1f6; color: #8795a7; font-size: 11px; }
-.bo-pagination :deep(.pagination-actions) { gap: 5px; }
-.bo-pagination :deep(.pagination-actions .button) { min-height: 28px; padding: 2px 9px; transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.16s ease; }
-.bo-pagination :deep(.pagination-actions .button:active:not(:disabled)) { transform: translateY(1px); }
-.bo-pagination :deep(.pagination-actions select) { min-height: 28px; font-size: 11.5px; }
 .bo-object-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; min-width: 0; }
 .bo-object-card { display: flex; flex-direction: column; align-items: flex-start; gap: 7px; min-width: 0; padding: 12px 13px 11px; border: 1px solid #e2e9f1; border-radius: 9px; background: #fff; font: inherit; text-align: left; cursor: pointer; transition: border-color 0.18s ease, box-shadow 0.2s ease, transform 0.2s cubic-bezier(0.22, 0.61, 0.36, 1); }
 .bo-object-card:hover { border-color: var(--bo-tone-line); box-shadow: 0 5px 16px rgba(35, 57, 83, 0.08); transform: translateY(-1px); }

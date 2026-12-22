@@ -14,7 +14,7 @@ import Pagination from './Pagination.vue'
 import Chart from './Chart.vue'
 import RecordData from './RecordData.vue'
 import BusinessLibrary from './BusinessLibrary.vue'
-import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
+import DirectoryTree, { type DirGroup, type DirMeta, type DirRow } from './DirectoryTree.vue'
 import { levelClass } from './levels'
 const props = defineProps<{
   graph: GraphData
@@ -23,6 +23,7 @@ const props = defineProps<{
   historical: boolean
   relations: boolean
   hideToolbar?: boolean
+  hidePagination?: boolean
 }>()
 const route = useRoute(),
   router = useRouter(),
@@ -114,6 +115,19 @@ const hierarchyRows = computed<DirRow[]>(() => {
     result[i].end = end
   }
   return result
+})
+const objectTopicGroups = computed<DirGroup[] | undefined>(() => {
+  if (!props.hideToolbar || kind !== 'BUSINESS_OBJECT') return undefined
+  const groups = new Map<string, Asset[]>()
+  for (const asset of scope.value) {
+    const topic = attrText(asset, 'subject') || '未分类'
+    const items = groups.get(topic)
+    if (items) items.push(asset)
+    else groups.set(topic, [asset])
+  }
+  return [...groups.entries()]
+    .sort(([nameA, itemsA], [nameB, itemsB]) => itemsB.length - itemsA.length || nameA.localeCompare(nameB, 'zh-CN'))
+    .map(([topic, items]) => ({ key: topic, label: topic, items }))
 })
 
 /* ---------- 树形目录统一元信息（与产品/市场/流程共用 DirectoryTree） ---------- */
@@ -389,6 +403,9 @@ const list = computed(() => {
     .filter((a) => (!set || set.has(a)) && matches([a.name, a.code, fullProcesses.value?.get(String(a.id))?.attributes ?? displayAttributes(a)], filter.value))
     .sort((a, b) => collator.compare(val(a), val(b)) * (reverse.value ? -1 : 1))
 })
+const visibleList = computed(() =>
+  props.hidePagination ? list.value : list.value.slice((page.value - 1) * size.value, page.value * size.value),
+)
 watch([filter, sort, category, selected], () => {
   page.value = 1
 })
@@ -799,6 +816,8 @@ defineExpose({
       class="tree-panel"
       :title="treeDirTitle"
       :rows="hierarchyRows"
+      :groups="objectTopicGroups"
+      :collapse-groups-by-default="hideToolbar"
       :total="hierarchyRows.length"
       :selected-id="dirSelectedId"
       :editor="editor"
@@ -915,7 +934,7 @@ defineExpose({
               </thead>
               <tbody>
                 <tr
-                  v-for="a in list.slice((page - 1) * size, page * size)"
+                  v-for="a in visibleList"
                   :key="a.id"
                   class="clickable-row"
                   @click="open(a, 'detail')"
@@ -973,6 +992,7 @@ defineExpose({
             </table>
           </div>
           <Pagination
+            v-if="!hidePagination"
             :page="page"
             :page-size="size"
             :total="list.length"
