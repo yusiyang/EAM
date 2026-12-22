@@ -150,6 +150,8 @@ export interface Box { x: number; y: number; w: number; h: number }
 
 /* 展示层手动覆盖（键：节点 id / 连线 key） */
 export interface FlowNodeManual {
+  /** 结构化编辑时由“向左侧插入节点”造成的列覆盖（列号）；缺省沿用自动分层。 */
+  col?: number
   /** 节点圆心（自由编辑摆放）；缺省沿用自动布局 */
   cx?: number
   cy?: number
@@ -1629,6 +1631,15 @@ export function computeFlowScene(flow: FlowDoc, meta: FlowSceneMeta = {}): FlowS
       n.col = c
       if (!colCells.has(c)) colCells.set(c, new Map())
       colCells.get(c)!.set(n.laneIndex, n)
+    }
+  }
+  // 结构化编辑插入列：在列宽/列位置计算前应用列号覆盖，让所有右侧节点真正让出新的一列。
+  if (manualNodes) {
+    for (const n of nodePreps) {
+      const mn = manualNodes[n.id]
+      if (mn && typeof mn === 'object' && isNum(mn.col)) {
+        n.col = Math.max(0, Math.round(mn.col as number))
+      }
     }
   }
   let colCount = 0

@@ -790,6 +790,7 @@ function manualEdge(e: DiagramEdit, id: string): FlowEdgeManual {
 
 function pruneNodeManual(mn: FlowNodeManual): FlowNodeManual | null {
   const out: FlowNodeManual = {}
+  if (typeof mn.col === 'number' && Number.isFinite(mn.col)) out.col = Math.max(0, Math.round(mn.col))
   if (typeof mn.cx === 'number' && Number.isFinite(mn.cx)) out.cx = round2(mn.cx)
   if (typeof mn.cy === 'number' && Number.isFinite(mn.cy)) out.cy = round2(mn.cy)
   if (typeof mn.labelDx === 'number' && Number.isFinite(mn.labelDx) && typeof mn.labelDy === 'number' && Number.isFinite(mn.labelDy)) {
@@ -1130,11 +1131,7 @@ function updateNodeDrag(d: Extract<FlowDragState, { kind: 'node' }>, event: Poin
       d.laneId = ''
       d.cy = d.origCy
     }
-    const sameLaneSlots = scene.value.nodes
-      .filter((item) => item.id !== node.id && item.laneId === d.laneId)
-      .map((item) => item.cx)
-      .sort((a, b) => a - b)
-    const snapSlots = [...sameLaneSlots, node.cx].sort((a, b) => a - b)
+    const snapSlots = scene.value.columns.map((column) => column.cx)
     let nearest = node.cx
     let nearestDistance = Number.POSITIVE_INFINITY
     for (const cx of snapSlots) {
@@ -1166,35 +1163,46 @@ function finishNodeDrag(d: Extract<FlowDragState, { kind: 'node' }>) {
   if (!node) return
   if (editMode.value === 'structured') {
     const laneChanged = Boolean(d.laneId) && d.laneId !== node.laneId
-    // 同一泳道内横向拖到其他节点左侧/右侧：按当前真实横坐标顺序重排，
-    // 被挤开的节点依次移动到相邻槽位，实现“自动挤进去”。
-    if (!laneChanged) {
-      const sameLaneNodes = scene.value.nodes
-        .filter((item) => item.laneId === node.laneId)
-        .sort((a, b) => a.cx - b.cx)
-      const without = sameLaneNodes.filter((item) => item.id !== node.id)
-      const oldIndex = sameLaneNodes.findIndex((item) => item.id === node.id)
-      let insertAt = 0
-      while (insertAt < without.length && d.pointerX > without[insertAt].cx) insertAt += 1
-      if (insertAt !== oldIndex) {
-        const centers = sameLaneNodes.map((item) => item.cx)
-        const nextOrder = [...without]
-        nextOrder.splice(insertAt, 0, node)
-        updateEdit((e) => {
-          for (let rank = 0; rank < nextOrder.length; rank += 1) {
-            const item = nextOrder[rank]
-            const center = centers[rank]
-            if (item.id === d.id) {
-              const mn = manualNode(e, d.id)
-              mn.cx = round2(center)
-              mn.cy = round2(d.cy)
-            } else if (Math.abs(item.cx - center) > 0.01) {
-              manualNode(e, item.id).cx = round2(center)
-            }
-          }
-        })
-        return
+    const columns = scene.value.columns
+    let insertion = 0
+    while (insertion < columns.length && d.pointerX > columns[insertion].cx) insertion += 1
+    const finalColumns = new Map<string, number>()
+    let columnChanged = false
+    if (insertion < node.col) {
+      // 向左插入一个“节点列”：目标列及其后的所有泳道节点全部右移一列，被拖节点占目标列。
+      columnChanged = true
+      for (const item of scene.value.nodes) {
+        finalColumns.set(item.id, item.id === d.id ? insertion : item.col >= insertion ? item.col + 1 : item.col)
       }
+    } else if (insertion - 1 > node.col) {
+      // 向右拖动时等价于把原列抽走，再插到新位置。
+      columnChanged = true
+      const targetCol = insertion - 1
+      for (const item of scene.value.nodes) {
+        let col = item.col
+        if (item.id === d.id) col = targetCol
+        else if (item.col > node.col && item.col < insertion) col = item.col - 1
+        finalColumns.set(item.id, col)
+      }
+    }
+    if (columnChanged) {
+      updateEdit((e) => {
+        for (const item of scene.value.nodes) {
+          const col = finalColumns.get(item.id)
+          if (col === undefined) continue
+          const mn = manualNode(e, item.id)
+          mn.col = col
+          // 列位置由布局引擎重算；清掉旧的像素级手动位置，避免盖住新的列排布。
+          delete mn.cx
+          delete mn.cy
+        }
+        if (laneChanged) {
+          const doc = withDoc(e)
+          const raw = doc.nodes!.find((n) => n.id === d.id)
+          if (raw) raw.laneId = d.laneId
+        }
+      })
+      return
     }
     const hasManualPos = Boolean(activeEdit.value?.manual?.nodes?.[d.id])
     if (!laneChanged && !hasManualPos) return
@@ -2068,9 +2076,9 @@ onBeforeUnmount(() => {
           <button type="button" class="flow-btn" :disabled="!editSel" title="删除选中的节点或连线（Delete）" @click="deleteEditSelection"><Trash2 :size="12" /><span>删除</span></button>
           <button type="button" class="flow-btn" :class="{ 'has-edits': hasEdits }" :disabled="!hasEdits" title="放弃本图全部手动编辑，恢复自动布局" @click="resetFlowEdits"><RotateCcw :size="12" /><span>还原</span></button>
           <span class="editbar-hint" :title="editMode === 'structured'
-            ? '拖拽节点：吸附目标泳道中线与目标节点槽位；左右拖过其他节点会自动挤入并重排 · 悬停节点从 + 端口拖出连线：两端实时模拟“光标所在边 +1 锚点”自动均分，松开吸附 · 拖拽起点/终点文字：沿圆环绕行并保持净空，接近正上/下/左/右轻微吸附 · 点选或悬停连线后拖拽段锚点：横线上下拖、竖线左右拖，对齐 4px 网格'
+            ? '拖拽节点：吸附目标泳道中线与目标列；向左插入时新建一个节点列，目标列及右侧所有泳道节点全部右移 · 悬停节点从 + 端口拖出连线：两端实时模拟“光标所在边 +1 锚点”自动均分，松开吸附 · 拖拽起点/终点文字：沿圆环绕行并保持净空，接近正上/下/左/右轻微吸附 · 点选或悬停连线后拖拽段锚点：横线上下拖、竖线左右拖，对齐 4px 网格'
             : '自由拖拽：节点任意摆放并跟随光标 · 连线端口随光标投影在边上 · 文字框任意移动 · 折线段锚点任意微调'">
-            {{ editMode === 'structured' ? '拖节点换泳道 / 左右拖过其他节点自动挤入重排 · 从 + 端口拖出连线自动均分锚点 · 拖文字绕圆吸附 · 拖折线段锚点按 4px 网格' : '节点 / 文字 / 连线端与折线段均可任意拖拽，不套用吸附规则' }}
+            {{ editMode === 'structured' ? '拖节点换泳道 / 向左拖到其他节点前会新增一列并把右侧所有节点右移 · 从 + 端口拖出连线自动均分锚点 · 拖文字绕圆吸附 · 拖折线段锚点按 4px 网格' : '节点 / 文字 / 连线端与折线段均可任意拖拽，不套用吸附规则' }}
             <em class="editbar-local">仅本机展示</em>
           </span>
         </div>

@@ -336,6 +336,20 @@ function addNode(kind: NodeKind) {
   editorMessage.value = ''
 }
 
+function insertNodeBeforeSelected(kind: NodeKind) {
+  const laneId = selectedNode.value?.laneId || lanes.value[0]?.id
+  if (!laneId) return
+  const index = selectedIndex.value >= 0 ? selectedIndex.value : nodes.value.length
+  const node: EditorNode = { id: uid('node'), name: kindOption(kind).defaultName, laneId, type: kind }
+  const next = [...nodes.value]
+  next.splice(index, 0, node)
+  nodes.value = next
+  selectedNodeId.value = node.id
+  selectedEdgeId.value = ''
+  connectFromId.value = ''
+  editorMessage.value = ''
+}
+
 function removeNode(id: string) {
   const index = nodes.value.findIndex((node) => node.id === id)
   if (index < 0) return
@@ -608,7 +622,7 @@ watch([lanes, nodes, edges], () => emit('change', flow.value), { deep: true })
 <template>
   <div class="swe">
     <div class="swe-toolbar">
-      <span class="swe-tool-label">添加</span>
+      <span class="swe-tool-label" title="添加到所有节点末尾">末尾添加</span>
       <button type="button" class="swe-palette" title="添加任务节点" @click="addNode('task')"><Plus :size="13" />任务</button>
       <button type="button" class="swe-palette" title="添加判断（网关）节点" @click="addNode('gateway')"><Plus :size="13" />判断</button>
       <button type="button" class="swe-palette is-start" title="添加起点" @click="addNode('start')"><Plus :size="13" />起点</button>
@@ -801,6 +815,19 @@ watch([lanes, nodes, edges], () => emit('change', flow.value), { deep: true })
         </div>
         <div v-if="selectedNode" class="swe-side-block">
           <div class="swe-side-head"><strong>选中节点</strong><span class="swe-muted">{{ kindOption(selectedNode.type).label }}</span></div>
+          <div class="swe-insert-block">
+            <span class="swe-insert-label">向左插入新节点（新增一列，后方节点全部右移）</span>
+            <div class="swe-move-row">
+              <button
+                v-for="option in NODE_KIND_OPTIONS.slice(0, 4)"
+                :key="`insert-before-${option.value}`"
+                type="button"
+                class="button swe-insert-btn"
+                :title="`在「${selectedNode.name || kindOption(selectedNode.type).defaultName}」左侧插入${option.label}，新节点独占一列并把已有后续节点右移`"
+                @click="insertNodeBeforeSelected(option.value)"
+              >＋ {{ option.value === 'gateway' ? '判断' : option.label }}</button>
+            </div>
+          </div>
           <label class="swe-field">
             <span>节点名称</span>
             <input v-model="selectedNode.name" maxlength="40" placeholder="输入节点名称" />
@@ -835,7 +862,7 @@ watch([lanes, nodes, edges], () => emit('change', flow.value), { deep: true })
             <button type="button" class="button swe-danger" @click="deleteSelection"><Trash2 :size="13" />删除连线</button>
           </div>
         </div>
-        <p class="swe-tip">滚轮缩放画布；在空白处按住拖动可平移画布。选中节点后点「连线」，再点画布中的目标节点即可创建连线；选中节点或连线可按 Delete 删除。拖动节点可调整所属泳道和顺序；“载入结构泳道图”会重置当前绘制内容。</p>
+        <p class="swe-tip">滚轮缩放画布；在空白处按住拖动可平移画布。选中节点后可在属性面板「向左插入新节点」，或直接把节点拖到其他节点左侧，后续节点会自动右移让位。选中节点后点「连线」，再点画布中的目标节点即可创建连线；选中节点或连线可按 Delete 删除。拖动节点可调整所属泳道和顺序；“载入结构泳道图”会重置当前绘制内容。</p>
       </aside>
     </div>
   </div>
@@ -899,6 +926,9 @@ watch([lanes, nodes, edges], () => emit('change', flow.value), { deep: true })
 .swe-field input, .swe-field select { width: 100%; min-height: 29px; padding: 3px 7px; border: 1px solid #dbe2eb; border-radius: 5px; background: #fff; font-size: 12.5px; color: #2e3a49; }
 .swe-move-row { display: flex; flex-wrap: wrap; gap: 5px; }
 .swe-move-row .button { min-height: 27px; padding: 3px 7px; font-size: 12px; }
+.swe-insert-block { display: grid; gap: 5px; padding: 6px 7px; border: 1px dashed #cfdce9; border-radius: 6px; background: #f5f9fd; }
+.swe-insert-label { color: #587693; font-size: 11px; line-height: 1.55; }
+.swe-insert-btn { border-color: #c8d8e8; background: #fff; color: #365c82; }
 .swe-danger { color: #a42a2a; }
 .swe-muted { color: var(--muted); font-size: 11.5px; }
 .swe-tip { margin: 0; color: #7f8b9d; font-size: 11.5px; line-height: 1.7; }
