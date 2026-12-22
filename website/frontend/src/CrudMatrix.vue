@@ -65,8 +65,10 @@ const domains = computed(() => {
 const suggestedDomain = computed(() => {
   const list = domains.value
   if (!list.length) return ''
-  const compact = list.filter(item => item.tasks <= 24 && item.rows <= 18)
-  return (compact.length ? compact : list).reduce((best, item) => item.marks > best.marks ? item : best).name
+  const compact = list.filter(item => item.marks > 0 && item.tasks <= 60 && item.rows > 0 && item.rows <= 20)
+  const withMarks = list.filter(item => item.marks > 0)
+  const pool = compact.length ? compact : withMarks.length ? withMarks : list
+  return pool.reduce((best, item) => item.marks > best.marks || (item.marks === best.marks && item.tasks < best.tasks) ? item : best).name
 })
 
 const orderCompare = (a: string, b: string) => a.localeCompare(b, 'zh', { numeric: true, sensitivity: 'base' })

@@ -147,6 +147,22 @@ class EntityWorkspaceController {
                 parent.put(source.id(), target);
             }
         }
+        Map<String, CoreData.Asset> domains = new HashMap<>();
+        for (CoreData.Asset node : nodes) {
+            if (!"DOMAIN".equals(node.type())) continue;
+            domains.put(node.code().strip().toUpperCase(Locale.ROOT), node);
+            domains.put(node.name().strip(), node);
+        }
+        for (CoreData.Asset node : nodes) {
+            if (!"PROCESS".equals(node.type()) || parent.containsKey(node.id())) continue;
+            for (String key : List.of("domainCode", "domainName", "businessDomain")) {
+                String value = text(node.attributes(), key);
+                if (value.isBlank()) continue;
+                CoreData.Asset domain = domains.get(value.toUpperCase(Locale.ROOT));
+                if (domain == null) domain = domains.get(value);
+                if (domain != null) { parent.put(node.id(), domain); break; }
+            }
+        }
         List<CrudEntity> entities = new ArrayList<>();
         List<CrudTask> tasks = new ArrayList<>();
         for (CoreData.Asset node : nodes) {

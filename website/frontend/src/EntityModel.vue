@@ -359,7 +359,6 @@ async function loadWorkspace(force = false) {
     error.value = ''
     syncSelectionFromRoute()
     if (!selectedEntity.value) autoSelectRelationEntity()
-    void loadRelations(false)
     return
   }
   loading.value = true
@@ -372,7 +371,7 @@ async function loadWorkspace(force = false) {
     loading.value = false
     syncSelectionFromRoute()
     if (!selectedEntity.value) autoSelectRelationEntity()
-    void loadRelations(force)
+    if (force) void loadRelations(true)
   } catch (failure) {
     if (sequence !== loadSequence || controller.signal.aborted) return
     error.value = errorText(failure)
@@ -529,7 +528,10 @@ watch(
   },
 )
 
-onMounted(() => { void loadWorkspace(false) })
+onMounted(() => {
+  void loadWorkspace(false)
+  void loadRelations(false)
+})
 onBeforeUnmount(() => {
   loadSequence += 1
   relationSequence += 1
