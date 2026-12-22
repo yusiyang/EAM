@@ -19,34 +19,119 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      - name: Notify pipeline start
+        env:
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_CHAT_ID: ${{ secrets.FEISHU_CHAT_ID }}
+        run: python3 deploy/feishu-notify.py --event start
+
+      - name: Notify environment start
+        env:
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_CHAT_ID: ${{ secrets.FEISHU_CHAT_ID }}
+        run: python3 deploy/feishu-notify.py --event stage-start --stage "环境准备" --key prepare
+
       - uses: actions/checkout@v4
+        id: checkout
 
       - uses: actions/setup-java@v4
+        id: java
         with:
           distribution: temurin
           java-version: '21'
           cache: maven
           cache-dependency-path: website/backend/pom.xml
 
-      - name: Backend tests
-        run: mvn -B -f website/backend/pom.xml test
-
-      - name: Package backend
-        run: mvn -B -f website/backend/pom.xml package -DskipTests
-
       - uses: actions/setup-node@v4
+        id: node
         with:
           node-version: '24'
           cache: npm
           cache-dependency-path: website/frontend/package-lock.json
 
+      - name: Notify environment result
+        if: always()
+        env:
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_CHAT_ID: ${{ secrets.FEISHU_CHAT_ID }}
+          OUTCOME: ${{ (steps.checkout.outcome == 'success' && steps.java.outcome == 'success' && steps.node.outcome == 'success') && 'success' || 'failure' }}
+        run: python3 deploy/feishu-notify.py --event stage-result --stage "环境准备" --key prepare --outcome "$OUTCOME"
+
+      - name: Notify backend tests start
+        env:
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_CHAT_ID: ${{ secrets.FEISHU_CHAT_ID }}
+        run: python3 deploy/feishu-notify.py --event stage-start --stage "后端测试" --key backend-test
+
+      - name: Backend tests
+        id: backend_test
+        run: mvn -B -f website/backend/pom.xml test
+
+      - name: Notify backend tests result
+        if: always() && steps.backend_test.outcome != 'skipped'
+        env:
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_CHAT_ID: ${{ secrets.FEISHU_CHAT_ID }}
+          OUTCOME: ${{ steps.backend_test.outcome }}
+        run: python3 deploy/feishu-notify.py --event stage-result --stage "后端测试" --key backend-test --outcome "$OUTCOME"
+
+      - name: Notify backend package start
+        env:
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_CHAT_ID: ${{ secrets.FEISHU_CHAT_ID }}
+        run: python3 deploy/feishu-notify.py --event stage-start --stage "后端打包" --key backend-package
+
+      - name: Package backend
+        id: backend_package
+        run: mvn -B -f website/backend/pom.xml package -DskipTests
+
+      - name: Notify backend package result
+        if: always() && steps.backend_package.outcome != 'skipped'
+        env:
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_CHAT_ID: ${{ secrets.FEISHU_CHAT_ID }}
+          OUTCOME: ${{ steps.backend_package.outcome }}
+        run: python3 deploy/feishu-notify.py --event stage-result --stage "后端打包" --key backend-package --outcome "$OUTCOME"
+
+      - name: Notify frontend build start
+        env:
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_CHAT_ID: ${{ secrets.FEISHU_CHAT_ID }}
+        run: python3 deploy/feishu-notify.py --event stage-start --stage "前端构建" --key frontend-build
+
       - name: Build frontend
+        id: frontend_build
         working-directory: website/frontend
         run: |
           npm ci
           npm run build
 
+      - name: Notify frontend build result
+        if: always() && steps.frontend_build.outcome != 'skipped'
+        env:
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_CHAT_ID: ${{ secrets.FEISHU_CHAT_ID }}
+          OUTCOME: ${{ steps.frontend_build.outcome }}
+        run: python3 deploy/feishu-notify.py --event stage-result --stage "前端构建" --key frontend-build --outcome "$OUTCOME"
+
+      - name: Notify SSH deploy start
+        env:
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_CHAT_ID: ${{ secrets.FEISHU_CHAT_ID }}
+        run: python3 deploy/feishu-notify.py --event stage-start --stage "SSH 发布上线" --key deploy
+
       - name: Deploy over SSH
+        id: deploy
         env:
           EAM_SSH_PRIVATE_KEY: ${{ secrets.EAM_SSH_PRIVATE_KEY }}
           EAM_REVISION: ${{ github.sha }}
@@ -59,3 +144,21 @@ jobs:
           printf '%s\n' "$EAM_SSH_PRIVATE_KEY" > "$HOME/.ssh/eam_deploy"
           chmod 600 "$HOME/.ssh/eam_deploy"
           bash deploy/ssh-deploy.sh
+
+      - name: Notify SSH deploy result
+        if: always() && steps.deploy.outcome != 'skipped'
+        env:
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_CHAT_ID: ${{ secrets.FEISHU_CHAT_ID }}
+          OUTCOME: ${{ steps.deploy.outcome }}
+        run: python3 deploy/feishu-notify.py --event stage-result --stage "SSH 发布上线" --key deploy --outcome "$OUTCOME"
+
+      - name: Notify pipeline finish
+        if: always()
+        env:
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_CHAT_ID: ${{ secrets.FEISHU_CHAT_ID }}
+          OUTCOME: ${{ job.status }}
+        run: python3 deploy/feishu-notify.py --event finish --outcome "$OUTCOME"
