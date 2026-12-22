@@ -54,6 +54,7 @@ const displayMode = ref<DisplayMode>('atlas')
 const ledgerRef = ref<InstanceType<typeof BusinessMap> | null>(null)
 const canEdit = computed(() => props.editor && !props.historical)
 const activeTopic = ref('')
+const expandedTopics = ref<string[]>([])
 const selectedId = ref('')
 const query = ref('')
 const treemapMetric = ref<TreemapMetric>('objects')
@@ -271,6 +272,36 @@ function openTopic(name: string) {
   topicPage.value = 1
   previewOpen.value = false
   topicPreviewOpen.value = false
+  expandTopic(name)
+}
+
+function isTopicExpanded(name: string): boolean {
+  return expandedTopics.value.includes(name)
+}
+
+function expandTopic(name: string) {
+  if (!expandedTopics.value.includes(name)) expandedTopics.value = [...expandedTopics.value, name]
+}
+
+function collapseTopic(name: string) {
+  expandedTopics.value = expandedTopics.value.filter((item) => item !== name)
+}
+
+function expandAllTopics() {
+  expandedTopics.value = topics.value.map((topic) => topic.name)
+}
+
+function collapseAllTopics() {
+  expandedTopics.value = []
+}
+
+function onDirectoryTopicClick(name: string) {
+  if (activeTopic.value === name) {
+    if (isTopicExpanded(name)) collapseTopic(name)
+    else expandTopic(name)
+    return
+  }
+  openTopic(name)
 }
 
 function openTopicPreview(name: string) {
@@ -351,6 +382,7 @@ function exportAtlasObjects() {
 
 function openSearchObject(object: Asset) {
   activeTopic.value = objectSubject(object)
+  expandTopic(objectSubject(object))
   selectedId.value = String(object.id)
   query.value = ''
   topicPage.value = 1
@@ -547,6 +579,10 @@ watch(
       topicPreviewOpen.value = false
       topicPreviewName.value = ''
     }
+    const topicNames = new Set(atlas.value.topics.map((topic) => topic.name))
+    if (expandedTopics.value.some((name) => !topicNames.has(name))) {
+      expandedTopics.value = expandedTopics.value.filter((name) => topicNames.has(name))
+    }
     if (activeTopic.value && !atlas.value.topics.some((topic) => topic.name === activeTopic.value)) activeTopic.value = ''
   },
 )
@@ -622,6 +658,10 @@ watch(
             <strong>业务对象目录</strong>
             <span class="bo-side-total">{{ objects.length }} 个对象</span>
           </div>
+          <div class="bo-side-tools">
+            <button type="button" class="link" @click="expandAllTopics">全部展开</button>
+            <button type="button" class="link" @click="collapseAllTopics">全部折叠</button>
+          </div>
         </header>
         <label class="bo-search">
           <Search :size="15" aria-hidden="true" />
@@ -664,17 +704,17 @@ watch(
                 type="button"
                 class="bo-dir-topic"
                 :class="{ 'is-active': activeTopic === topic.name }"
-                :aria-expanded="activeTopic === topic.name"
-                @click="requestTopic(topic.name)"
+                :aria-expanded="isTopicExpanded(topic.name)"
+                @click="onDirectoryTopicClick(topic.name)"
               >
                 <span class="bo-dir-dot" :style="{ background: toneOf(topic.name).main }" aria-hidden="true"></span>
                 <span class="bo-dir-topic-name">{{ topic.name }}</span>
                 <small>{{ entitiesReady ? `${topic.entityCount} 实体` : '实体加载中' }}</small>
                 <b>{{ topic.objects.length }}</b>
-                <ChevronDown v-if="activeTopic === topic.name" :size="13" aria-hidden="true" />
+                <ChevronDown v-if="isTopicExpanded(topic.name)" :size="13" aria-hidden="true" />
                 <ChevronRight v-else :size="13" aria-hidden="true" />
               </button>
-              <div v-if="activeTopic === topic.name" class="bo-dir-children">
+              <div v-if="isTopicExpanded(topic.name)" class="bo-dir-children">
                 <button
                   v-for="object in topic.objectsByName"
                   :key="object.id"
@@ -1118,8 +1158,11 @@ watch(
 
 .bo-layout { display: grid; grid-template-columns: 294px minmax(0, 1fr); gap: 14px; align-items: start; min-width: 0; }
 .bo-side { position: sticky; top: 72px; max-height: calc(100vh - 86px); overflow: hidden; min-width: 0; }
-.bo-side-head { padding: 13px 14px 8px; }
+.bo-side-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 3px 8px; padding: 13px 14px 8px; }
 .bo-side-head strong { font-size: 13.5px; color: #27394d; }
+.bo-side-tools { display: inline-flex; align-items: center; gap: 8px; }
+.bo-side-tools .link { padding: 0; color: #8c6c49; font-size: 11px; white-space: nowrap; }
+.bo-side-tools .link:hover { color: var(--action); }
 .bo-side-total { margin-left: 7px; color: #8997a8; font-size: 11.5px; }
 .bo-search { display: flex; align-items: center; gap: 6px; margin: 0 10px 8px; padding: 0 8px; border: 1px solid #dce4ed; border-radius: 8px; background: #fff; transition: border-color 0.18s ease, box-shadow 0.18s ease; }
 .bo-search:focus-within { border-color: #adc3da; box-shadow: 0 0 0 2px rgba(75, 123, 181, 0.1); }
