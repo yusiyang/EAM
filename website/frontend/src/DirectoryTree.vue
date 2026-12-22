@@ -47,6 +47,8 @@ const props = withDefaults(
     canAdd?: (a: Asset) => boolean
     canDrag?: (a: Asset) => boolean
     readonly?: (a: Asset) => boolean
+    /** 是否显示“全部”重置入口（仅在父级监听了 all 事件时开启）。 */
+    showAll?: boolean
   }>(),
   {
     rows: () => [],
@@ -58,6 +60,7 @@ const props = withDefaults(
     searchPlaceholder: '查找名称或编码',
     addLabel: '新增下级',
     virtualThreshold: 80,
+    showAll: false,
   },
 )
 
@@ -626,7 +629,7 @@ function onDropTop() {
         <span class="dir-count">{{ total }} 个节点</span>
       </div>
       <div class="dir-tools">
-        <button type="button" class="link" @click="emit('all')">全部</button>
+        <button v-if="showAll" type="button" class="link" @click="emit('all')">全部</button>
         <button type="button" class="link" @click="expandAll">全部展开</button>
         <button type="button" class="link" @click="collapseAll">全部折叠</button>
       </div>

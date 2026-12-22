@@ -782,6 +782,7 @@ const showForm = computed(() => !inline.value && !!active.value && ['CAPABILITY'
   >
   <div class="layout business-layout">
     <DirectoryTree
+      show-all
       class="tree-panel"
       :title="treeDirTitle"
       :rows="hierarchyRows"

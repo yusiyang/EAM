@@ -1141,6 +1141,7 @@ onBeforeUnmount(() => {
     <div v-if="view === 'tree'" class="product-layout">
       <DirectoryTree
         ref="dirTree"
+        show-all
         class="tree-panel"
         title="产品目录"
         :rows="dirRows"
