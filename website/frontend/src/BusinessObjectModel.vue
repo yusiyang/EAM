@@ -318,8 +318,11 @@ function openObject(object: Asset) {
 async function runInLedger(action: (ledger: InstanceType<typeof BusinessMap>) => void) {
   topicPreviewOpen.value = false
   displayMode.value = 'ledger'
-  await nextTick()
-  await nextTick()
+  // 图谱/台账切换使用 out-in 过渡，等台账挂载完成后再打开对应操作。
+  for (let attempt = 0; attempt < 40 && !ledgerRef.value; attempt += 1) {
+    await nextTick()
+    if (!ledgerRef.value) await new Promise((resolve) => window.setTimeout(resolve, 25))
+  }
   if (ledgerRef.value) action(ledgerRef.value)
 }
 
@@ -345,6 +348,14 @@ function retireObjectInLedger(object: Asset) {
 
 function exportAtlasObjects() {
   saveJson('业务对象清单', objects.value)
+}
+
+function exportObjects() {
+  if (displayMode.value === 'ledger' && ledgerRef.value) {
+    void ledgerRef.value.exportBusinessObjects()
+    return
+  }
+  exportAtlasObjects()
 }
 
 function openSearchObject(object: Asset) {
@@ -553,43 +564,44 @@ watch(
 <template>
   <div class="bo-model">
     <div class="bo-modebar">
-      <div class="segmented bo-modes" role="group" aria-label="业务对象展示方式">
-        <button type="button" :aria-pressed="displayMode === 'atlas'" @click="displayMode = 'atlas'">
-          <Network :size="14" aria-hidden="true" />全景图谱
+      <div class="bo-modebar-left">
+        <div class="segmented bo-modes" role="group" aria-label="业务对象展示方式">
+          <button type="button" :aria-pressed="displayMode === 'atlas'" @click="displayMode = 'atlas'">
+            <Network :size="14" aria-hidden="true" />全景图谱
+          </button>
+          <button type="button" :aria-pressed="displayMode === 'ledger'" @click="displayMode = 'ledger'">
+            <ListTree :size="14" aria-hidden="true" />对象台账
+          </button>
+        </div>
+        <span v-if="historical" class="bo-history-tag">历史基线 · 只读</span>
+      </div>
+      <div v-if="objects.length" class="bo-actions" role="group" aria-label="业务对象维护">
+        <button
+          type="button"
+          class="button primary bo-action-create"
+          :disabled="!canEdit"
+          :title="canEdit ? '新增业务对象，保存草稿并进入评审流程' : historical ? '历史基线只读' : '当前角色只读'"
+          @click="createObjectInLedger"
+        >
+          <Plus :size="14" aria-hidden="true" />新增业务对象
         </button>
-        <button type="button" :aria-pressed="displayMode === 'ledger'" @click="displayMode = 'ledger'">
-          <ListTree :size="14" aria-hidden="true" />对象台账
+        <button
+          type="button"
+          class="button"
+          :disabled="!canEdit"
+          :title="canEdit ? '从已发布模板新建业务对象' : historical ? '历史基线只读' : '当前角色只读'"
+          @click="templatesInLedger"
+        >
+          <ListTree :size="14" aria-hidden="true" />从模板新建
+        </button>
+        <RouterLink v-if="canEdit" class="button" to="/imports"><Upload :size="14" aria-hidden="true" />导入清单</RouterLink>
+        <button v-else type="button" class="button" disabled :title="historical ? '历史基线只读' : '当前角色只读'">
+          <Upload :size="14" aria-hidden="true" />导入清单
+        </button>
+        <button type="button" class="button" @click="exportObjects">
+          <Download :size="14" aria-hidden="true" />导出清单
         </button>
       </div>
-      <span v-if="historical" class="bo-history-tag">历史基线 · 只读</span>
-    </div>
-
-    <div v-if="displayMode === 'atlas' && objects.length" class="bo-actions">
-      <button
-        type="button"
-        class="button primary bo-action-create"
-        :disabled="!canEdit"
-        :title="canEdit ? '新增业务对象，保存草稿并进入评审流程' : historical ? '历史基线只读' : '当前角色只读'"
-        @click="createObjectInLedger"
-      >
-        <Plus :size="14" aria-hidden="true" />新增业务对象
-      </button>
-      <button
-        type="button"
-        class="button"
-        :disabled="!canEdit"
-        :title="canEdit ? '从已发布模板新建业务对象' : historical ? '历史基线只读' : '当前角色只读'"
-        @click="templatesInLedger"
-      >
-        <ListTree :size="14" aria-hidden="true" />从模板新建
-      </button>
-      <RouterLink v-if="canEdit" class="button" to="/imports"><Upload :size="14" aria-hidden="true" />导入清单</RouterLink>
-      <button v-else type="button" class="button" disabled :title="historical ? '历史基线只读' : '当前角色只读'">
-        <Upload :size="14" aria-hidden="true" />导入清单
-      </button>
-      <button type="button" class="button" @click="exportAtlasObjects">
-        <Download :size="14" aria-hidden="true" />导出清单 · {{ objects.length }}
-      </button>
     </div>
 
     <div v-if="loadingObjects && !objects.length" class="bo-loading" role="status" aria-live="polite">
@@ -602,18 +614,19 @@ watch(
       <button type="button" class="link" @click="retryLoad">重试</button>
     </div>
     <template v-else>
-      <BusinessMap
-        v-if="displayMode === 'ledger'"
-        ref="ledgerRef"
-        key="bo-ledger"
-        :graph="ledgerGraph"
-        :types="types"
-        :editor="editor"
-        :historical="historical"
-        :relations="false"
-      />
-
-      <div v-else class="bo-layout">
+      <Transition name="bo-view" mode="out-in">
+        <div v-if="displayMode === 'ledger'" key="ledger" class="bo-ledger-view">
+          <BusinessMap
+            ref="ledgerRef"
+            :graph="ledgerGraph"
+            :types="types"
+            :editor="editor"
+            :historical="historical"
+            :relations="false"
+            hide-toolbar
+          />
+        </div>
+        <div v-else key="atlas" class="bo-layout">
       <aside class="bo-side panel" aria-label="业务对象目录">
         <header class="bo-side-head">
           <div>
@@ -959,6 +972,7 @@ watch(
         </Transition>
       </main>
     </div>
+      </Transition>
     </template>
 
     <el-drawer
@@ -1029,6 +1043,10 @@ watch(
 .bo-swap-enter-active, .bo-swap-leave-active { transition: opacity 0.18s ease, transform 0.18s ease; }
 .bo-swap-enter-from { opacity: 0; transform: translateY(7px); }
 .bo-swap-leave-to { opacity: 0; transform: translateY(-4px); }
+.bo-view-enter-active { transition: opacity 0.2s ease, transform 0.2s cubic-bezier(0.22, 0.61, 0.36, 1); }
+.bo-view-leave-active { transition: opacity 0.15s ease, transform 0.15s ease; }
+.bo-view-enter-from { opacity: 0; transform: translateY(6px); }
+.bo-view-leave-to { opacity: 0; transform: translateY(-4px); }
 .bo-page-enter-active, .bo-page-leave-active { transition: opacity 0.16s ease, transform 0.16s ease; }
 .bo-page-enter-from { opacity: 0; transform: translateY(5px); }
 .bo-page-leave-to { opacity: 0; transform: translateY(-3px); }
@@ -1046,9 +1064,10 @@ watch(
 .bo-loading-map i:first-child { grid-column: span 2; }
 .bo-loading-note { margin: 0; color: #929fb0; font-size: 11px; }
 .bo-load-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.bo-modebar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 30px; }
+.bo-modebar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; min-height: 30px; }
+.bo-modebar-left { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .bo-modes button { display: inline-flex; align-items: center; gap: 5px; }
-.bo-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.bo-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-left: auto; }
 .bo-actions .button { min-height: 31px; padding: 4px 10px; font-size: 12px; }
 .bo-actions .button:disabled, .bo-detail-actions .button:disabled { opacity: 0.55; cursor: not-allowed; }
 .bo-actions-note { margin-left: auto; color: #8e9bac; font-size: 10.5px; line-height: 1.6; }
@@ -1056,7 +1075,9 @@ watch(
 .bo-source-note svg { flex: none; }
 .bo-history-tag { padding: 1px 7px; border-radius: 999px; background: #fff7e6; color: #9a6a1c; font-size: 11px; }
 
-.bo-layout { display: grid; grid-template-columns: 294px minmax(0, 1fr); gap: 14px; align-items: start; min-width: 0; }
+.bo-layout { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 14px; align-items: start; min-width: 0; }
+.bo-ledger-view { min-width: 0; }
+.bo-ledger-view :deep(.layout.business-layout) { grid-template-columns: 320px minmax(0, 1fr); gap: 14px; }
 .bo-side { position: sticky; top: 72px; max-height: calc(100vh - 86px); overflow: hidden; min-width: 0; }
 .bo-side-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 3px 8px; padding: 13px 14px 8px; }
 .bo-side-head strong { font-size: 13.5px; color: #27394d; }
@@ -1335,11 +1356,15 @@ watch(
 
 @media (max-width: 1180px) {
   .bo-layout { grid-template-columns: 250px minmax(0, 1fr); }
+  .bo-ledger-view :deep(.layout.business-layout) { grid-template-columns: 250px minmax(0, 1fr); }
   .bo-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bo-overview-cols { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 900px) {
   .bo-layout { grid-template-columns: minmax(0, 1fr); }
+  .bo-ledger-view :deep(.layout.business-layout) { grid-template-columns: minmax(0, 1fr); }
+  .bo-ledger-view :deep(.tree-panel) { position: static; max-height: 300px; }
+  .bo-ledger-view :deep(.tree) { max-height: 280px; }
   .bo-side { position: static; max-height: 48vh; }
   .bo-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bo-object-grid { grid-template-columns: minmax(0, 1fr); }

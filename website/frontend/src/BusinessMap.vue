@@ -22,6 +22,7 @@ const props = defineProps<{
   editor: boolean
   historical: boolean
   relations: boolean
+  hideToolbar?: boolean
 }>()
 const route = useRoute(),
   router = useRouter(),
@@ -731,6 +732,7 @@ defineExpose({
     retire.value = true
   },
   openTemplates: () => { templates.value = true },
+  exportBusinessObjects: () => exportList(),
 })
 </script>
 <template>
@@ -748,7 +750,7 @@ defineExpose({
       {{ m === '未分类' ? m : m + '分类' }}
     </button>
   </div>
-  <div class="button-row">
+  <div v-if="!hideToolbar" class="button-row">
     <div v-if="overviewItems.length" class="model-overview" aria-live="polite">
       <template v-for="(item, index) in overviewItems" :key="item.label">
         <span v-if="index" class="mo-sep" aria-hidden="true">·</span>
@@ -804,7 +806,7 @@ defineExpose({
       :meta="dirMeta"
       :can-add="canAdd"
       :can-drag="treeCanDrag"
-      :hint="treeDirHint"
+      :hint="hideToolbar ? '' : treeDirHint"
       :add-label="'新增下级' + label(kind)"
       :empty-text="'当前暂无' + label(kind) + '目录数据。'"
       search-placeholder="查找名称或编码"
