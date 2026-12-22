@@ -59,6 +59,8 @@ const entityPage = ref(1)
 const entityPageSize = ref(12)
 const previewOpen = ref(false)
 const previewObjectId = ref('')
+const topicPreviewOpen = ref(false)
+const topicPreviewName = ref('')
 
 const rawObjects = shallowRef<Asset[]>([])
 const rawEntities = shallowRef<Asset[]>([])
@@ -128,6 +130,19 @@ const previewEntities = computed(() => {
   return [...(atlas.value.entitiesByObject.get(String(object.id)) || [])].sort((a, b) =>
     String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN'),
   )
+})
+const topicPreviewData = computed(() => topicByName.value.get(topicPreviewName.value) || null)
+const topicPreviewTopObjects = computed(() => {
+  const topic = topicPreviewData.value
+  if (!topic) return []
+  return [...topic.objects]
+    .sort((a, b) => entityCountOf(atlas.value, b.id) - entityCountOf(atlas.value, a.id) || String(a.name).localeCompare(String(b.name), 'zh-CN'))
+    .slice(0, 6)
+})
+const topicPreviewShare = computed(() => {
+  const topic = topicPreviewData.value
+  if (!topic || !objects.value.length) return '0'
+  return ((topic.objects.length / objects.value.length) * 100).toFixed(0)
 })
 const mainStateKey = computed(() => {
   if (selectedObject.value) return `detail:${selectedObject.value.id}`
@@ -246,6 +261,7 @@ function openAll() {
   query.value = ''
   topicPage.value = 1
   previewOpen.value = false
+  topicPreviewOpen.value = false
 }
 
 function openTopic(name: string) {
@@ -254,6 +270,30 @@ function openTopic(name: string) {
   query.value = ''
   topicPage.value = 1
   previewOpen.value = false
+  topicPreviewOpen.value = false
+}
+
+function openTopicPreview(name: string) {
+  topicPreviewName.value = name
+  topicPreviewOpen.value = true
+}
+
+function requestTopic(name: string) {
+  if (activeTopic.value === name) {
+    openTopic(name)
+    return
+  }
+  openTopicPreview(name)
+}
+
+function closeTopicPreview() {
+  topicPreviewOpen.value = false
+}
+
+function goFromTopicPreview() {
+  const name = topicPreviewName.value
+  if (!topicPreviewData.value) return
+  openTopic(name)
 }
 
 function openObject(object: Asset) {
@@ -282,6 +322,7 @@ function openSearchObject(object: Asset) {
   query.value = ''
   topicPage.value = 1
   previewOpen.value = false
+  topicPreviewOpen.value = false
 }
 
 function backFromDetail() {
@@ -431,6 +472,10 @@ watch(
       previewOpen.value = false
       previewObjectId.value = ''
     }
+    if (topicPreviewName.value && !atlas.value.topics.some((topic) => topic.name === topicPreviewName.value)) {
+      topicPreviewOpen.value = false
+      topicPreviewName.value = ''
+    }
     if (activeTopic.value && !atlas.value.topics.some((topic) => topic.name === activeTopic.value)) activeTopic.value = ''
   },
 )
@@ -531,7 +576,7 @@ watch(
                 class="bo-dir-topic"
                 :class="{ 'is-active': activeTopic === topic.name }"
                 :aria-expanded="activeTopic === topic.name"
-                @click="openTopic(topic.name)"
+                @click="requestTopic(topic.name)"
               >
                 <span class="bo-dir-dot" :style="{ background: toneOf(topic.name).main }" aria-hidden="true"></span>
                 <span class="bo-dir-topic-name">{{ topic.name }}</span>
@@ -761,7 +806,7 @@ watch(
                 :class="item.tier"
                 :style="bentoStyle(item)"
                 :title="bentoTitle(item.topic)"
-                @click="openTopic(item.topic.name)"
+                @click="requestTopic(item.topic.name)"
               >
                 <span class="bo-tm-name">{{ item.topic.name }}</span>
                 <span class="bo-tm-count"><b>{{ bentoPrimaryCount(item.topic) }}</b><span>{{ bentoPrimaryUnit() }}</span></span>
@@ -888,6 +933,74 @@ watch(
             <button type="button" class="button bo-peek-cancel" @click="closePreview">取消</button>
             <button type="button" class="button primary bo-peek-go" @click="goFromPreview">
               <ArrowRight :size="14" aria-hidden="true" />跳转到对象详情
+            </button>
+          </div>
+        </footer>
+      </div>
+    </el-drawer>
+
+    <el-drawer
+      v-model="topicPreviewOpen"
+      :with-header="false"
+      :title="topicPreviewData ? `${topicPreviewData.name} · 主题概览` : '主题概览'"
+      size="min(520px, 94vw)"
+      class="bo-peek-drawer"
+      modal-class="bo-peek-overlay"
+      body-class="bo-peek-host"
+    >
+      <div v-if="topicPreviewData" class="bo-peek is-topic" :style="topicStyle(topicPreviewData.name)">
+        <header class="bo-peek-head">
+          <div class="bo-peek-head-top">
+            <nav class="bo-peek-crumbs" aria-label="主题预览">
+              <span>全部主题</span><span class="bo-peek-sep" aria-hidden="true">›</span><span class="bo-peek-cur">{{ topicPreviewData.name }}</span>
+            </nav>
+            <button type="button" class="bo-peek-close" aria-label="关闭主题概览" title="关闭" @click="closeTopicPreview">
+              <X :size="16" aria-hidden="true" />
+            </button>
+          </div>
+          <h3>{{ topicPreviewData.name }}</h3>
+          <div class="bo-peek-meta">
+            <span class="bo-peek-badge">业务对象主题</span>
+            <span>占全部对象的 {{ topicPreviewShare }}%</span>
+          </div>
+        </header>
+
+        <div class="bo-peek-scroll">
+          <section class="bo-peek-purpose">
+            <span>概览</span>
+            <p>源清单中以「{{ topicPreviewData.name }}」为主题的 {{ topicPreviewData.objects.length }} 个业务对象，{{ entitiesReady ? `共关联 ${topicPreviewData.entityCount} 个实体。` : '正在补充关联实体数据…' }}</p>
+          </section>
+          <div class="bo-topic-peek-stats">
+            <div><b>{{ topicPreviewData.objects.length }}</b><span>业务对象</span></div>
+            <div><b>{{ entitiesReady ? topicPreviewData.entityCount : '…' }}</b><span>关联实体</span></div>
+            <div><b>{{ entitiesReady ? topicAverage(topicPreviewData) : '…' }}</b><span>平均每个对象</span></div>
+          </div>
+          <section class="bo-peek-sec">
+            <h4><span class="bo-prose-mark is-teal" aria-hidden="true"></span>主题覆盖</h4>
+            <div class="bo-topic-share" aria-hidden="true"><i :style="{ width: `${topicPreviewShare}%`, background: toneOf(topicPreviewData.name).main }"></i></div>
+            <p class="bo-peek-muted">业务对象数量占全部 {{ objects.length }} 个对象的 {{ topicPreviewShare }}%。</p>
+          </section>
+          <section class="bo-peek-sec">
+            <h4><span class="bo-prose-mark" aria-hidden="true"></span>代表性业务对象 <small>{{ entitiesReady ? '按关联实体数取前' : '示例' }} {{ topicPreviewTopObjects.length }} 个</small></h4>
+            <div class="bo-peek-entities">
+              <span v-for="object in topicPreviewTopObjects" :key="object.id">{{ object.name }}</span>
+            </div>
+          </section>
+          <section class="bo-peek-sec">
+            <h4><span class="bo-prose-mark is-warm" aria-hidden="true"></span>源清单操作标记</h4>
+            <div class="bo-topic-peek-actions">
+              <span v-for="item in topicPreviewData.actionCounts" :key="item.name"><b>{{ item.count }}</b>{{ item.name }}</span>
+            </div>
+          </section>
+          <p class="bo-peek-note">这里仅做主题概览。跳转后将进入该主题下的业务对象清单，可继续打开单个对象预览。</p>
+        </div>
+
+        <footer class="bo-peek-foot">
+          <span class="bo-peek-foot-note">先确认主题方向和数量，再跳转到主题清单。</span>
+          <div class="bo-peek-actions">
+            <button type="button" class="button bo-peek-cancel" @click="closeTopicPreview">取消</button>
+            <button type="button" class="button primary bo-peek-go" @click="goFromTopicPreview">
+              <ArrowRight :size="14" aria-hidden="true" />跳转到主题清单
             </button>
           </div>
         </footer>
@@ -1155,6 +1268,15 @@ watch(
 .bo-peek-entities { display: flex; flex-wrap: wrap; gap: 5px; }
 .bo-peek-entities > span { display: inline-flex; max-width: 100%; padding: 2px 7px; border-radius: 5px; background: #f1f6fb; color: #45627f; font-size: 11px; line-height: 1.65; overflow-wrap: anywhere; }
 .bo-peek-entities > span.is-more { background: #f4f1ea; color: #8d6838; }
+.bo-topic-peek-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.bo-topic-peek-stats > div { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 10px 8px; border: 1px solid #e3e9f1; border-radius: 9px; background: #fff; }
+.bo-topic-peek-stats b { color: #263d55; font-size: 21px; line-height: 1.3; font-variant-numeric: tabular-nums; }
+.bo-topic-peek-stats span { color: #8392a4; font-size: 10.5px; }
+.bo-topic-share { height: 8px; margin: 2px 0 7px; overflow: hidden; border-radius: 4px; background: #eaf0f6; }
+.bo-topic-share i { display: block; height: 100%; border-radius: inherit; transition: width 0.35s ease; }
+.bo-topic-peek-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.bo-topic-peek-actions span { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 6px; background: #f5f8fb; color: #5e738a; font-size: 11px; line-height: 1.6; }
+.bo-topic-peek-actions b { color: #334c66; font-size: 12px; font-variant-numeric: tabular-nums; }
 .bo-peek-muted { color: #8a98a9 !important; font-size: 11.5px !important; }
 .bo-peek-note { margin: 0; padding: 0 2px; color: #8e9baa; font-size: 10.5px; line-height: 1.65; }
 .bo-peek-foot { flex: none; display: flex; flex-direction: column; gap: 9px; padding: 11px 16px 13px; border-top: 1px solid #e3e8ef; background: #fff; box-shadow: 0 -4px 14px rgba(20, 30, 50, 0.05); animation: bo-peek-foot-in 0.26s ease 0.08s both; }
