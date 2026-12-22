@@ -1,15 +1,19 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { Info, Pencil, Trash2, Upload } from 'lucide-vue-next'
+import { Info, Pencil, Trash2, TriangleAlert, Upload } from 'lucide-vue-next'
 import type { Asset } from './api'
 import ProcessFlowViewer from './ProcessFlowViewer.vue'
 import SourceSwimlaneEditor from './SourceSwimlaneEditor.vue'
 import {
   SOURCE_SUPPLEMENT_FORMAT,
-  validateSourceFlow,
   type SourceSupplement,
   type SourceSupplementInput,
 } from './sourceSupplements'
+import {
+  validateSourceDiagramFlow,
+  validateSupplementCandidate,
+  type ValidationIssue,
+} from './sourceDiagramValidation'
 import type { FlowDoc, ProcessDiagram } from './processModel'
 
 const props = defineProps<{
@@ -17,6 +21,10 @@ const props = defineProps<{
   activity: Asset | null
   existing?: SourceSupplement | null
   starterFlow?: FlowDoc | null
+  /** 修改既有后端源图时，作为底稿带入的当前源图。 */
+  seedFlow?: FlowDoc | null
+  seedTitle?: string
+  initialTab?: Tab
   error?: string
 }>()
 
@@ -38,11 +46,15 @@ const drawEditorKey = ref(0)
 const localError = ref('')
 const imageBusy = ref(false)
 const fileInput = ref<HTMLInputElement>()
+const pendingWarnings = ref<ValidationIssue[]>([])
+const pendingFingerprint = ref('')
+const pendingCandidate = ref<SourceSupplementInput | null>(null)
 
 const visible = computed({
   get: () => props.modelValue,
   set: (value: boolean) => emit('update:modelValue', value),
 })
+const dialogTitle = computed(() => props.existing ? '管理补充源图' : props.seedFlow ? '修改源泳道图' : '补齐源泳道图')
 const shownError = computed(() => localError.value || props.error || '')
 const uploadPreview = computed<ProcessDiagram[]>(() => {
   if (!uploadedFlow.value || !props.activity) return []
@@ -77,14 +89,17 @@ function blankFlow(): FlowDoc {
 function resetFromProps() {
   localError.value = ''
   imageBusy.value = false
+  pendingWarnings.value = []
+  pendingFingerprint.value = ''
+  pendingCandidate.value = null
   const existing = props.existing
-  tab.value = existing?.mode || 'upload'
-  title.value = existing?.title || (props.activity ? `${props.activity.name} · 源泳道图` : '')
+  tab.value = existing?.mode || props.initialTab || 'upload'
+  title.value = existing?.title || props.seedTitle || (props.activity ? `${props.activity.name} · 源泳道图` : '')
   fileName.value = existing?.fileName || ''
   mimeType.value = existing?.mimeType || ''
   dataUrl.value = existing?.kind === 'image' ? existing.dataUrl || '' : ''
   uploadedFlow.value = existing?.kind === 'flow' ? cloneFlow(existing.flow) : null
-  drawFlow.value = cloneFlow(existing?.flow) || cloneFlow(props.starterFlow) || blankFlow()
+  drawFlow.value = cloneFlow(existing?.flow) || cloneFlow(props.seedFlow) || cloneFlow(props.starterFlow) || blankFlow()
   drawEditorKey.value += 1
 }
 
@@ -156,6 +171,7 @@ async function onFileChange(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   localError.value = ''
+  clearPending()
   if (!file) return
   fileName.value = file.name
   try {
@@ -177,8 +193,8 @@ async function onFileChange(event: Event) {
       }
       const flow = normalizeUploadedFlow(parsed)
       if (!flow) throw new Error('JSON 中未找到泳道图数据。')
-      const error = validateSourceFlow(flow)
-      if (error) throw new Error(`JSON 校验未通过：${error}`)
+      const check = validateSourceDiagramFlow(flow)
+      if (!check.ok) throw new Error(`JSON 物理校验未通过：${check.hardErrors.map((issue) => issue.message).join('；')}`)
       uploadedFlow.value = flow
       dataUrl.value = ''
       mimeType.value = 'application/json'
@@ -198,17 +214,58 @@ async function onFileChange(event: Event) {
 
 function switchTab(next: Tab) {
   localError.value = ''
+  clearPending()
   tab.value = next
+}
+
+function clearPending() {
+  pendingWarnings.value = []
+  pendingFingerprint.value = ''
+  pendingCandidate.value = null
+}
+
+function runValidation(candidate: SourceSupplementInput) {
+  const validation = validateSupplementCandidate(candidate)
+  if (!validation.ok) {
+    clearPending()
+    localError.value = `物理校验未通过：${validation.hardErrors.map((issue) => issue.message).join('；')}`
+    return
+  }
+  const alreadyAccepted = Boolean(props.existing?.acknowledgedHash && props.existing.acknowledgedHash === validation.fingerprint)
+  if (validation.warnings.length && !alreadyAccepted) {
+    pendingWarnings.value = validation.warnings
+    pendingFingerprint.value = validation.fingerprint
+    pendingCandidate.value = candidate
+    return
+  }
+  const next: SourceSupplementInput = { ...candidate }
+  if (alreadyAccepted) {
+    next.acknowledgedHash = props.existing?.acknowledgedHash
+    next.acknowledgedWarningCount = props.existing?.acknowledgedWarningCount
+  }
+  emit('save', next)
+}
+
+function acceptWarnings() {
+  const candidate = pendingCandidate.value
+  if (!candidate || !pendingFingerprint.value) return
+  emit('save', {
+    ...candidate,
+    acknowledgedHash: pendingFingerprint.value,
+    acknowledgedWarningCount: pendingWarnings.value.length,
+  })
+  clearPending()
 }
 
 function submit() {
   const activity = props.activity
   if (!activity) return
   localError.value = ''
+  clearPending()
   const finalTitle = title.value.trim() || `${activity.name} · 源泳道图`
   if (tab.value === 'upload') {
     if (dataUrl.value) {
-      emit('save', {
+      runValidation({
         mode: 'upload',
         kind: 'image',
         title: finalTitle,
@@ -219,12 +276,7 @@ function submit() {
       return
     }
     if (uploadedFlow.value) {
-      const error = validateSourceFlow(uploadedFlow.value)
-      if (error) {
-        localError.value = `已上传 JSON 校验未通过：${error}`
-        return
-      }
-      emit('save', {
+      runValidation({
         mode: 'upload',
         kind: 'flow',
         title: finalTitle,
@@ -238,12 +290,7 @@ function submit() {
     return
   }
   const flow = drawFlow.value || blankFlow()
-  const error = validateSourceFlow(flow)
-  if (error) {
-    localError.value = `绘制结果校验未通过：${error}`
-    return
-  }
-  emit('save', {
+  runValidation({
     mode: 'draw',
     kind: 'flow',
     title: finalTitle,
@@ -252,12 +299,18 @@ function submit() {
     flow: { ...flow, title: finalTitle },
   })
 }
+
+const uploadFlowCheck = computed(() => (uploadedFlow.value ? validateSourceDiagramFlow(uploadedFlow.value) : null))
+
+watch([tab, title, dataUrl, uploadedFlow, drawFlow], () => {
+  if (pendingWarnings.value.length) clearPending()
+}, { deep: true })
 </script>
 
 <template>
   <el-dialog
     v-model="visible"
-    :title="existing ? '管理补充源图' : '补齐源泳道图'"
+    :title="dialogTitle"
     width="min(1180px, 96vw)"
     top="4vh"
     :close-on-click-modal="false"
@@ -270,6 +323,7 @@ function submit() {
         <code>{{ activity.code }}</code>
         <span v-if="activity.attributes?.orderNo" class="ssd-order">{{ activity.attributes.orderNo }}</span>
         <span v-if="existing" class="ssd-existing">已在本机补齐</span>
+        <span v-else-if="seedFlow" class="ssd-existing">修改既有源图</span>
       </div>
       <div class="ssd-tabs segmented" role="tablist" aria-label="补充源泳道图方式">
         <button type="button" role="tab" :aria-selected="tab === 'upload'" :aria-pressed="tab === 'upload'" @click="switchTab('upload')">
@@ -306,6 +360,9 @@ function submit() {
           <Upload :size="20" aria-hidden="true" />
           <span>还没有选择源泳道图文件。上传一张已有的泳道图截图即可补齐。</span>
         </div>
+        <p v-if="uploadFlowCheck && uploadFlowCheck.ok" class="ssd-upload-check">
+          物理格式校验通过 · 建议提示 {{ uploadFlowCheck.warnings.length }} 条（保存时确认）
+        </p>
       </div>
 
       <div v-else class="ssd-panel">
@@ -323,6 +380,22 @@ function submit() {
         <input v-model="title" maxlength="80" placeholder="补充源图的展示名称" />
       </label>
       <p v-if="shownError" class="inline-error" role="alert">{{ shownError }}</p>
+      <section v-if="pendingWarnings.length" class="ssd-validation" role="alert" aria-live="assertive">
+        <div class="ssd-validation-head">
+          <TriangleAlert :size="16" aria-hidden="true" />
+          <strong>物理格式校验通过，有 {{ pendingWarnings.length }} 项建议需要确认</strong>
+        </div>
+        <ul class="ssd-validation-list">
+          <li v-for="(issue, index) in pendingWarnings" :key="`${issue.category}-${index}`">
+            <em>{{ issue.category }}</em><span>{{ issue.message }}</span>
+          </li>
+        </ul>
+        <p class="ssd-validation-hint">可以「返回修改」继续调整；也可以选择忽略这些建议并保存。</p>
+        <div class="ssd-validation-actions">
+          <button type="button" class="button" @click="clearPending">返回修改</button>
+          <button type="button" class="button primary" @click="acceptWarnings">忽略提示并保存</button>
+        </div>
+      </section>
       <p class="ssd-prototype-note">
         <Info :size="12" aria-hidden="true" />
         <span>原型阶段：补充结果保存在当前浏览器，不修改云端基线；刷新后仍保留，可随时修改或移除。</span>
@@ -335,8 +408,8 @@ function submit() {
         </button>
         <span class="ssd-footer-spacer"></span>
         <button type="button" class="button" @click="visible = false">取消</button>
-        <button type="button" class="button primary" :disabled="imageBusy" @click="submit">
-          {{ existing ? '保存修改' : '保存并补齐' }}
+        <button v-if="!pendingWarnings.length" type="button" class="button primary" :disabled="imageBusy" @click="submit">
+          {{ existing || seedFlow ? '保存修改' : '保存并补齐' }}
         </button>
       </div>
     </template>
@@ -362,10 +435,19 @@ function submit() {
 .ssd-preview.is-image img { display: inline-block; max-width: 100%; height: auto; max-height: 43vh; border-radius: 4px; background: #fff; }
 .ssd-preview.is-flow { max-height: 46vh; padding: 8px; }
 .ssd-upload-empty { display: flex; align-items: center; gap: 8px; padding: 28px 16px; border: 1px dashed #c8d3e0; border-radius: 9px; color: #8390a2; font-size: 12.5px; background: #fbfcfe; }
+.ssd-upload-check { margin: 7px 0 0; color: #58715f; font-size: 12px; }
 .ssd-title-field { display: grid; gap: 4px; font-size: 12.5px; color: #5d6d81; }
 .ssd-title-field input { min-height: 32px; padding: 4px 8px; border: 1px solid #dbe2eb; border-radius: 6px; font-size: 13px; color: #2e3a49; background: #fff; }
 .ssd-prototype-note { display: flex; align-items: flex-start; gap: 5px; margin: 0; color: #8390a2; font-size: 11.5px; line-height: 1.65; }
 .ssd-prototype-note svg { flex: none; margin-top: 3px; }
+.ssd-validation { display: grid; gap: 8px; padding: 11px 12px; border: 1px solid #e6c480; border-radius: 8px; background: #fffaf0; color: #684e18; }
+.ssd-validation-head { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.ssd-validation-head svg { flex: none; color: #aa720b; }
+.ssd-validation-list { display: grid; gap: 5px; margin: 0; padding: 0 0 0 2px; list-style: none; max-height: 190px; overflow: auto; font-size: 12px; line-height: 1.65; }
+.ssd-validation-list li { display: flex; align-items: flex-start; gap: 6px; }
+.ssd-validation-list em { flex: none; padding: 0 5px; border-radius: 4px; background: #f4e7c2; color: #775512; font-style: normal; font-size: 11px; line-height: 19px; }
+.ssd-validation-hint { margin: 0; color: #8a6a2e; font-size: 12px; }
+.ssd-validation-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .ssd-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .ssd-footer-spacer { flex: 1; }
 .ssd-remove { color: #a42a2a; }

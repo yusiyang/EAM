@@ -24,6 +24,7 @@ import {
   RefreshCw,
   Route as RouteIcon,
   Search,
+  TriangleAlert,
   Users,
   Workflow,
   X,
@@ -47,6 +48,16 @@ import {
   type SourceSupplement,
   type SourceSupplementInput,
 } from './sourceSupplements'
+import {
+  SOURCE_VALIDATION_STORAGE_KEY,
+  fingerprintFlow,
+  loadValidationRecords,
+  persistValidationRecords,
+  validateSourceDiagramFlow,
+  validationNeedsAttention,
+  type DiagramValidationRecord,
+  type DiagramValidationResult,
+} from './sourceDiagramValidation'
 import {
   clearLegacyProcessCache,
   isMissingEndpoint,
@@ -334,7 +345,9 @@ async function loadDiagrams(activity: Asset) {
   diagramForId.value = id
   diagramError.value = ''
   if (diagramCache.has(key)) {
-    diagrams.value = diagramCache.get(key)!
+    const cached = diagramCache.get(key)!
+    diagrams.value = cached
+    recordDiagramsValidation(activity, cached)
     diagramBusy.value = false
     return
   }
@@ -350,6 +363,7 @@ async function loadDiagrams(activity: Asset) {
       return pageDiff !== 0 ? pageDiff : String(a.id).localeCompare(String(b.id))
     })
     diagramCache.set(key, sorted)
+    recordDiagramsValidation(activity, sorted)
     if (diagramForId.value === id && cacheKey.value === baseKey) diagrams.value = sorted
   } catch (error) {
     if (controller.signal.aborted || isAbort(error)) return
@@ -549,7 +563,7 @@ const supplementByActivityId = computed(() => new Map(sourceSupplements.value.ma
 const supplementsByTopic = computed(() => {
   const map = new Map<string, Set<string>>()
   for (const row of sourceSupplements.value) {
-    if (!row.topic) continue
+    if (!row.topic || row.addsCoverage === false) continue
     if (!map.has(row.topic)) map.set(row.topic, new Set())
     map.get(row.topic)!.add(String(row.activityId))
   }
@@ -559,16 +573,73 @@ function localSupplementOf(asset: Asset | null | undefined): SourceSupplement | 
   return asset ? supplementByActivityId.value.get(String(asset.id)) : undefined
 }
 const selectedActivitySupplement = computed(() => localSupplementOf(selectedActivity.value))
+
+/* ---------- 源泳道图完整校验记录（服务端源图的本机校验缓存与忽略状态） ---------- */
+const validationRecords = ref<DiagramValidationRecord[]>(loadValidationRecords())
+const validationRecordByDiagram = computed(() => new Map(validationRecords.value.map((row) => [String(row.diagramId), row])))
+const replacedDiagramIds = computed(() => new Set(
+  sourceSupplements.value
+    .map((row) => row.replacesDiagramId)
+    .filter((id): id is string => Boolean(id))
+    .map((id) => String(id)),
+))
+const activeValidationByActivity = computed(() => {
+  const map = new Map<string, DiagramValidationRecord[]>()
+  for (const record of validationRecords.value) {
+    if (!validationNeedsAttention(record)) continue
+    if (replacedDiagramIds.value.has(String(record.diagramId))) continue
+    const id = String(record.activityId)
+    if (!map.has(id)) map.set(id, [])
+    map.get(id)!.push(record)
+  }
+  return map
+})
+const activeValidationByTopic = computed(() => {
+  const map = new Map<string, number>()
+  for (const record of validationRecords.value) {
+    if (!validationNeedsAttention(record)) continue
+    if (replacedDiagramIds.value.has(String(record.diagramId))) continue
+    const topic = String(record.topic || '')
+    if (!topic) continue
+    map.set(topic, (map.get(topic) || 0) + 1)
+  }
+  return map
+})
+function activityWarningRecords(activity: Asset | null | undefined): DiagramValidationRecord[] {
+  return activity ? activeValidationByActivity.value.get(String(activity.id)) || [] : []
+}
+function activityWarningCount(activity: Asset | null | undefined): number {
+  return activityWarningRecords(activity).length
+}
+function topicWarningCount(topic: string | null | undefined): number {
+  return topic ? activeValidationByTopic.value.get(topic) || 0 : 0
+}
+
 const sourceDialogOpen = ref(false)
 const sourceDialogActivity = ref<Asset | null>(null)
 const sourceDialogExisting = ref<SourceSupplement | null>(null)
 const sourceDialogError = ref('')
+const sourceDialogSeedFlow = ref<FlowDoc | null>(null)
+const sourceDialogSeedTitle = ref('')
+const sourceDialogInitialTab = ref<'upload' | 'draw' | undefined>(undefined)
+const sourceDialogReplacesId = ref('')
 
-function openSourceSupplement(activity?: Asset | null) {
+interface SourceDialogOpenOptions {
+  seedFlow?: FlowDoc | null
+  seedTitle?: string
+  initialTab?: 'upload' | 'draw'
+  replacesDiagramId?: string
+}
+
+function openSourceSupplement(activity?: Asset | null, options: SourceDialogOpenOptions = {}) {
   const target = activity || selectedActivity.value
   if (!target || historicalView.value) return
   sourceDialogActivity.value = target
   sourceDialogExisting.value = localSupplementOf(target) || null
+  sourceDialogReplacesId.value = options.replacesDiagramId || sourceDialogExisting.value?.replacesDiagramId || ''
+  sourceDialogSeedFlow.value = options.seedFlow || null
+  sourceDialogSeedTitle.value = options.seedTitle || ''
+  sourceDialogInitialTab.value = options.initialTab
   sourceDialogError.value = ''
   sourceDialogOpen.value = true
 }
@@ -577,6 +648,8 @@ function saveSourceSupplement(input: SourceSupplementInput) {
   const activity = sourceDialogActivity.value
   if (!activity) return
   const existing = localSupplementOf(activity)
+  const replacesDiagramId = existing?.replacesDiagramId || sourceDialogReplacesId.value || undefined
+  const serverCount = Number(activity.attributes?.diagramCount ?? 0)
   const record: SourceSupplement = {
     id: existing?.id || newSourceSupplementId(),
     activityId: String(activity.id),
@@ -585,6 +658,8 @@ function saveSourceSupplement(input: SourceSupplementInput) {
     topic: detail.value?.topic || scenarioParam.value,
     createdAt: existing?.createdAt || new Date().toISOString(),
     ...input,
+    replacesDiagramId,
+    addsCoverage: existing?.addsCoverage ?? (!replacesDiagramId && serverCount === 0),
   }
   const next = existing
     ? sourceSupplements.value.map((row) => (row.id === existing.id ? record : row))
@@ -623,6 +698,7 @@ function removeSourceSupplement() {
 
 function onSourceSupplementsStorage(event: StorageEvent) {
   if (event.key === SOURCE_SUPPLEMENT_STORAGE_KEY) sourceSupplements.value = loadSourceSupplements()
+  if (event.key === SOURCE_VALIDATION_STORAGE_KEY) validationRecords.value = loadValidationRecords()
 }
 onMounted(() => window.addEventListener('storage', onSourceSupplementsStorage))
 onBeforeUnmount(() => window.removeEventListener('storage', onSourceSupplementsStorage))
@@ -862,11 +938,17 @@ const streamActivities = computed(() => {
   return naturalSortAssets(activitiesByStream.value.get(String(stream.id)) || [])
 })
 
-function diagramCountOf(asset: Asset | null | undefined): number {
+function serverDiagramCountOf(asset: Asset | null | undefined): number {
   const count = Number(asset?.attributes?.diagramCount ?? 0)
-  const server = Number.isFinite(count) && count > 0 ? count : 0
-  const local = !historicalView.value && asset && localSupplementOf(asset) ? 1 : 0
-  return server + local
+  return Number.isFinite(count) && count > 0 ? count : 0
+}
+
+function diagramCountOf(asset: Asset | null | undefined): number {
+  const server = serverDiagramCountOf(asset)
+  const local = !historicalView.value && asset ? localSupplementOf(asset) : undefined
+  if (!local) return server
+  const replacement = local.replacesDiagramId && server > 0 ? 1 : 0
+  return server + 1 - replacement
 }
 
 const selectedActivityDiagramCount = computed(() => diagramCountOf(selectedActivity.value))
@@ -885,9 +967,202 @@ const selectedSupplementImage = computed(() => {
 const viewerDiagrams = computed<ProcessDiagram[]>(() => {
   const list: ProcessDiagram[] = []
   if (selectedSupplementDiagram.value) list.push(selectedSupplementDiagram.value)
-  list.push(...diagrams.value)
+  const replaced = selectedActivitySupplement.value?.replacesDiagramId
+  for (const diagram of diagrams.value) {
+    if (replaced && String(diagram.id) === String(replaced)) continue
+    list.push(diagram)
+  }
   return list
 })
+
+/* ---------- 服务端源泳道图的完整校验（自动验证一次 + 缓存结果与忽略状态） ---------- */
+const validationRecordCountByActivity = computed(() => {
+  const map = new Map<string, number>()
+  for (const record of validationRecords.value) {
+    const id = String(record.activityId)
+    map.set(id, (map.get(id) || 0) + 1)
+  }
+  return map
+})
+
+function recordDiagramsValidation(activity: Asset, rows: ProcessDiagram[], topicOverride = '') {
+  if (!rows.length) return
+  const topic = topicOverride || detail.value?.topic || scenarioParam.value
+  let next = validationRecords.value
+  let changed = false
+  for (const diagram of rows) {
+    const id = String(diagram.id)
+    const result = validateSourceDiagramFlow(diagram.flow)
+    const existing = validationRecordByDiagram.value.get(id)
+    if (existing && existing.fingerprint === result.fingerprint
+      && existing.hardCount === result.hardErrors.length
+      && existing.warningCount === result.warnings.length) continue
+    const record: DiagramValidationRecord = {
+      diagramId: id,
+      activityId: String(activity.id),
+      topic,
+      fingerprint: result.fingerprint,
+      hardCount: result.hardErrors.length,
+      warningCount: result.warnings.length,
+      ignoredFingerprint: existing && existing.fingerprint === result.fingerprint ? existing.ignoredFingerprint : undefined,
+      validatedAt: new Date().toISOString(),
+    }
+    next = existing ? next.map((row) => (row.diagramId === id ? record : row)) : [...next, record]
+    changed = true
+  }
+  if (changed) {
+    validationRecords.value = next
+    persistValidationRecords(next)
+  }
+}
+
+interface ValidatedServerDiagram {
+  diagram: ProcessDiagram
+  result: DiagramValidationResult
+  ignored: boolean
+}
+
+const selectedDiagramValidations = computed<ValidatedServerDiagram[]>(() => {
+  const replaced = selectedActivitySupplement.value?.replacesDiagramId
+  const list: ValidatedServerDiagram[] = []
+  for (const diagram of diagrams.value) {
+    if (replaced && String(diagram.id) === String(replaced)) continue
+    const result = validateSourceDiagramFlow(diagram.flow)
+    const record = validationRecordByDiagram.value.get(String(diagram.id))
+    const ignored = Boolean(record && record.fingerprint === result.fingerprint && record.ignoredFingerprint === result.fingerprint)
+    list.push({ diagram, result, ignored })
+  }
+  return list
+})
+
+const activeSelectedDiagramValidations = computed(() =>
+  selectedDiagramValidations.value.filter((item) =>
+    item.result.hardErrors.length > 0 || (item.result.warnings.length > 0 && !item.ignored)),
+)
+const selectedValidationHardCount = computed(() =>
+  activeSelectedDiagramValidations.value.reduce((sum, item) => sum + item.result.hardErrors.length, 0))
+const selectedValidationWarningCount = computed(() =>
+  activeSelectedDiagramValidations.value.reduce((sum, item) => sum + (item.result.hardErrors.length ? 0 : item.result.warnings.length), 0))
+const selectedValidationDiagramCount = computed(() => activeSelectedDiagramValidations.value.length)
+const showValidationDetails = ref(false)
+watch(() => selectedActivity.value?.id, () => { showValidationDetails.value = false })
+
+function ignoreSelectedDiagramWarnings(diagram: ProcessDiagram, result: DiagramValidationResult) {
+  if (result.hardErrors.length) return
+  const activity = selectedActivity.value
+  if (!activity) return
+  const id = String(diagram.id)
+  const existing = validationRecordByDiagram.value.get(id)
+  const record: DiagramValidationRecord = {
+    diagramId: id,
+    activityId: String(activity.id),
+    topic: detail.value?.topic || scenarioParam.value,
+    fingerprint: result.fingerprint,
+    hardCount: result.hardErrors.length,
+    warningCount: result.warnings.length,
+    ignoredFingerprint: result.fingerprint,
+    validatedAt: new Date().toISOString(),
+  }
+  const next = existing
+    ? validationRecords.value.map((row) => (row.diagramId === id ? record : row))
+    : [...validationRecords.value, record]
+  validationRecords.value = next
+  persistValidationRecords(next)
+}
+
+function ignoreAllSelectedWarnings() {
+  const activity = selectedActivity.value
+  if (!activity) return
+  let next = validationRecords.value
+  let changed = false
+  for (const item of activeSelectedDiagramValidations.value) {
+    if (item.result.hardErrors.length) continue
+    const id = String(item.diagram.id)
+    const existing = validationRecordByDiagram.value.get(id)
+    const record: DiagramValidationRecord = {
+      diagramId: id,
+      activityId: String(activity.id),
+      topic: detail.value?.topic || scenarioParam.value,
+      fingerprint: item.result.fingerprint,
+      hardCount: 0,
+      warningCount: item.result.warnings.length,
+      ignoredFingerprint: item.result.fingerprint,
+      validatedAt: new Date().toISOString(),
+    }
+    next = existing
+      ? next.map((row) => (row.diagramId === id ? record : row))
+      : [...next, record]
+    changed = true
+  }
+  if (changed) {
+    validationRecords.value = next
+    persistValidationRecords(next)
+  }
+}
+
+function modifySourceDiagram(diagram: ProcessDiagram) {
+  const activity = selectedActivity.value
+  if (!activity) return
+  openSourceSupplement(activity, {
+    seedFlow: diagram.flow,
+    seedTitle: diagram.title || `${activity.name} · 源泳道图`,
+    initialTab: 'draw',
+    replacesDiagramId: String(diagram.id),
+  })
+}
+
+let scenarioValidationTicket = 0
+async function validateRemainingScenarioDiagrams() {
+  const data = detail.value
+  if (!data || historicalView.value || !sourceAvailable.value) return
+  const ticket = ++scenarioValidationTicket
+  const baseKey = cacheKey.value
+  const pending = (data.activities || []).filter((activity) => {
+    const count = serverDiagramCountOf(activity)
+    return count > 0 && (validationRecordCountByActivity.value.get(String(activity.id)) || 0) < count
+  })
+  if (!pending.length) return
+  let cursor = 0
+  const worker = async () => {
+    while (true) {
+      if (ticket !== scenarioValidationTicket || cacheKey.value !== baseKey) return
+      const index = cursor++
+      if (index >= pending.length) return
+      const activity = pending[index]
+      if ((validationRecordCountByActivity.value.get(String(activity.id)) || 0) >= serverDiagramCountOf(activity)) continue
+      const key = `${baseKey}|${String(activity.id)}`
+      try {
+        let rows: ProcessDiagram[]
+        if (diagramCache.has(key)) {
+          rows = diagramCache.get(key)!
+        } else {
+          const fetched = await api<ProcessDiagram[]>(`/modeling/assets/${segment(String(activity.id))}/process-diagrams`, { timeout: 60000 })
+          if (ticket !== scenarioValidationTicket) return
+          rows = (Array.isArray(fetched) ? [...fetched] : []).sort((a, b) => {
+            const pageDiff = Number(a.slideNo ?? 0) - Number(b.slideNo ?? 0)
+            return pageDiff !== 0 ? pageDiff : String(a.id).localeCompare(String(b.id))
+          })
+          if (cacheKey.value === baseKey) diagramCache.set(key, rows)
+        }
+        if (ticket !== scenarioValidationTicket) return
+        if (detail.value?.topic !== data.topic || historicalView.value) return
+        recordDiagramsValidation(activity, rows, data.topic)
+      } catch {
+        // 后台校验是增强能力；单个活动加载失败不影响当前交互，也不阻断手动打开时再次校验。
+      }
+    }
+  }
+  await Promise.all([worker(), worker(), worker()])
+}
+
+watch(
+  () => [detail.value?.topic || '', detail.value?.current ? '1' : '0', activityList.value.length],
+  () => {
+    scenarioValidationTicket += 1
+    if (detail.value && !historicalView.value) void validateRemainingScenarioDiagrams()
+  },
+  { immediate: true },
+)
 
 const streamCovered = computed(() => streamActivities.value.filter((activity) => diagramCountOf(activity) > 0).length)
 const streamCoverage = computed(() => {
@@ -1220,7 +1495,8 @@ function dirMeta(asset: Asset): DirMeta {
     const count = diagramCountOf(asset)
     const model = Boolean(attrs.hasModelDiagram)
     const extra = sourceAvailable.value && count > 0 ? `${count} 张源图` : model ? '模型图' : '结构图'
-    return { level: 'L3', tag: '活动', extra, code: asset.code }
+    const warning = historicalView.value ? 0 : activityWarningCount(asset)
+    return { level: 'L3', tag: '活动', extra, code: asset.code, warning: warning || undefined }
   }
   if (level === 'L4') return { level: 'L4', tag: '任务', extra: firstText(attrs.operationMode), code: asset.code }
   return { level, code: asset.code }
@@ -1914,6 +2190,13 @@ async function createDomain() {
                   <span>{{ item.diagrams ?? 0 }} 张源图</span>
                   <span v-if="(item.missingDiagramActivities ?? 0) > 0" class="pm-cover-missing">缺源图 {{ item.missingDiagramActivities }} 个活动</span>
                   <span v-else class="pm-cover-ok">全部活动有源图</span>
+                  <span
+                    v-if="!historicalView && topicWarningCount(item.topic)"
+                    class="pm-card-warn"
+                    :title="`源泳道图有 ${topicWarningCount(item.topic)} 张存在待处理校验提示，进入领域后可在目录与活动详情查看、忽略或修改`"
+                  >
+                    <TriangleAlert :size="12" aria-hidden="true" />{{ topicWarningCount(item.topic) }} 张源图待确认
+                  </span>
                 </div>
               </div>
               <div v-else class="pm-card-cover is-hist">
@@ -2308,6 +2591,35 @@ async function createDomain() {
                       </div>
 
                       <template v-if="activeActivityTab === 'source'">
+                        <div v-if="activeSelectedDiagramValidations.length" class="pm-validation-box" :class="{ 'is-hard': selectedValidationHardCount > 0 }">
+                          <div class="pm-validation-head">
+                            <TriangleAlert :size="15" aria-hidden="true" />
+                            <strong v-if="selectedValidationHardCount">源图校验未通过：{{ selectedValidationHardCount }} 项格式/结构问题</strong>
+                            <strong v-else>源图校验提示：{{ selectedValidationWarningCount }} 项建议</strong>
+                            <span class="pm-validation-sub">{{ selectedValidationDiagramCount }} 张源泳道图待处理 · {{ selectedValidationHardCount ? '请修改源图' : '可忽略或修改' }}</span>
+                            <button type="button" class="link" @click="showValidationDetails = !showValidationDetails">{{ showValidationDetails ? '收起' : '查看提示' }}</button>
+                            <button v-if="selectedValidationWarningCount" type="button" class="link" @click="ignoreAllSelectedWarnings">忽略全部</button>
+                            <button v-if="activeSelectedDiagramValidations.length === 1" type="button" class="link" @click="modifySourceDiagram(activeSelectedDiagramValidations[0].diagram)">修改</button>
+                          </div>
+                          <div v-if="showValidationDetails" class="pm-validation-details">
+                            <section v-for="item in activeSelectedDiagramValidations" :key="item.diagram.id">
+                              <div class="pm-validation-diagram">
+                                <strong>{{ item.diagram.title || item.diagram.sourceFileName || '源泳道图' }}</strong>
+                                <span v-if="item.diagram.sourceFileName" class="pm-validation-source">
+                                  {{ item.diagram.sourceFileName }}<template v-if="item.diagram.slideNo"> · 第 {{ item.diagram.slideNo }} 页</template>
+                                </span>
+                                <span class="pm-validation-count">{{ item.result.hardErrors.length ? `${item.result.hardErrors.length} 项物理校验问题` : `${item.result.warnings.length} 项建议` }}</span>
+                                <button v-if="!item.result.hardErrors.length" type="button" class="link" @click="ignoreSelectedDiagramWarnings(item.diagram, item.result)">忽略此图</button>
+                                <button type="button" class="link" @click="modifySourceDiagram(item.diagram)">修改此图</button>
+                              </div>
+                              <ul class="pm-validation-list">
+                                <li v-for="(issue, index) in [...item.result.hardErrors, ...(item.result.hardErrors.length ? [] : item.result.warnings)]" :key="index">
+                                  <em :class="{ 'is-hard': item.result.hardErrors.length }">{{ issue.category }}</em><span>{{ issue.message }}</span>
+                                </li>
+                              </ul>
+                            </section>
+                          </div>
+                        </div>
                         <SourceImagePreview
                           v-if="selectedSupplementImage"
                           :src="selectedSupplementImage.dataUrl || ''"
@@ -2769,6 +3081,9 @@ async function createDomain() {
       :activity="sourceDialogActivity"
       :existing="sourceDialogExisting"
       :starter-flow="structural?.flow || null"
+      :seed-flow="sourceDialogSeedFlow"
+      :seed-title="sourceDialogSeedTitle"
+      :initial-tab="sourceDialogInitialTab"
       :error="sourceDialogError"
       @save="saveSourceSupplement"
       @remove="removeSourceSupplement"
@@ -3493,6 +3808,18 @@ async function createDomain() {
   color: #2c7d5b;
 }
 
+.pm-card-warn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: #9a6a1c;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.pm-card-warn svg {
+  flex: none;
+}
+
 .pm-card-go {
   display: inline-flex;
   align-items: center;
@@ -3832,6 +4159,119 @@ button.pm-crumb:hover {
 .pm-local-source-note svg {
   flex: none;
   color: #2e8b58;
+}
+
+.pm-validation-box {
+  margin: 0 0 8px;
+  border: 1px solid #ead9ae;
+  border-radius: 8px;
+  background: #fffbf2;
+  color: #6f5721;
+  font-size: 12px;
+}
+.pm-validation-box.is-hard {
+  border-color: #e7b9b9;
+  background: #fff7f7;
+  color: #7d2c2c;
+}
+.pm-validation-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 7px 10px;
+  line-height: 1.6;
+}
+.pm-validation-head > svg {
+  flex: none;
+  color: #b17b1a;
+}
+.pm-validation-box.is-hard .pm-validation-head > svg {
+  color: #b24b4b;
+}
+.pm-validation-head strong {
+  font-size: 12.5px;
+}
+.pm-validation-sub {
+  color: #937d55;
+  font-size: 11.5px;
+}
+.pm-validation-box.is-hard .pm-validation-sub {
+  color: #a06c6c;
+}
+.pm-validation-head .link {
+  padding: 0;
+  font-size: 11.5px;
+}
+.pm-validation-details {
+  display: grid;
+  gap: 8px;
+  padding: 6px 10px 8px;
+  border-top: 1px solid #f0e2c4;
+}
+.pm-validation-box.is-hard .pm-validation-details {
+  border-top-color: #f0d0d0;
+}
+.pm-validation-details section {
+  display: grid;
+  gap: 4px;
+}
+.pm-validation-diagram {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  font-size: 12px;
+}
+.pm-validation-diagram strong {
+  font-size: 12px;
+}
+.pm-validation-source {
+  color: #97866a;
+  font-size: 11.5px;
+}
+.pm-validation-count {
+  color: #916b20;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.pm-validation-box.is-hard .pm-validation-count {
+  color: #a14141;
+}
+.pm-validation-diagram .link {
+  padding: 0;
+  font-size: 11.5px;
+}
+.pm-validation-list {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 190px;
+  overflow: auto;
+  color: #78623a;
+  font-size: 11.5px;
+  line-height: 1.65;
+}
+.pm-validation-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.pm-validation-list em {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #f4e7c2;
+  color: #775512;
+  font-style: normal;
+  font-size: 10.5px;
+  line-height: 18px;
+}
+.pm-validation-list em.is-hard {
+  background: #f8dcdc;
+  color: #9a3030;
 }
 
 .pm-def-grid {

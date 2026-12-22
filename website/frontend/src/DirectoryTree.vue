@@ -19,12 +19,14 @@ export interface DirMeta {
   tag?: string
   extra?: string
   code?: string
+  /** 待处理的校验提示数量（仅用于提醒，不参与搜索/排序）。 */
+  warning?: number
 }
 </script>
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
-import { ChevronRight, Ellipsis, FileText, Folder, FolderOpen, Plus, Search } from 'lucide-vue-next'
+import { ChevronRight, Ellipsis, FileText, Folder, FolderOpen, Plus, Search, TriangleAlert } from 'lucide-vue-next'
 import { levelClass } from './levels'
 
 const props = withDefaults(
@@ -734,6 +736,14 @@ function onDropTop() {
                     :class="levelClass(metaOf(item.row.a).level)"
                     >{{ metaOf(item.row.a).level }}</span
                   >
+                  <span
+                    v-if="metaOf(item.row.a).warning"
+                    class="node-warning"
+                    :title="`源泳道图有 ${metaOf(item.row.a).warning} 张存在校验提示，点击活动查看、忽略或修改`"
+                    :aria-label="`源泳道图有 ${metaOf(item.row.a).warning} 张存在校验提示`"
+                  >
+                    <TriangleAlert :size="11" aria-hidden="true" />{{ metaOf(item.row.a).warning }}
+                  </span>
                   <template v-if="metaOf(item.row.a).tag">{{ metaOf(item.row.a).tag }}</template>
                   <template v-if="metaOf(item.row.a).extra">
                     <span v-if="metaOf(item.row.a).level || metaOf(item.row.a).tag" class="node-dot" aria-hidden="true"
@@ -1080,6 +1090,20 @@ function onDropTop() {
   font-weight: 700;
   line-height: 14px;
   letter-spacing: 0.2px;
+}
+.node-warning {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  height: 15px;
+  color: #a87116;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.node-warning svg {
+  flex: none;
 }
 .node-dot {
   flex: none;

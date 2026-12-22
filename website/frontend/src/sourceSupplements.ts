@@ -12,6 +12,10 @@ export interface SourceSupplementInput {
   mimeType?: string
   dataUrl?: string
   flow?: FlowDoc
+  /** 保存时显式忽略建议层提示所对应的内容指纹。 */
+  acknowledgedHash?: string
+  /** 忽略时建议项数量，仅用于管理界面说明。 */
+  acknowledgedWarningCount?: number
 }
 
 /** 本机保存的补充记录：一条记录对应一个 L3 活动。 */
@@ -22,6 +26,10 @@ export interface SourceSupplement extends SourceSupplementInput {
   activityName: string
   topic: string
   createdAt: string
+  /** 修改既有源图时，被替换的原图 ID；新增补齐时为空。 */
+  replacesDiagramId?: string
+  /** 是否给活动新增了覆盖（补齐为 true；修改既有源图不增加覆盖）。 */
+  addsCoverage?: boolean
 }
 
 export const SOURCE_SUPPLEMENT_STORAGE_KEY = 'eam.source-supplements.v1'
