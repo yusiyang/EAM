@@ -241,6 +241,37 @@ const relationRows = computed<RelationRow[]>(() => {
   return rows.sort((a, b) => String(a.other.name).localeCompare(String(b.other.name), 'zh-CN') || a.relationLabel.localeCompare(b.relationLabel, 'zh-CN'))
 })
 
+const relationTypeFilter = ref<'ALL' | 'RELATES_TO' | 'DEPENDS_ON'>('ALL')
+const relationQuery = ref('')
+const showAllRelations = ref(false)
+const relationTypeCounts = computed(() => {
+  let relates = 0
+  let depends = 0
+  for (const row of relationRows.value) {
+    if (row.edge.type === 'DEPENDS_ON') depends += 1
+    else relates += 1
+  }
+  return { relates, depends }
+})
+const filteredRelationRows = computed(() => {
+  const keyword = relationQuery.value.trim().toLowerCase()
+  return relationRows.value.filter((row) => {
+    if (relationTypeFilter.value !== 'ALL' && row.edge.type !== relationTypeFilter.value) return false
+    if (!keyword) return true
+    return [row.other.name, row.other.code, row.relationName, row.relationLabel]
+      .some((value) => String(value || '').toLowerCase().includes(keyword))
+  })
+})
+const visibleRelationRows = computed(() =>
+  showAllRelations.value ? filteredRelationRows.value : filteredRelationRows.value.slice(0, 8),
+)
+watch(selectedId, () => {
+  relationQuery.value = ''
+  relationTypeFilter.value = 'ALL'
+  showAllRelations.value = false
+})
+watch([relationTypeFilter, relationQuery], () => { showAllRelations.value = false })
+
 const relationCount = computed(() => relations.value.length)
 const topRelationCount = computed(() => relationsLoading.value ? '…' : relationsError.value ? '—' : String(relationCount.value))
 
@@ -469,14 +500,26 @@ const toolGraph = computed<GraphData>(() => ({
   })),
 }))
 
-const diagramHeight = computed(() => Math.max(230, relationRows.value.length * 82 + 58))
+const diagramHeight = computed(() => Math.max(196, visibleRelationRows.value.length * 64 + 56))
 function diagramNodeY(index: number): number {
-  return 28 + index * 82
+  const count = visibleRelationRows.value.length || 1
+  return diagramHeight.value / 2 + (index - (count - 1) / 2) * 64
 }
-function diagramPath(index: number): string {
+function diagramLabelY(index: number): number {
+  return (diagramHeight.value / 2 + diagramNodeY(index)) / 2
+}
+function diagramPath(row: RelationRow, index: number): string {
   const centerY = diagramHeight.value / 2
-  const targetY = diagramNodeY(index) + 27
-  return `M248 ${centerY} C 360 ${centerY}, 360 ${targetY}, 488 ${targetY}`
+  const targetY = diagramNodeY(index)
+  return row.outgoing
+    ? `M234 ${centerY} C 330 ${centerY}, 400 ${targetY}, 510 ${targetY}`
+    : `M510 ${targetY} C 400 ${targetY}, 330 ${centerY}, 234 ${centerY}`
+}
+function relationColor(row: RelationRow): string {
+  return row.edge.type === 'DEPENDS_ON' ? '#aa7339' : '#447daf'
+}
+function relationMarker(row: RelationRow): string {
+  return row.edge.type === 'DEPENDS_ON' ? 'url(#em-arrow-depends)' : 'url(#em-arrow-relates)'
 }
 function truncate(value: string, max: number): string {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value
@@ -695,27 +738,56 @@ onBeforeUnmount(() => {
             <div v-else-if="relationsLoading && !relations.length" class="em-rel-loading" role="status" aria-live="polite">
               <span class="em-spinner" aria-hidden="true"></span>正在加载实体关系…
             </div>
-            <div v-else-if="relationRows.length" class="em-diagram-scroll">
-              <svg ref="diagram" class="em-diagram" :viewBox="`0 0 760 ${diagramHeight}`" role="img" :aria-label="`${selectedEntity.name} 的直接关系`">
-                <g v-for="(row, index) in relationRows" :key="row.key">
-                  <path :d="diagramPath(index)" fill="none" stroke="#c9d6e4" stroke-width="1.6" />
-                  <text x="350" :y="diagramNodeY(index) + 20" text-anchor="middle" fill="#5c7188" font-size="12" font-weight="600">
-                    {{ row.outgoing ? '→' : '←' }} {{ row.relationLabel }}
-                  </text>
-                  <g role="button" tabindex="0" cursor="pointer" @click="selectEntity(row.other)" @keydown.enter="selectEntity(row.other)">
-                    <title>{{ row.other.name }} · {{ row.other.code }}</title>
-                    <rect x="490" :y="diagramNodeY(index)" width="250" height="54" rx="9" fill="#fff" stroke="#d4dfeb" stroke-width="1.2" />
-                    <text x="615" :y="diagramNodeY(index) + 23" text-anchor="middle" fill="#24384e" font-size="13" font-weight="600">{{ truncate(row.other.name, 15) }}</text>
-                    <text x="615" :y="diagramNodeY(index) + 41" text-anchor="middle" fill="#8a99aa" font-size="10.5">{{ row.other.code }}</text>
+            <template v-else-if="relationRows.length">
+              <div v-if="relationRows.length > 4" class="em-rel-toolbar">
+                <div class="em-rel-filters" role="group" aria-label="关系类型筛选">
+                  <button type="button" :aria-pressed="relationTypeFilter === 'ALL'" @click="relationTypeFilter = 'ALL'">全部 <b>{{ relationRows.length }}</b></button>
+                  <button type="button" :aria-pressed="relationTypeFilter === 'RELATES_TO'" @click="relationTypeFilter = 'RELATES_TO'"><i class="em-type-dot is-relates" aria-hidden="true"></i>关联 <b>{{ relationTypeCounts.relates }}</b></button>
+                  <button type="button" :aria-pressed="relationTypeFilter === 'DEPENDS_ON'" @click="relationTypeFilter = 'DEPENDS_ON'"><i class="em-type-dot is-depends" aria-hidden="true"></i>依赖 <b>{{ relationTypeCounts.depends }}</b></button>
+                </div>
+                <label class="em-rel-search">
+                  <Search :size="13" aria-hidden="true" />
+                  <input v-model="relationQuery" type="search" placeholder="筛选关联实体或关系" aria-label="筛选关联实体或关系" />
+                  <button v-if="relationQuery" type="button" aria-label="清空关系筛选" @click="relationQuery = ''"><X :size="12" aria-hidden="true" /></button>
+                </label>
+              </div>
+              <div v-if="filteredRelationRows.length" class="em-diagram-scroll">
+                <svg ref="diagram" class="em-diagram" :viewBox="`0 0 760 ${diagramHeight}`" role="img" :aria-label="`${selectedEntity.name} 的直接关系`">
+                  <defs>
+                    <marker id="em-arrow-depends" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                      <path d="M0 0 L10 5 L0 10 Z" fill="#aa7339" />
+                    </marker>
+                    <marker id="em-arrow-relates" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                      <path d="M0 0 L10 5 L0 10 Z" fill="#447daf" />
+                    </marker>
+                  </defs>
+                  <g v-for="(row, index) in visibleRelationRows" :key="row.key">
+                    <path :d="diagramPath(row, index)" fill="none" :stroke="relationColor(row)" stroke-width="2.1" stroke-linecap="round" :marker-end="relationMarker(row)" />
+                    <g>
+                      <rect x="347" :y="diagramLabelY(index) - 10" width="46" height="20" rx="10" fill="#ffffff" :stroke="relationColor(row)" stroke-opacity="0.38" />
+                      <text x="370" :y="diagramLabelY(index) + 3.5" text-anchor="middle" :fill="relationColor(row)" font-size="10.5" font-weight="700">{{ row.relationLabel }}</text>
+                    </g>
+                    <g class="em-diagram-node" role="button" tabindex="0" cursor="pointer" @click="selectEntity(row.other)" @keydown.enter="selectEntity(row.other)">
+                      <title>{{ row.other.name }} · {{ row.other.code }} · {{ row.relationName || row.relationLabel }}</title>
+                      <rect x="510" :y="diagramNodeY(index) - 25" width="232" height="50" rx="11" fill="#fff" stroke="#d4dfeb" stroke-width="1.2" />
+                      <text x="626" :y="diagramNodeY(index) - 1" text-anchor="middle" fill="#24384e" font-size="13.5" font-weight="600">{{ truncate(row.other.name, 16) }}</text>
+                      <text x="626" :y="diagramNodeY(index) + 17" text-anchor="middle" fill="#8797a8" font-size="10.5">{{ row.other.code }}</text>
+                    </g>
                   </g>
-                </g>
-                <g>
-                  <rect x="18" :y="diagramHeight / 2 - 42" width="230" height="84" rx="12" fill="#fff5f1" stroke="#d5957b" stroke-width="1.5" />
-                  <text x="133" :y="diagramHeight / 2 - 3" text-anchor="middle" fill="#7e3e26" font-size="14" font-weight="700">{{ truncate(selectedEntity.name, 14) }}</text>
-                  <text x="133" :y="diagramHeight / 2 + 20" text-anchor="middle" fill="#a77761" font-size="10.5">{{ selectedEntity.code }}</text>
-                </g>
-              </svg>
-            </div>
+                  <g>
+                    <rect x="18" :y="diagramHeight / 2 - 36" width="216" height="72" rx="14" fill="#fff6f1" stroke="#d08b68" stroke-width="1.5" />
+                    <rect x="18" :y="diagramHeight / 2 - 19" width="3.5" height="38" rx="1.75" fill="#b75b36" />
+                    <text x="130" :y="diagramHeight / 2 - 1" text-anchor="middle" fill="#7c3c22" font-size="15" font-weight="700">{{ truncate(selectedEntity.name, 13) }}</text>
+                    <text x="130" :y="diagramHeight / 2 + 20" text-anchor="middle" fill="#a87761" font-size="10.5">{{ selectedEntity.code }}</text>
+                  </g>
+                </svg>
+              </div>
+              <p v-else class="em-empty">没有符合筛选的关系</p>
+              <div v-if="filteredRelationRows.length > 8" class="em-rel-foot">
+                <span>显示 {{ visibleRelationRows.length }} / {{ filteredRelationRows.length }} 条</span>
+                <button type="button" class="link" @click="showAllRelations = !showAllRelations">{{ showAllRelations ? '收起' : `展开全部 ${filteredRelationRows.length} 条` }}</button>
+              </div>
+            </template>
             <p v-else class="em-empty">暂无直接关系</p>
           </template>
           <p v-else class="em-empty">从左侧目录选择实体查看关系</p>
@@ -979,15 +1051,37 @@ onBeforeUnmount(() => {
 .em-related-type { color: #8d9aab; font-size: 10.5px; }
 .em-rel-loading { display: flex; align-items: center; gap: 7px; padding: 8px 0; color: #8795a7; font-size: 11.5px; }
 .em-rel-error { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11.5px; }
-.em-rel-panel { min-height: 520px; display: flex; flex-direction: column; overflow: hidden; }
+.em-rel-panel { min-height: 300px; display: flex; flex-direction: column; overflow: hidden; }
 .em-rel-head { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 15px 17px 12px; border-bottom: 1px solid #edf1f6; background: linear-gradient(120deg, #f7fafc, #fff); }
 .em-rel-title { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; min-width: 0; }
 .em-rel-title code { color: #8796a7; font-family: var(--font-mono); font-size: 10.5px; }
 .em-rel-title h2 { flex-basis: 100%; margin: 5px 0 0; color: #20364c; font-size: 22px; line-height: 1.35; }
 .em-rel-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
 .em-rel-actions .button { min-height: 30px; padding: 4px 10px; font-size: 12px; }
-.em-diagram-scroll { flex: 1; max-height: min(68vh, 660px); overflow: auto; padding: 8px 4px 4px; background: #fbfcfe; }
+.em-rel-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 8px 15px; border-bottom: 1px solid #edf1f6; background: #fff; }
+.em-rel-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.em-rel-filters button { display: inline-flex; align-items: center; gap: 5px; height: 27px; padding: 0 9px; border: 1px solid #e0e8f0; border-radius: 999px; background: #fff; color: #63788e; font: inherit; font-size: 11.5px; cursor: pointer; }
+.em-rel-filters button b { color: #8a9aaa; font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.em-rel-filters button[aria-pressed='true'] { border-color: #9cbad5; background: #edf5fc; color: #24547e; }
+.em-rel-filters button[aria-pressed='true'] b { color: #24547e; }
+.em-type-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; }
+.em-type-dot.is-relates { background: #447daf; }
+.em-type-dot.is-depends { background: #aa7339; }
+.em-rel-search { display: flex; align-items: center; gap: 5px; margin-left: auto; padding: 0 8px; border: 1px solid #dde6ef; border-radius: 8px; background: #fff; transition: border-color 0.18s ease, box-shadow 0.18s ease; }
+.em-rel-search:focus-within { border-color: #adc3da; box-shadow: 0 0 0 2px rgba(75, 123, 181, 0.1); }
+.em-rel-search > svg { flex: none; color: #8d9aa9; }
+.em-rel-search input { width: 172px; height: 27px; border: 0; outline: 0; background: transparent; color: #365169; font-size: 11.5px; }
+.em-rel-search input::placeholder { color: #99a8b8; }
+.em-rel-search > button { display: inline-grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: none; color: #8b9aad; cursor: pointer; }
+.em-rel-search > button:hover { background: #eef4fa; color: #4e6b86; }
+.em-diagram-scroll { flex: 1; max-height: min(64vh, 590px); overflow: auto; padding: 6px 4px 2px; background-color: #fbfcfe; background-image: radial-gradient(#dce6f0 1px, transparent 1px); background-size: 18px 18px; }
 .em-diagram { display: block; width: 100%; height: auto; min-width: 560px; }
+.em-diagram-node rect { transition: fill 0.18s ease, stroke 0.18s ease; }
+.em-diagram-node:hover rect, .em-diagram-node:focus-visible rect { fill: #f2f8fe; stroke: #9bb8d3; }
+.em-diagram-node:focus-visible { outline: none; }
+.em-rel-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 16px 8px; border-top: 1px solid #edf1f6; background: #fff; color: #8796a7; font-size: 11px; }
+.em-rel-foot .link { color: #587fa2; font-size: 11.5px; }
+.em-rel-panel > .em-rel-loading { padding: 16px 17px; }
 .em-rel-panel .em-empty { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 280px; }
 @keyframes em-shimmer { 0% { background-position: 100% 0; } 100% { background-position: 0 0; } }
 @keyframes em-spin { to { transform: rotate(360deg); } }
