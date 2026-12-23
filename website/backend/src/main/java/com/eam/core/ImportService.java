@@ -778,6 +778,8 @@ class ImportService {
             String value = e.getValue() == null ? "" : e.getValue().strip();
             if (value.isEmpty()) continue;
             if (value.startsWith("释义") || value.startsWith("填写L") || value.startsWith("按“") || value.startsWith("采用“")
+                    || value.startsWith("当前已确认的业务领域名称") || value.startsWith("依据：")
+                    || value.startsWith("业务领域编码M19沿用")
                     || value.contains("查找材料") || value.contains("名称不得重复") || value.contains("编码应唯一")
                     || value.contains("必填）") || value.startsWith("1.该字段必填")) {
                 return true;

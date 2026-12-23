@@ -4,6 +4,7 @@ import { api, errorText, list, loadGraph, user, type Asset, type GraphData, type
 import BusinessMap from './BusinessMap.vue'
 import CapabilityModel from './CapabilityModel.vue'
 import BusinessObjectModel from './BusinessObjectModel.vue'
+import DomainModel from './DomainModel.vue'
 import EntityModel from './EntityModel.vue'
 import MarketModel from './MarketModel.vue'
 import ProductModel from './ProductModel.vue'
@@ -210,6 +211,13 @@ watch([baseline, () => props.tab], () => {
       :historical="!!baseline"
     />
     <ProcessModel
+      v-else-if="tab === 'process' && view !== 'domain'"
+      :baseline="baseline"
+      :editor="editor"
+      :historical="!!baseline"
+      :refresh-key="processRefresh"
+    />
+    <DomainModel
       v-else-if="tab === 'process'"
       :baseline="baseline"
       :editor="editor"
