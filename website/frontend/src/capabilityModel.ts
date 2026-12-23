@@ -41,6 +41,7 @@ export interface CapabilityRequirement {
   painPoint?: string
   expectedOutcome?: string
   digitalDirection?: string
+  proposingDepartment?: string
 }
 
 export interface CapabilityDomainRef { id: string; code: string; name: string }
@@ -93,6 +94,7 @@ function capabilityWorkspaceFromAssets(nodes: Asset[], baselineId?: string): Cap
     priority: text(asset.attributes, 'priority'), relatedCapabilities: text(asset.attributes, 'relatedCapabilities'),
     description: text(asset.attributes, 'description'), painPoint: text(asset.attributes, 'painPoint'),
     expectedOutcome: text(asset.attributes, 'expectedOutcome'), digitalDirection: text(asset.attributes, 'digitalDirection'),
+    proposingDepartment: text(asset.attributes, 'proposingDepartment'),
   }))
   const domains = nodes.filter((asset) => asset.type === 'DOMAIN').map((asset) => ({
     id: String(asset.id), code: asset.code, name: asset.name,

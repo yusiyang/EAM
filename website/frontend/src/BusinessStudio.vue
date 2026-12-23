@@ -8,6 +8,7 @@ import EntityModel from './EntityModel.vue'
 import MarketModel from './MarketModel.vue'
 import ProductModel from './ProductModel.vue'
 import ProcessModel from './ProcessModel.vue'
+import RequirementModel from './RequirementModel.vue'
 import BusinessLibrary from './BusinessLibrary.vue'
 import BusinessCompare from './BusinessCompare.vue'
 import BusinessMaturity from './BusinessMaturity.vue'
@@ -29,6 +30,7 @@ const processRefresh = ref(0)
 const objectRefresh = ref(0)
 const entityRefresh = ref(0)
 const capabilityRefresh = ref(0)
+const requirementRefresh = ref(0)
 let ticket = 0
 let pending: AbortController | undefined
 const historyRequest = new AbortController()
@@ -65,6 +67,13 @@ async function load(refresh = true) {
     busy.value = false
     error.value = ''
     if (refresh) capabilityRefresh.value += 1
+    return
+  }
+  if (props.tab === 'requirements') {
+    // 高阶需求使用能力规划专用读取空间（需求 + 关联能力 + 领域），不再走通用资产表。
+    busy.value = false
+    error.value = ''
+    if (refresh) requirementRefresh.value += 1
     return
   }
   // 流程模型按领域/资产按需加载，不再请求全量业务图谱（曾约 20MB）
@@ -178,6 +187,13 @@ watch([baseline, () => props.tab], () => {
       :historical="!!baseline"
       :baseline="baseline"
       :refresh-key="capabilityRefresh"
+    />
+    <RequirementModel
+      v-else-if="tab === 'requirements'"
+      :editor="editor"
+      :historical="!!baseline"
+      :baseline="baseline"
+      :refresh-key="requirementRefresh"
     />
     <MarketModel
       v-else-if="tab === 'market'"

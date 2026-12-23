@@ -65,7 +65,7 @@ watch(() => route.fullPath, async (_, __, cleanup) => {
 <template>
   <p v-if="locateError" role="alert" class="inline-error">{{ locateError }}</p>
   <p v-else-if="locating" role="status">正在定位业务资产…</p>
-  <BusinessStudio v-else-if="!['requirements','stakeholders'].includes(active.key)" :key="active.key"
+  <BusinessStudio v-else-if="active.key !== 'stakeholders'" :key="active.key"
     :tab="active.key" :title="active.title" :types="active.types || []"
     :relations="active.key === 'entity' && entityView === 'relations'"
     :view="active.key === 'entity' ? entityView : undefined">
@@ -79,6 +79,7 @@ watch(() => route.fullPath, async (_, __, cleanup) => {
     <template #actions>
       <RouterLink v-if="active.key === 'process'" class="button" to="/business?tab=stakeholders">干系人 / 角色 / 事件</RouterLink>
       <RouterLink v-if="active.key === 'capability'" class="button" to="/business?tab=requirements">高阶需求</RouterLink>
+      <RouterLink v-if="active.key === 'requirements'" class="button" to="/business?tab=capability">返回能力模型</RouterLink>
     </template>
   </BusinessStudio>
   <FeatureView v-else page-title :key="active.key" :title="active.title" :description="active.description" domain="BUSINESS" :types="active.types ? [...active.types] : []" :collections="active.collections ? [...active.collections] : []" :graph="!!active.graph" :diff="!!active.diff" :new-type="active.types?.[0] || ''">

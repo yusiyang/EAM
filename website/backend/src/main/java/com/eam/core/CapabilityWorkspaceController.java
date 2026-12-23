@@ -32,7 +32,7 @@ class CapabilityWorkspaceController {
 
     private record RequirementRow(String id, String code, String name, int version, String number, String domain,
                                   String priority, String relatedCapabilities, String description, String painPoint,
-                                  String expectedOutcome, String digitalDirection) {}
+                                  String expectedOutcome, String digitalDirection, String proposingDepartment) {}
 
     private record DomainRef(String id, String code, String name) {}
 
@@ -70,7 +70,8 @@ class CapabilityWorkspaceController {
                     return new RequirementRow(asset.id(), asset.code(), asset.name(), asset.version(),
                             text(attrs, "requirementNo"), text(attrs, "domainName"), text(attrs, "priority"),
                             text(attrs, "relatedCapabilities"), text(attrs, "description"),
-                            text(attrs, "painPoint"), text(attrs, "expectedOutcome"), text(attrs, "digitalDirection"));
+                            text(attrs, "painPoint"), text(attrs, "expectedOutcome"), text(attrs, "digitalDirection"),
+                            text(attrs, "proposingDepartment"));
                 })
                 .toList();
 
