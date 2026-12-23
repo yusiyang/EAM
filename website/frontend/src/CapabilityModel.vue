@@ -116,7 +116,7 @@ const dirRows = computed<DirRow[]>(() => {
       const l2Id = l2GroupId(group.name, sub.name)
       const l2Start = rows.length
       rows.push({ a: groupAsset(l2Id, sub.name, 'L2', group.name, sub.name), depth: 1, count: sub.items.length, end: 0 })
-      for (const cap of sub.items) rows.push({ a: directoryAsset(cap), depth: 2, count: 0, end: 0 })
+      for (const cap of sub.items) rows.push({ a: directoryAsset(cap), depth: 2, count: 0, end: rows.length + 1 })
       rows[l2Start].end = rows.length
     }
     rows[l1Start].count = l2Count
@@ -177,7 +177,8 @@ const filteredCapabilities = computed(() => {
     if (statusFilter.value === 'DONE' && !isDone(cap)) return false
     if (statusFilter.value === 'TODO' && isDone(cap)) return false
     if (!keyword) return true
-    return [cap.name, cap.code, cap.domain, cap.l1, cap.l2, cap.purpose, cap.definition, cap.ownerDepartment, cap.responsibleComponentText, cap.sourceBasis]
+    return [cap.name, cap.code, cap.domain, cap.l1, cap.l2, cap.purpose, cap.definition, cap.scope, cap.ownerDepartment,
+      cap.responsibleComponentText, cap.responsibleActivityText, cap.sourceBasis]
       .some((value) => String(value || '').toLowerCase().includes(keyword))
   }).sort((a, b) => a.order - b.order)
 })

@@ -120,7 +120,10 @@ const flat = computed(() => {
       matched++
       matchedKeys.add(rowKey(row.a))
     }
-    if (hit < row.end) result.push({ ...row, count: 0, end: 0 })
+    // 叶子节点没有后代，部分调用方按惯例把 end 留为 0；搜索时按单行子树处理，
+    // 否则命中的三级/末级节点会被当作“不在命中子树内”而丢掉。
+    const subtreeEnd = row.end > i ? row.end : i + 1
+    if (hit < subtreeEnd) result.push({ ...row, count: 0, end: 0 })
   }
   result.reverse()
   // 按保留后的子树重算直接下级数与子树终点，折叠只作用于当前筛选结果。

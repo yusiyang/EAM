@@ -646,16 +646,42 @@ watch(
   { deep: true },
 )
 
+const cpcRoot = computed(() => {
+  let current = selected.value
+  const seen = new Set<Asset>()
+  while (current && !seen.has(current)) {
+    seen.add(current)
+    const parent = parentOf(current)
+    if (!parent) return current
+    current = parent
+  }
+  return roots.value[0]
+})
+const cpcScope = computed(() => (cpcRoot.value ? [...subtree(cpcRoot.value)] : []))
+const cpcRootKey = computed(() => (cpcRoot.value ? String(cpcRoot.value.id) : ''))
+function selectCpcRoot(event: Event) {
+  const target = event.target as HTMLSelectElement
+  const root = roots.value.find((item) => String(item.id) === target.value)
+  if (!root || !cpcRoot.value || sameId(cpcRoot.value.id, root.id)) return
+  selected.value = root
+  cpcError.value = ''
+  void nextTick(() => {
+    if (cpcFull.value) fsFit()
+    else if (view.value === 'cpc' && cpcAuto.value) applyFit()
+    if (cpcAsideOpen.value) scrollAsideTop()
+  })
+}
+
 const cpcInput = computed(() => ({
-  category: MARKET_CPC_KEY,
-  nodes: scope.value.map((a) => ({
+  category: cpcRoot.value ? classOf(cpcRoot.value) : MARKET_CPC_KEY,
+  nodes: cpcScope.value.map((a) => ({
     key: String(a.id),
     name: a.name || a.code || String(a.id),
     code: a.code,
     level: effectiveLevel(a),
     definition: typeof a.attributes.definition === 'string' ? a.attributes.definition : '',
   })),
-  parents: Object.fromEntries(scope.value.map((a) => [String(a.id), parentOf(a) ? String(parentOf(a)!.id) : undefined])),
+  parents: Object.fromEntries(cpcScope.value.map((a) => [String(a.id), parentOf(a) ? String(parentOf(a)!.id) : undefined])),
 }))
 const cpcModel = computed(() => buildCpc(cpcInput.value))
 /** 结构化编辑下锁定对齐、统一尺寸与自由偏移，仅保留顺序、颜色与行/列间距 */
@@ -686,7 +712,7 @@ const cpcMatch = computed(() => {
   const q = cpcQuery.value.trim().toLowerCase()
   if (!q) return null
   const matched = new Set<string>()
-  for (const a of scope.value) {
+  for (const a of cpcScope.value) {
     if (a.name.toLowerCase().includes(q) || a.code.toLowerCase().includes(q)) matched.add(String(a.id))
   }
   return { q, matched }
@@ -1472,7 +1498,7 @@ async function showInCpc() {
   })
 }
 function exportBaseName() {
-  return '市场分类-CPC树形图'
+  return `市场分类-${cpcRoot.value?.name || 'CPC'}树形图`
 }
 function exportDoc() {
   return cpcSvg(cpcModel.value, {
@@ -1845,6 +1871,12 @@ if (!selected.value) selected.value = defaultSelection()
       <section class="panel cpc-panel" aria-label="CPC 分层分类树形图">
         <div class="cpc-bar">
           <template v-if="cpcDrawable">
+            <label class="cpc-root-select">
+              <span>分类</span>
+              <select :value="cpcRootKey" aria-label="选择 CPC 根分类" @change="selectCpcRoot">
+                <option v-for="root in roots" :key="root.id" :value="String(root.id)">{{ root.name }}</option>
+              </select>
+            </label>
             <label class="search cpc-search">
               <Search :size="15" aria-hidden="true" />
               <input
@@ -2190,6 +2222,12 @@ if (!selected.value) selected.value = defaultSelection()
             <span>{{ cpcModel.subtitle }}</span>
           </div>
           <span class="cpc-spacer"></span>
+          <label class="cpc-root-select is-full">
+            <span>分类</span>
+            <select :value="cpcRootKey" aria-label="选择 CPC 根分类" @change="selectCpcRoot">
+              <option v-for="root in roots" :key="root.id" :value="String(root.id)">{{ root.name }}</option>
+            </select>
+          </label>
           <div class="cpc-zoom" role="group" aria-label="缩放控制" title="缩放画布（支持鼠标滚轮与触摸板双指捏合）">
             <button type="button" class="cz-btn" title="缩小" aria-label="缩小" @click="fsZoomBy(-0.1)">
               <Minus :size="14" aria-hidden="true" />
@@ -2502,6 +2540,33 @@ if (!selected.value) selected.value = defaultSelection()
   gap: 8px;
   padding: 10px 14px;
   border-bottom: 1px solid var(--line);
+}
+.cpc-root-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  color: #6e7f92;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.cpc-root-select select {
+  height: 30px;
+  min-width: 82px;
+  padding: 0 24px 0 8px;
+  border: 1px solid #d8e1ea;
+  border-radius: 7px;
+  background: #fff;
+  color: #33485c;
+  font-size: 12px;
+  cursor: pointer;
+}
+.cpc-root-select select:focus-visible {
+  outline: 2px solid rgba(79, 123, 181, 0.35);
+  outline-offset: 1px;
+}
+.cpc-root-select.is-full {
+  margin-left: 2px;
 }
 .cpc-search {
   flex: 0 1 250px;
@@ -2953,11 +3018,11 @@ if (!selected.value) selected.value = defaultSelection()
   font-size: 12px;
   color: var(--muted);
 }
-.full-bar .button {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
+  .full-bar .button {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
 .full-scroll {
   flex: 1;
   min-height: 0;

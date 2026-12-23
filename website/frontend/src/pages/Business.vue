@@ -41,9 +41,6 @@ function changeEntityView(view: EntityView) {
   void router.replace({ query: { ...route.query, tab: 'entity', view } })
 }
 const locating = computed(() => !route.query.tab && typeof route.query.asset === 'string' && !!route.query.asset)
-const processWorkbench = computed(() => active.value.key === 'process'
-  && ((typeof route.query.domain === 'string' && Boolean(route.query.domain))
-    || (typeof route.query.scenario === 'string' && Boolean(route.query.scenario))))
 const locateError = ref('')
 watch(() => route.fullPath, async (_, __, cleanup) => {
   locateError.value = ''
@@ -76,7 +73,7 @@ watch(() => route.fullPath, async (_, __, cleanup) => {
   <BusinessStudio v-else-if="active.key !== 'stakeholders'" :key="active.key"
     :tab="active.key" :title="active.title" :types="active.types || []"
     :relations="active.key === 'entity' && entityView === 'relations'"
-    :view="active.key === 'entity' ? entityView : active.key === 'process' && processWorkbench ? 'workbench' : undefined">
+    :view="active.key === 'entity' ? entityView : undefined">
     <template #subnav>
       <div v-if="active.key === 'entity'" class="entity-subnav">
         <div class="segmented entity-views" aria-label="实体模型视图">
