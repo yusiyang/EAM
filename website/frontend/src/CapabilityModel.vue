@@ -24,7 +24,7 @@ const route = useRoute(), router = useRouter()
 const workspace = ref<CapabilityWorkspace>({ capabilities: [], requirements: [], domains: [] })
 const loading = ref(true), error = ref('')
 type CapabilityViewMode = 'overview' | 'directory'
-const viewMode = ref<CapabilityViewMode>('overview')
+const viewMode = ref<CapabilityViewMode>('directory')
 const l1Filter = ref(''), l2Filter = ref('')
 const domainFilter = ref('')
 const statusFilter = ref<'ALL' | 'DONE' | 'TODO'>('ALL')
@@ -347,8 +347,8 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
     <ModelBar :metrics="capabilityMetrics" :readonly="historical">
       <template #controls>
         <div class="segmented cp-view-switch" role="group" aria-label="能力模型展示方式">
-          <button type="button" :aria-pressed="viewMode === 'overview'" @click="setViewMode('overview')">能力全景</button>
           <button type="button" :aria-pressed="viewMode === 'directory'" @click="setViewMode('directory')">能力目录</button>
+          <button type="button" :aria-pressed="viewMode === 'overview'" @click="setViewMode('overview')">能力全景</button>
         </div>
       </template>
       <template #actions>
