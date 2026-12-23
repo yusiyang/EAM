@@ -31,7 +31,6 @@ const groupFilter = ref('')
 const query = ref('')
 const page = ref(1), pageSize = ref(24)
 const selectedId = ref('')
-const dirTree = ref<InstanceType<typeof DirectoryTree> | null>(null)
 const toolsRef = ref<InstanceType<typeof BusinessMap> | null>(null)
 const detailBusy = ref(false), detailError = ref('')
 let ticket = 0
@@ -41,7 +40,7 @@ const domains = computed(() => workspace.value.domains)
 const canEdit = computed(() => props.editor && !props.historical)
 const splitTags = (value?: string) => Array.from(new Set(String(value || '')
   .split(/[、；;，,\n]+/).map((part) => part.trim()).filter(Boolean)))
-const domainsByLevel = computed(() => {
+const domainTypes = computed(() => {
   const map = new Map<string, DomainRecord[]>()
   for (const domain of domains.value) {
     const name = domain.domainLevelName || '未分层领域'
@@ -52,7 +51,8 @@ const domainsByLevel = computed(() => {
   return [...map.entries()].map(([name, items]) => ({ name, items, total: items.length }))
     .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name, 'zh-CN'))
 })
-const levelOrder = computed(() => new Map(domainsByLevel.value.map((group, index) => [group.name, index])))
+const sortedDomains = computed(() => [...domains.value].sort((a, b) =>
+  a.name.localeCompare(b.name, 'zh-CN') || a.code.localeCompare(b.code, 'zh-CN', { numeric: true })))
 function domainAsset(domain: DomainRecord): Asset {
   return {
     id: domain.id, code: domain.code, name: domain.name, domain: 'BUSINESS', type: 'DOMAIN', status: 'ACTIVE',
@@ -67,57 +67,20 @@ function domainAsset(domain: DomainRecord): Asset {
   }
 }
 const toolGraph = computed(() => ({ nodes: domains.value.map(domainAsset), edges: [] }))
-const groupId = (name: string) => `domain-group:${name}`
-function groupAsset(name: string, total: number): Asset {
-  return {
-    id: groupId(name), code: '', name, domain: 'BUSINESS', type: 'DOMAIN_GROUP', status: 'ACTIVE',
-    version: 0, orgId: '', attributes: { total },
-  }
-}
-const dirRows = computed<DirRow[]>(() => {
-  const rows: DirRow[] = []
-  for (const group of domainsByLevel.value) {
-    const start = rows.length
-    rows.push({ a: groupAsset(group.name, group.total), depth: 0, count: group.items.length, end: 0 })
-    for (const domain of [...group.items].sort((a, b) => a.code.localeCompare(b.code, 'zh-CN', { numeric: true }) || a.name.localeCompare(b.name, 'zh-CN'))) {
-      rows.push({ a: domainAsset(domain), depth: 1, count: 0, end: 0 })
-    }
-    rows[start].end = rows.length
-  }
-  return rows
-})
+const dirRows = computed<DirRow[]>(() => sortedDomains.value.map((domain) =>
+  ({ a: domainAsset(domain), depth: 0, count: 0, end: 0 })))
 function dirMeta(a: Asset): DirMeta {
-  if (a.type === 'DOMAIN_GROUP') return { tag: '领域层级', extra: `${a.attributes?.total ?? 0} 个领域` }
   return { tag: String(a.attributes?.serviceClass || '未分类'), code: a.code }
 }
-const dirSelectedId = computed(() => selectedId.value || (groupFilter.value ? groupId(groupFilter.value) : ''))
-watch(dirTree, async (tree) => {
-  if (!tree) return
-  await nextTick()
-  tree.collapseAll()
-})
+const dirSelectedId = computed(() => selectedId.value)
 function selectDirNode(a: Asset) {
-  if (a.type === 'DOMAIN_GROUP') {
-    groupFilter.value = a.name
-    query.value = ''
-    page.value = 1
-    if (selectedId.value) backToList()
-    return
-  }
   const domain = domains.value.find((item) => String(item.id) === String(a.id))
   if (domain) selectDomain(domain)
 }
 async function locateDirNode(a: Asset) {
-  if (a.type === 'DOMAIN_GROUP') {
-    groupFilter.value = a.name
-    query.value = ''
-    page.value = 1
-    if (selectedId.value) backToList()
-    return
-  }
   const domain = domains.value.find((item) => String(item.id) === String(a.id))
   if (!domain) return
-  groupFilter.value = domain.domainLevelName || '未分层领域'
+  if (groupFilter.value && groupFilter.value !== (domain.domainLevelName || '未分层领域')) groupFilter.value = ''
   query.value = ''
   page.value = 1
   if (selectedId.value) backToList()
@@ -135,23 +98,22 @@ const metrics = computed(() => {
   const countLevel = (name: string) => domains.value.filter((domain) => domain.domainLevelName === name).length
   return [
     { value: empty ? '…' : domains.value.length, label: '个领域资产' },
-    { value: empty ? '…' : countLevel('管理领域'), label: '个管理领域' },
-    { value: empty ? '…' : countLevel('产品领域'), label: '个产品领域' },
-    { value: empty ? '…' : countLevel('业务领域'), label: '个业务领域' },
-    { value: empty ? '…' : countLevel('客户领域'), label: '个客户领域' },
+    { value: empty ? '…' : countLevel('管理领域'), label: '个管理类' },
+    { value: empty ? '…' : countLevel('产品领域'), label: '个产品类' },
+    { value: empty ? '…' : countLevel('业务领域'), label: '个业务类' },
+    { value: empty ? '…' : countLevel('客户领域'), label: '个客户类' },
   ]
 })
 
 const filteredDomains = computed(() => {
   const keyword = query.value.trim().toLowerCase()
-  return domains.value.filter((domain) => {
+  return sortedDomains.value.filter((domain) => {
     if (groupFilter.value && (domain.domainLevelName || '未分层领域') !== groupFilter.value) return false
     if (!keyword) return true
     return [domain.name, domain.code, domain.purpose, domain.definition, domain.scope, domain.capabilityText,
       domain.executiveRole, domain.systems, domain.departments, domain.serviceClass, domain.domainLevelName]
       .some((value) => String(value || '').toLowerCase().includes(keyword))
-  }).sort((a, b) => (levelOrder.value.get(a.domainLevelName || '未分层领域') ?? 999) - (levelOrder.value.get(b.domainLevelName || '未分层领域') ?? 999)
-    || a.code.localeCompare(b.code, 'zh-CN', { numeric: true }) || a.name.localeCompare(b.name, 'zh-CN'))
+  })
 })
 const pagedDomains = computed(() => filteredDomains.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
 watch([groupFilter, query], () => { page.value = 1 })
@@ -176,6 +138,7 @@ function dirReadonly(a: Asset) { return a.type === 'DOMAIN_GROUP' }
 function findDomain(a: Asset) { return domains.value.find((domain) => String(domain.id) === String(a.id)) }
 function findDomainRecord(domain: DomainRecord) { return domains.value.find((item) => String(item.id) === String(domain.id)) }
 function selectDomain(domain: DomainRecord) {
+  if (groupFilter.value && groupFilter.value !== (domain.domainLevelName || '未分层领域')) groupFilter.value = ''
   selectedId.value = String(domain.id)
   void router.replace({ query: { ...route.query, domainAsset: String(domain.id) } })
 }
@@ -313,7 +276,6 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
 
     <div v-else-if="domains.length" class="domain-layout">
       <DirectoryTree
-        ref="dirTree"
         class="dm-tree-panel"
         title="领域目录"
         :rows="dirRows"
@@ -356,7 +318,7 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
               <p v-if="detailError" class="inline-error dm-detail-error" role="alert">{{ detailError }}</p>
             </header>
             <dl class="dm-facts">
-              <div><dt>领域层级</dt><dd>{{ selectedDomain.domainLevelName || '—' }}</dd></div>
+              <div><dt>领域类型</dt><dd>{{ selectedDomain.domainLevelName || '—' }}</dd></div>
               <div><dt>服务分类</dt><dd>{{ selectedDomain.serviceClass || '—' }}</dd></div>
               <div><dt>下属流程</dt><dd>{{ selectedProcess ? `${selectedProcess.valueStreams} 条价值流 · ${selectedProcess.activities} 个活动` : '暂无下属流程' }}</dd></div>
               <div><dt>关联能力</dt><dd>{{ selectedCapabilities.length }} 项</dd></div>
@@ -431,6 +393,13 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
         <section v-else class="panel dm-list" aria-label="领域列表">
           <header class="dm-list-head">
             <div><h2>{{ groupFilter || '全部领域' }}</h2><span>{{ filteredDomains.length }} 个领域</span></div>
+            <div class="dm-type-filters" role="group" aria-label="按领域类型筛选">
+              <button type="button" :aria-pressed="!groupFilter" @click="groupFilter = ''">全部 <b>{{ domains.length }}</b></button>
+              <button v-for="type in domainTypes" :key="type.name" type="button" :aria-pressed="groupFilter === type.name" @click="groupFilter = type.name">
+                {{ type.name }} <b>{{ type.total }}</b>
+              </button>
+            </div>
+            <p class="dm-type-note">领域类型是源表的分类标签，不是上级领域；当前数据没有领域之间的上下级关系。</p>
           </header>
           <div class="dm-toolbar">
             <label class="dm-search"><Search :size="14" aria-hidden="true" /><input v-model="query" type="search" placeholder="搜索领域名称、编码、定义、角色、系统或部门" aria-label="搜索领域" /><button v-if="query" type="button" aria-label="清空搜索" @click="query = ''"><X :size="12" aria-hidden="true" /></button></label>
@@ -491,9 +460,15 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
 .dm-back:hover { color: #b04a36; }
 .dm-list { overflow: hidden; }
 .dm-list-head { padding: 15px 17px 10px; }
-.dm-list-head > div { display: flex; align-items: baseline; gap: 8px; }
+.dm-list-head > div:first-child { display: flex; align-items: baseline; gap: 8px; }
 .dm-list-head h2 { margin: 0; color: #20364c; font-size: 16px; }
 .dm-list-head span { color: #8a99aa; font-size: 11.5px; }
+.dm-type-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-top: 9px; }
+.dm-type-filters button { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border: 1px solid #e0e8f0; border-radius: 6px; background: #fff; color: #5f7890; font: inherit; font-size: 11px; line-height: 1.6; cursor: pointer; }
+.dm-type-filters button:hover { border-color: #b9cfdf; background: #f8fbfe; }
+.dm-type-filters button[aria-pressed="true"] { border-color: #c5d9e8; background: #edf6fc; color: #2e5c7d; font-weight: 600; }
+.dm-type-filters button b { color: #8a9caf; font-size: 10px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.dm-type-note { margin: 7px 0 0; color: #91a0b0; font-size: 10.5px; line-height: 1.6; }
 .dm-toolbar { display: flex; padding: 0 16px 12px; border-bottom: 1px solid #edf1f6; }
 .dm-search { display: flex; align-items: center; gap: 5px; flex: 1 1 240px; max-width: 420px; min-height: 30px; padding: 0 8px; border: 1px solid #dde6ef; border-radius: 8px; background: #fff; }
 .dm-search:focus-within { border-color: #adc3da; box-shadow: 0 0 0 2px rgba(75, 123, 181, 0.1); }
