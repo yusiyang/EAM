@@ -1,0 +1,667 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ArrowLeft, ChevronRight, Download, ListTree, Plus, Search, Upload, X, Pencil, Trash2 } from 'lucide-vue-next'
+import { ApiError, api, errorText, segment, type Asset } from './api'
+import {
+  capabilityToolGraph, fetchCapabilityWorkspace, fetchCapabilityWorkspaceFallback,
+  type CapabilityRecord, type CapabilityRequirement, type CapabilityWorkspace,
+} from './capabilityModel'
+import { saveJson } from './businessModel'
+import BusinessMap from './BusinessMap.vue'
+import ModelBar from './ModelBar.vue'
+import Pagination from './Pagination.vue'
+
+const props = withDefaults(defineProps<{
+  editor?: boolean
+  historical?: boolean
+  baseline?: string
+  refreshKey?: number
+}>(), { editor: false, historical: false, baseline: '', refreshKey: 0 })
+const route = useRoute(), router = useRouter()
+
+const workspace = ref<CapabilityWorkspace>({ capabilities: [], requirements: [], domains: [] })
+const loading = ref(true), error = ref('')
+const l1Filter = ref(''), l2Filter = ref('')
+const expandedL1 = ref<Set<string>>(new Set())
+const domainFilter = ref('')
+const statusFilter = ref<'ALL' | 'DONE' | 'TODO'>('ALL')
+const query = ref('')
+const page = ref(1), pageSize = ref(24)
+const selectedId = ref('')
+const toolsRef = ref<InstanceType<typeof BusinessMap> | null>(null)
+const detailBusy = ref(false), detailError = ref('')
+let ticket = 0
+let request: AbortController | undefined
+
+const capabilities = computed(() => workspace.value.capabilities)
+const requirements = computed(() => workspace.value.requirements)
+const canEdit = computed(() => props.editor && !props.historical)
+const isDone = (cap: CapabilityRecord) => cap.implementationStatus === '已实现'
+const implementedCount = computed(() => capabilities.value.filter(isDone).length)
+const todoCount = computed(() => capabilities.value.length - implementedCount.value)
+
+const splitNames = (value?: string) => Array.from(new Set(String(value || '')
+  .split(/[、,，;；\n]+/).map((part) => part.trim()).filter(Boolean)))
+const requirementsByCapability = computed(() => {
+  const names = new Map(capabilities.value.map((cap) => [cap.name, cap]))
+  const map = new Map<string, CapabilityRequirement[]>()
+  for (const requirement of requirements.value) {
+    for (const name of splitNames(requirement.relatedCapabilities)) {
+      if (!names.has(name)) continue
+      const list = map.get(name) || []
+      list.push(requirement)
+      map.set(name, list)
+    }
+  }
+  return map
+})
+const reqCount = (cap: CapabilityRecord) => requirementsByCapability.value.get(cap.name)?.length || 0
+
+interface CapabilityL2Group { name: string; order: number; total: number; done: number; percent: number }
+interface CapabilityL1Group { name: string; order: number; total: number; done: number; percent: number; groups: CapabilityL2Group[] }
+const hierarchy = computed<CapabilityL1Group[]>(() => {
+  const map = new Map<string, { name: string; order: number; total: number; done: number; groups: Map<string, { name: string; order: number; total: number; done: number }> }>()
+  for (const cap of [...capabilities.value].sort((a, b) => a.order - b.order)) {
+    const l1Name = cap.l1 || '未归类', l2Name = cap.l2 || '未归类', order = Number(cap.order) || 9999
+    let l1 = map.get(l1Name)
+    if (!l1) {
+      l1 = { name: l1Name, order, total: 0, done: 0, groups: new Map() }
+      map.set(l1Name, l1)
+    }
+    let l2 = l1.groups.get(l2Name)
+    if (!l2) {
+      l2 = { name: l2Name, order, total: 0, done: 0 }
+      l1.groups.set(l2Name, l2)
+    }
+    l1.total += 1
+    l2.total += 1
+    if (isDone(cap)) { l1.done += 1; l2.done += 1 }
+  }
+  return [...map.values()].sort((a, b) => a.order - b.order).map((l1) => ({
+    name: l1.name, order: l1.order, total: l1.total, done: l1.done,
+    percent: l1.total ? Math.round((l1.done / l1.total) * 100) : 0,
+    groups: [...l1.groups.values()].sort((a, b) => a.order - b.order).map((l2) => ({
+      name: l2.name, order: l2.order, total: l2.total, done: l2.done,
+      percent: l2.total ? Math.round((l2.done / l2.total) * 100) : 0,
+    })),
+  }))
+})
+const l2Count = computed(() => hierarchy.value.reduce((total, group) => total + group.groups.length, 0))
+const allPercent = computed(() => capabilities.value.length ? Math.round((implementedCount.value / capabilities.value.length) * 100) : 0)
+const capabilityMetrics = computed(() => {
+  const empty = loading.value && !capabilities.value.length
+  return [
+    { value: empty ? '…' : hierarchy.value.length, label: '个一级能力' },
+    { value: empty ? '…' : l2Count.value, label: '个二级能力' },
+    { value: empty ? '…' : capabilities.value.length, label: '项三级能力' },
+    { value: empty ? '…' : implementedCount.value, label: '项已实现' },
+    { value: empty ? '…' : todoCount.value, label: '项未实现' },
+  ]
+})
+const domainOptions = computed(() => {
+  const counts = new Map<string, number>()
+  for (const cap of capabilities.value) {
+    const name = cap.domain || '未归领域'
+    counts.set(name, (counts.get(name) || 0) + 1)
+  }
+  return [...counts.entries()].map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-CN'))
+})
+
+const selectedCapability = computed(() => capabilities.value.find((cap) => String(cap.id) === selectedId.value) || null)
+const selectedRequirements = computed(() => selectedCapability.value ? requirementsByCapability.value.get(selectedCapability.value.name) || [] : [])
+const selectedSiblings = computed(() => selectedCapability.value
+  ? capabilities.value.filter((cap) => cap.l1 === selectedCapability.value!.l1 && cap.l2 === selectedCapability.value!.l2 && String(cap.id) !== selectedId.value).sort((a, b) => a.order - b.order)
+  : [])
+const selectedOwners = computed(() => splitNames(selectedCapability.value?.ownerDepartment))
+const selectedComponents = computed(() => splitNames(selectedCapability.value?.responsibleComponentText))
+const selectedActivities = computed(() => splitNames(selectedCapability.value?.responsibleActivityText))
+
+const scopedCapabilities = computed(() => capabilities.value.filter((cap) =>
+  (!l1Filter.value || cap.l1 === l1Filter.value)
+  && (!l2Filter.value || cap.l2 === l2Filter.value)
+  && (!domainFilter.value || (cap.domain || '未归领域') === domainFilter.value)))
+const scopeTitle = computed(() => l2Filter.value ? `${l1Filter.value} / ${l2Filter.value}` : l1Filter.value || domainFilter.value || '全部能力')
+const scopedCounts = computed(() => {
+  const done = scopedCapabilities.value.filter(isDone).length
+  return { all: scopedCapabilities.value.length, done, todo: scopedCapabilities.value.length - done }
+})
+const filteredCapabilities = computed(() => {
+  const keyword = query.value.trim().toLowerCase()
+  return scopedCapabilities.value.filter((cap) => {
+    if (statusFilter.value === 'DONE' && !isDone(cap)) return false
+    if (statusFilter.value === 'TODO' && isDone(cap)) return false
+    if (!keyword) return true
+    return [cap.name, cap.code, cap.domain, cap.l1, cap.l2, cap.purpose, cap.definition, cap.ownerDepartment, cap.responsibleComponentText, cap.sourceBasis]
+      .some((value) => String(value || '').toLowerCase().includes(keyword))
+  }).sort((a, b) => a.order - b.order)
+})
+const pagedCapabilities = computed(() => filteredCapabilities.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
+watch([l1Filter, l2Filter, domainFilter, statusFilter, query], () => { page.value = 1 })
+
+const toolGraph = computed(() => capabilityToolGraph(workspace.value))
+async function waitForTools(): Promise<InstanceType<typeof BusinessMap> | null> {
+  for (let attempt = 0; attempt < 30 && !toolsRef.value; attempt += 1) {
+    await nextTick()
+    if (!toolsRef.value) await new Promise((resolve) => window.setTimeout(resolve, 25))
+  }
+  return toolsRef.value
+}
+async function runTools(action: (tools: InstanceType<typeof BusinessMap>) => void) {
+  if (!canEdit.value) return
+  const tools = await waitForTools()
+  if (tools) action(tools)
+}
+function createCapability() { void runTools((tools) => tools.createBusinessObject()) }
+function createCapabilityFromTemplate() { void runTools((tools) => tools.openTemplates()) }
+async function fullCapabilityAsset(cap: CapabilityRecord): Promise<Asset> {
+  return api<Asset>(`/modeling/assets/${segment(cap.id)}?version=${segment(String(cap.version))}`, { timeout: 60000 })
+}
+async function editSelectedCapability() {
+  const cap = selectedCapability.value
+  if (!cap || !canEdit.value || detailBusy.value) return
+  detailBusy.value = true
+  detailError.value = ''
+  try {
+    const asset = await fullCapabilityAsset(cap)
+    await runTools((tools) => tools.editBusinessObject(asset))
+  } catch (failure) { detailError.value = errorText(failure) }
+  finally { detailBusy.value = false }
+}
+async function retireSelectedCapability() {
+  const cap = selectedCapability.value
+  if (!cap || !canEdit.value || detailBusy.value) return
+  detailBusy.value = true
+  detailError.value = ''
+  try {
+    const asset = await fullCapabilityAsset(cap)
+    await runTools((tools) => tools.retireBusinessObject(asset))
+  } catch (failure) { detailError.value = errorText(failure) }
+  finally { detailBusy.value = false }
+}
+function exportCapabilities() { saveJson('能力清单', capabilities.value) }
+
+const routeAsset = computed(() => typeof route.query.asset === 'string' ? route.query.asset : '')
+watch(routeAsset, (id) => {
+  if (!id) { selectedId.value = ''; return }
+  if (capabilities.value.some((cap) => String(cap.id) === id)) selectedId.value = id
+}, { immediate: true })
+function selectCapability(cap: CapabilityRecord) {
+  selectedId.value = String(cap.id)
+  detailError.value = ''
+  revealL1(cap.l1)
+  void router.replace({ query: { ...route.query, asset: String(cap.id) } })
+}
+function clearAssetQuery() {
+  const next = { ...route.query }
+  delete next.asset
+  return next
+}
+function backToList() {
+  selectedId.value = ''
+  detailError.value = ''
+  void router.replace({ query: clearAssetQuery() })
+}
+function revealL1(name: string) {
+  if (!name || expandedL1.value.has(name)) return
+  expandedL1.value = new Set([...expandedL1.value, name])
+}
+function toggleL1(name: string) {
+  const next = new Set(expandedL1.value)
+  if (next.has(name)) next.delete(name)
+  else next.add(name)
+  expandedL1.value = next
+}
+function resetListFilters() {
+  domainFilter.value = ''
+  statusFilter.value = 'ALL'
+  query.value = ''
+  page.value = 1
+  if (selectedId.value) backToList()
+}
+function chooseAll() {
+  l1Filter.value = ''
+  l2Filter.value = ''
+  resetListFilters()
+}
+function chooseL1(name: string) {
+  l1Filter.value = name
+  l2Filter.value = ''
+  revealL1(name)
+  resetListFilters()
+}
+function chooseL2(l1: string, l2: string) {
+  l1Filter.value = l1
+  l2Filter.value = l2
+  revealL1(l1)
+  resetListFilters()
+}
+function statusClass(cap: CapabilityRecord) { return isDone(cap) ? 'is-done' : 'is-todo' }
+function priorityClass(priority: string) {
+  return priority === '高' ? 'is-high' : priority === '中' ? 'is-mid' : 'is-low'
+}
+
+async function loadWorkspace(force = false) {
+  const id = ++ticket
+  request?.abort()
+  request = new AbortController()
+  loading.value = true
+  error.value = ''
+  try {
+    let data: CapabilityWorkspace
+    try {
+      data = await fetchCapabilityWorkspace(request.signal, props.baseline)
+    } catch (failure) {
+      if (!(failure instanceof ApiError) || ![404, 405].includes(failure.status)) throw failure
+      data = await fetchCapabilityWorkspaceFallback(request.signal, props.baseline, force)
+    }
+    if (id !== ticket) return
+    workspace.value = {
+      baselineId: data.baselineId,
+      capabilities: data.capabilities || [],
+      requirements: data.requirements || [],
+      domains: data.domains || [],
+    }
+    const requested = routeAsset.value
+    const selected = requested ? capabilities.value.find((cap) => String(cap.id) === requested) : undefined
+    selectedId.value = selected ? requested : ''
+    if (selected) revealL1(selected.l1)
+  } catch (failure) {
+    if (id === ticket) error.value = errorText(failure)
+  } finally {
+    if (id === ticket) loading.value = false
+  }
+}
+watch(() => props.baseline, () => {
+  l1Filter.value = ''
+  l2Filter.value = ''
+  expandedL1.value = new Set()
+  domainFilter.value = ''
+  statusFilter.value = 'ALL'
+  query.value = ''
+  page.value = 1
+  detailError.value = ''
+  void loadWorkspace(false)
+}, { immediate: true })
+watch(() => props.refreshKey, () => { void loadWorkspace(true) })
+onBeforeUnmount(() => { ticket += 1; request?.abort() })
+</script>
+
+<template>
+  <div class="capability-model">
+    <ModelBar :metrics="capabilityMetrics" :readonly="historical">
+      <template #actions>
+        <button type="button" class="button primary" :disabled="!canEdit" @click="createCapability">
+          <Plus :size="14" aria-hidden="true" />新增能力
+        </button>
+        <button type="button" class="button" :disabled="!canEdit" @click="createCapabilityFromTemplate">
+          <ListTree :size="14" aria-hidden="true" />从模板新建
+        </button>
+        <RouterLink v-if="canEdit" class="button" to="/imports"><Upload :size="14" aria-hidden="true" />导入清单</RouterLink>
+        <button v-else type="button" class="button" disabled><Upload :size="14" aria-hidden="true" />导入清单</button>
+        <button type="button" class="button" @click="exportCapabilities">
+          <Download :size="14" aria-hidden="true" />导出清单
+        </button>
+      </template>
+    </ModelBar>
+
+    <p v-if="error" class="inline-error cp-load-error" role="alert">
+      能力模型加载失败：{{ error }}
+      <button type="button" class="link" @click="loadWorkspace(false)">重试</button>
+    </p>
+    <div v-if="loading && !capabilities.length" class="panel cp-loading" role="status" aria-live="polite">
+      <div class="cp-loading-title"><span class="cp-spinner" aria-hidden="true"></span>正在读取能力模型…</div>
+      <div class="cp-loading-grid" aria-hidden="true"><i v-for="n in 4" :key="n"></i></div>
+    </div>
+    <section v-else-if="!capabilities.length && !error" class="panel cp-empty">
+      <p>暂无能力数据</p>
+    </section>
+    <div v-else-if="capabilities.length" class="capability-layout">
+      <aside class="panel cp-side" aria-label="能力架构目录">
+        <header class="cp-side-head">
+          <div><h2>能力架构</h2><span>{{ hierarchy.length }} 个一级 · {{ l2Count }} 个二级</span></div>
+        </header>
+        <div class="cp-side-scroll">
+          <button type="button" class="cp-domain is-all" :aria-pressed="!l1Filter && !l2Filter" @click="chooseAll">
+            <span class="cp-domain-line"><strong>全部能力</strong><span class="cp-domain-count">{{ capabilities.length }}</span></span>
+            <span class="cp-domain-meta">已实现 {{ implementedCount }} · 未实现 {{ todoCount }}</span>
+            <span class="cp-domain-track" aria-hidden="true"><i :style="{ width: `${allPercent}%` }"></i></span>
+          </button>
+          <div v-for="group in hierarchy" :key="group.name" class="cp-l1">
+            <div class="cp-l1-row">
+              <button type="button" class="cp-tree-toggle" :aria-expanded="expandedL1.has(group.name)" :aria-label="`${expandedL1.has(group.name) ? '收起' : '展开'}${group.name}的二级能力`" @click="toggleL1(group.name)">
+                <ChevronRight :size="14" aria-hidden="true" />
+              </button>
+              <button type="button" class="cp-domain cp-l1-main" :aria-pressed="l1Filter === group.name && !l2Filter" @click="chooseL1(group.name)">
+                <span class="cp-domain-line"><strong>{{ group.name }}</strong><span class="cp-domain-count">{{ group.total }}</span></span>
+                <span class="cp-domain-meta">已实现 {{ group.done }} · 未实现 {{ group.total - group.done }}</span>
+                <span class="cp-domain-track" :class="{ 'is-empty': !group.done }" aria-hidden="true"><i :style="{ width: `${group.percent}%` }"></i></span>
+              </button>
+            </div>
+            <div v-if="expandedL1.has(group.name)" class="cp-l2-list">
+              <button v-for="sub in group.groups" :key="sub.name" type="button" class="cp-l2" :aria-pressed="l1Filter === group.name && l2Filter === sub.name" @click="chooseL2(group.name, sub.name)">
+                <span class="cp-l2-top"><span>{{ sub.name }}</span><b>{{ sub.total }}</b></span>
+                <span class="cp-l2-meta">{{ sub.done }} / {{ sub.total }} 已实现</span>
+                <span class="cp-l2-track" aria-hidden="true"><i :style="{ width: `${sub.percent}%` }"></i></span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <main class="cp-main">
+        <template v-if="selectedCapability">
+          <div class="cp-backrow">
+            <button type="button" class="cp-back" @click="backToList"><ArrowLeft :size="14" aria-hidden="true" />返回能力列表</button>
+          </div>
+          <article class="panel cp-detail">
+            <header class="cp-detail-head">
+              <div class="cp-detail-topline">
+                <div class="cp-tags">
+                  <span class="cp-domain-chip"><i aria-hidden="true"></i>{{ selectedCapability.domain || '未归领域' }}</span>
+                  <span class="cp-level">{{ selectedCapability.level || 'L3' }} 业务能力</span>
+                  <span class="cp-status" :class="statusClass(selectedCapability)">{{ selectedCapability.implementationStatus || '未标注' }}</span>
+                  <code>{{ selectedCapability.code }}</code>
+                </div>
+                <div class="cp-detail-actions">
+                  <button type="button" class="button" :disabled="!canEdit || detailBusy" @click="editSelectedCapability"><Pencil :size="14" aria-hidden="true" />编辑能力</button>
+                  <button type="button" class="button cp-retire-btn" :disabled="!canEdit || detailBusy" @click="retireSelectedCapability"><Trash2 :size="14" aria-hidden="true" />申请退役</button>
+                </div>
+              </div>
+              <div class="cp-hierarchy-path">{{ selectedCapability.l1 }}<i>/</i>{{ selectedCapability.l2 }}</div>
+              <h2>{{ selectedCapability.name }}</h2>
+              <div class="cp-purpose"><span>目的</span><p>{{ selectedCapability.purpose || '—' }}</p></div>
+              <p v-if="detailError" class="inline-error cp-detail-error" role="alert">{{ detailError }}</p>
+            </header>
+            <dl class="cp-facts">
+              <div><dt>所属业务领域</dt><dd>{{ selectedCapability.domain || '未归领域' }}</dd></div>
+              <div><dt>实施状态</dt><dd><span class="cp-status" :class="statusClass(selectedCapability)">{{ selectedCapability.implementationStatus || '未标注' }}</span></dd></div>
+              <div><dt>来源依据</dt><dd>{{ selectedCapability.sourceBasis || '—' }}</dd></div>
+              <div><dt>关联高阶需求</dt><dd>{{ selectedRequirements.length }} 项</dd></div>
+            </dl>
+            <div class="cp-detail-body">
+              <section class="cp-prose">
+                <h3><span class="cp-mark" aria-hidden="true"></span>定义</h3>
+                <p>{{ selectedCapability.definition || '—' }}</p>
+              </section>
+              <section class="cp-prose">
+                <h3><span class="cp-mark is-warm" aria-hidden="true"></span>适用范围</h3>
+                <p>{{ selectedCapability.scope || '—' }}</p>
+              </section>
+            </div>
+            <section class="cp-ownership">
+              <div class="cp-owner-col">
+                <h3>责任部门</h3>
+                <div v-if="selectedOwners.length" class="cp-tag-list"><span v-for="owner in selectedOwners" :key="owner">{{ owner }}</span></div>
+                <p v-else class="cp-muted">—</p>
+              </div>
+              <div class="cp-owner-col">
+                <h3>承载组件</h3>
+                <div v-if="selectedComponents.length" class="cp-tag-list is-soft"><span v-for="name in selectedComponents" :key="name">{{ name }}</span></div>
+                <p v-else class="cp-muted">—</p>
+                <template v-if="selectedActivities.length">
+                  <h3 class="cp-owner-second">承载环节</h3>
+                  <div class="cp-tag-list is-soft"><span v-for="name in selectedActivities" :key="name">{{ name }}</span></div>
+                </template>
+              </div>
+            </section>
+            <section v-if="selectedSiblings.length" class="cp-siblings">
+              <header class="cp-section-head">
+                <h3>同组能力 <small>{{ selectedSiblings.length }} 项</small></h3>
+              </header>
+              <div class="cp-sibling-list">
+                <button v-for="sibling in selectedSiblings" :key="sibling.id" type="button" class="cp-sibling" @click="selectCapability(sibling)">
+                  <i class="cp-dot" :class="isDone(sibling) ? 'is-done' : 'is-todo'" aria-hidden="true"></i>
+                  <span>{{ sibling.name }}</span>
+                </button>
+              </div>
+            </section>
+            <section class="cp-requirements">
+              <header class="cp-section-head">
+                <h3>关联高阶需求 <small>{{ selectedRequirements.length }} 项</small></h3>
+                <span v-if="!selectedRequirements.length">暂无直接关联需求</span>
+              </header>
+              <div v-if="selectedRequirements.length" class="cp-req-list">
+                <RouterLink v-for="requirement in selectedRequirements" :key="requirement.id" class="cp-req" :to="{ path: '/business', query: { tab: 'requirements', asset: requirement.id } }">
+                  <div class="cp-req-top">
+                    <span v-if="requirement.priority" class="cp-priority" :class="priorityClass(requirement.priority)">{{ requirement.priority }}优先级</span>
+                    <span v-if="requirement.number" class="cp-req-number">需求 {{ requirement.number }}</span>
+                    <span v-if="requirement.domain" class="cp-req-domain">{{ requirement.domain }}</span>
+                  </div>
+                  <strong>{{ requirement.name }}</strong>
+                  <p>{{ requirement.description || requirement.painPoint || '—' }}</p>
+                  <span class="cp-req-more">查看需求 →</span>
+                </RouterLink>
+              </div>
+            </section>
+          </article>
+        </template>
+
+        <template v-else>
+          <section class="panel cp-list" aria-label="能力列表">
+            <header class="cp-list-head">
+              <div><h2>{{ scopeTitle }}</h2><span>{{ filteredCapabilities.length }} 项三级能力</span></div>
+            </header>
+            <div class="cp-toolbar">
+              <div class="segmented cp-status-filter" role="group" aria-label="按实施状态筛选">
+                <button type="button" :aria-pressed="statusFilter === 'ALL'" @click="statusFilter = 'ALL'">全部 <b>{{ scopedCounts.all }}</b></button>
+                <button type="button" :aria-pressed="statusFilter === 'DONE'" @click="statusFilter = 'DONE'"><i class="cp-dot is-done" aria-hidden="true"></i>已实现 <b>{{ scopedCounts.done }}</b></button>
+                <button type="button" :aria-pressed="statusFilter === 'TODO'" @click="statusFilter = 'TODO'"><i class="cp-dot is-todo" aria-hidden="true"></i>未实现 <b>{{ scopedCounts.todo }}</b></button>
+              </div>
+              <label class="cp-domain-filter">
+                <span>业务领域</span>
+                <select v-model="domainFilter" aria-label="按业务领域筛选">
+                  <option value="">全部领域（{{ capabilities.length }}）</option>
+                  <option v-for="option in domainOptions" :key="option.name" :value="option.name">{{ option.name }}（{{ option.count }}）</option>
+                </select>
+              </label>
+              <label class="cp-search">
+                <Search :size="14" aria-hidden="true" />
+                <input v-model="query" type="search" placeholder="搜索能力名称、编码、职责或定义" aria-label="搜索能力" />
+                <button v-if="query" type="button" aria-label="清空搜索" @click="query = ''"><X :size="12" aria-hidden="true" /></button>
+              </label>
+            </div>
+            <div v-if="pagedCapabilities.length" class="cp-grid">
+              <button v-for="cap in pagedCapabilities" :key="cap.id" type="button" class="cp-card" @click="selectCapability(cap)">
+                <span class="cp-card-top">
+                  <span class="cp-domain-chip" :title="`${cap.l1} / ${cap.l2}`"><i aria-hidden="true"></i>{{ cap.l1 }} / {{ cap.l2 }}</span>
+                  <span class="cp-status" :class="statusClass(cap)">{{ cap.implementationStatus || '未标注' }}</span>
+                </span>
+                <strong>{{ cap.name }}</strong>
+                <p>{{ cap.purpose || '—' }}</p>
+                <span class="cp-card-foot">
+                  <code>{{ cap.code }}</code>
+                  <span class="cp-card-meta">
+                    <span v-if="reqCount(cap)" class="cp-req-count">需求 {{ reqCount(cap) }}</span>
+                    <span class="cp-card-link">查看 →</span>
+                  </span>
+                </span>
+              </button>
+            </div>
+            <div v-else class="cp-empty-list">
+              <p>没有符合条件的能力</p>
+              <button type="button" class="link" @click="chooseAll">清除筛选</button>
+            </div>
+            <div v-if="filteredCapabilities.length > pageSize" class="cp-pagination">
+              <Pagination v-model:page="page" v-model:page-size="pageSize" :total="filteredCapabilities.length" :sizes="[12, 24, 36, 48]" />
+            </div>
+          </section>
+        </template>
+      </main>
+    </div>
+
+    <BusinessMap
+      v-if="capabilities.length"
+      ref="toolsRef"
+      :graph="toolGraph"
+      :types="['CAPABILITY']"
+      :editor="editor"
+      :historical="historical"
+      :relations="false"
+      tools-only
+    />
+  </div>
+</template>
+
+<style scoped>
+.capability-model { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.cp-load-error { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cp-loading { padding: 25px 20px; }
+.cp-loading-title { display: flex; align-items: center; gap: 8px; color: #71849a; font-size: 13px; }
+.cp-spinner { width: 14px; height: 14px; border: 1.5px solid #d7e1eb; border-top-color: #6a8ca8; border-radius: 50%; animation: cp-spin 0.8s linear infinite; }
+@keyframes cp-spin { to { transform: rotate(360deg); } }
+.cp-loading-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 18px; }
+.cp-loading-grid i { display: block; height: 112px; border-radius: 10px; background: linear-gradient(90deg, #f4f7fb 25%, #fbfcfe 37%, #f4f7fb 63%); background-size: 400% 100%; animation: cp-shimmer 1.3s ease infinite; }
+@keyframes cp-shimmer { 0% { background-position: 100% 50%; } 100% { background-position: 0 50%; } }
+.cp-empty { padding: 44px 20px; text-align: center; color: #7b8da1; font-size: 13px; }
+.capability-layout { display: grid; grid-template-columns: 258px minmax(0, 1fr); gap: 14px; align-items: start; min-width: 0; }
+.cp-side { position: sticky; top: 72px; max-height: calc(100dvh - 84px); overflow: hidden; display: flex; flex-direction: column; }
+.cp-side-head { padding: 14px 16px 10px; border-bottom: 1px solid #edf1f6; }
+.cp-side-head > div { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.cp-side-head h2 { margin: 0; color: #20364c; font-size: 14px; }
+.cp-side-head span { color: #8a99aa; font-size: 11px; }
+.cp-side-scroll { overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 4px; }
+.cp-domain { display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 9px 9px 8px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: #425a72; text-align: left; font: inherit; cursor: pointer; transition: background-color 0.16s ease, border-color 0.16s ease; }
+.cp-domain:hover { background: #f5f9fd; border-color: #e1eaf3; }
+.cp-domain:focus-visible { outline: 2px solid #9cbad5; outline-offset: 1px; }
+.cp-domain[aria-pressed='true'] { background: #fff3f2; border-color: #f0d5d1; }
+.cp-domain.is-all { margin-bottom: 3px; border-bottom: 1px solid #edf1f6; border-radius: 8px; }
+.cp-domain-line { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
+.cp-domain-line strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #2d445b; font-size: 12px; font-weight: 600; }
+.cp-domain[aria-pressed='true'] .cp-domain-line strong { color: #9c3e31; }
+.cp-l1-row { display: flex; align-items: stretch; gap: 2px; min-width: 0; }
+.cp-l1-row .cp-domain { flex: 1; min-width: 0; }
+.cp-tree-toggle { display: inline-grid; place-items: center; flex: none; width: 22px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: #8b9daf; cursor: pointer; }
+.cp-tree-toggle:hover { background: #f2f7fb; color: #496b88; }
+.cp-tree-toggle:focus-visible { outline: 2px solid #9cbad5; outline-offset: -1px; }
+.cp-tree-toggle svg { transition: transform 0.16s ease; }
+.cp-tree-toggle[aria-expanded='true'] svg { transform: rotate(90deg); }
+.cp-l2-list { display: flex; flex-direction: column; gap: 2px; margin: 1px 0 6px 21px; padding-left: 7px; border-left: 1px solid #e6edf4; }
+.cp-l2 { display: flex; flex-direction: column; gap: 3px; width: 100%; padding: 6px 7px 5px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: #536b82; text-align: left; font: inherit; cursor: pointer; }
+.cp-l2:hover { background: #f5f9fd; border-color: #e4edf5; }
+.cp-l2:focus-visible { outline: 2px solid #9cbad5; outline-offset: 1px; }
+.cp-l2[aria-pressed='true'] { background: #f3f8fd; border-color: #c8dceb; color: #24557e; }
+.cp-l2-top { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; min-width: 0; }
+.cp-l2-top span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; line-height: 1.5; }
+.cp-l2-top b { flex: none; color: #6e859c; font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.cp-l2-meta { color: #99a7b6; font-size: 9.5px; line-height: 1.3; }
+.cp-l2-track { display: block; width: 100%; height: 2px; border-radius: 99px; background: #f0e6dd; overflow: hidden; }
+.cp-l2-track i { display: block; height: 100%; border-radius: inherit; background: #6ba586; }
+.cp-domain-count { flex: none; color: #5d7590; font-size: 12px; font-variant-numeric: tabular-nums; }
+.cp-domain-meta { color: #8a99aa; font-size: 10px; line-height: 1.4; }
+.cp-domain-track { display: block; height: 3px; width: 100%; border-radius: 99px; background: #f1e6dc; overflow: hidden; }
+.cp-domain-track i { display: block; height: 100%; border-radius: inherit; background: #4f9a72; }
+.cp-domain-track.is-empty { background: #f1e6dc; }
+.cp-domain-track.is-empty i { min-width: 0; }
+.cp-main { min-width: 0; display: grid; gap: 10px; }
+.cp-backrow { display: flex; align-items: center; }
+.cp-back { display: inline-flex; align-items: center; gap: 5px; padding: 2px 0; border: 0; background: none; color: #607b96; font: inherit; font-size: 12px; cursor: pointer; }
+.cp-back:hover { color: #b04a36; }
+.cp-list { overflow: hidden; }
+.cp-list-head { padding: 15px 17px 10px; }
+.cp-list-head > div { display: flex; align-items: baseline; gap: 8px; }
+.cp-list-head h2 { margin: 0; color: #20364c; font-size: 16px; }
+.cp-list-head span { color: #8a99aa; font-size: 11.5px; }
+.cp-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 0 16px 12px; border-bottom: 1px solid #edf1f6; }
+.cp-domain-filter { display: inline-flex; align-items: center; gap: 5px; flex: none; color: #7a8da1; font-size: 11.5px; white-space: nowrap; }
+.cp-domain-filter select { width: auto; max-width: 170px; height: 30px; padding: 0 6px; border: 1px solid #dde6ef; border-radius: 8px; background: #fff; color: #405b75; font: inherit; font-size: 11px; }
+.cp-domain-filter select:focus { outline: 2px solid rgba(75, 123, 181, 0.22); outline-offset: 1px; }
+.cp-status-filter button { display: inline-flex; align-items: center; gap: 5px; min-height: 29px; padding: 4px 9px; font-size: 11.5px; }
+.cp-status-filter b { color: #7e91a5; font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.cp-status-filter button[aria-pressed='true'] b { color: #2b5d88; }
+.cp-dot { width: 6px; height: 6px; border-radius: 50%; }
+.cp-dot.is-done { background: #4f9a72; }
+.cp-dot.is-todo { background: #c4914c; }
+.cp-search { display: flex; align-items: center; gap: 5px; flex: 1 1 170px; max-width: 270px; min-height: 30px; padding: 0 8px; border: 1px solid #dde6ef; border-radius: 8px; background: #fff; }
+.cp-search:focus-within { border-color: #adc3da; box-shadow: 0 0 0 2px rgba(75, 123, 181, 0.1); }
+.cp-search > svg { flex: none; color: #8d9aa9; }
+.cp-search input { min-width: 0; flex: 1; height: 27px; border: 0; outline: 0; background: transparent; color: #365169; font-size: 11.5px; }
+.cp-search input::placeholder { color: #99a8b8; }
+.cp-search button { display: inline-grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: none; color: #8b9aad; cursor: pointer; }
+.cp-search button:hover { background: #eef4fa; color: #4e6b86; }
+.cp-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 13px 16px 15px; }
+.cp-card { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; padding: 12px 13px 11px; border: 1px solid #e1e8f0; border-radius: 9px; background: #fff; color: inherit; text-align: left; font: inherit; cursor: pointer; transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease; }
+.cp-card:hover { border-color: #b7cddd; box-shadow: 0 3px 10px rgba(47, 82, 112, 0.08); transform: translateY(-1px); }
+.cp-card:focus-visible { outline: 2px solid #9cbad5; outline-offset: 1px; }
+.cp-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
+.cp-domain-chip { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #687e94; font-size: 10.5px; }
+.cp-domain-chip i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: #829fbb; }
+.cp-status { display: inline-flex; align-items: center; flex: none; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; font-weight: 600; line-height: 1.65; }
+.cp-status.is-done { background: #eaf6ef; color: #2d7c53; }
+.cp-status.is-todo { background: #fff3df; color: #976321; }
+.cp-card strong { color: #213a53; font-size: 13.5px; font-weight: 650; line-height: 1.45; }
+.cp-card p { display: -webkit-box; margin: 0; overflow: hidden; color: #60758b; font-size: 11.5px; line-height: 1.7; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.cp-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; margin-top: 3px; }
+.cp-card-foot code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #91a0b1; font-family: var(--font-mono); font-size: 9.5px; }
+.cp-card-meta { display: inline-flex; align-items: center; gap: 8px; flex: none; }
+.cp-req-count { color: #6e8da7; font-size: 10px; }
+.cp-card-link { color: #6485a5; font-size: 10.5px; white-space: nowrap; }
+.cp-empty-list { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; min-height: 230px; color: #8b9bae; font-size: 12px; }
+.cp-pagination { padding: 0 16px 14px; }
+.cp-detail { overflow: hidden; }
+.cp-detail-head { padding: 16px 18px 14px; border-bottom: 1px solid #edf1f6; background: linear-gradient(120deg, #f7f9fc, #fff); }
+.cp-detail-topline { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; }
+.cp-tags { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; min-width: 0; }
+.cp-tags code { color: #8191a4; font-family: var(--font-mono); font-size: 10.5px; }
+.cp-level { padding: 1px 6px; border-radius: 4px; background: #eef3fa; color: #557591; font-size: 10.5px; line-height: 1.7; }
+.cp-detail-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+.cp-detail-actions .button { min-height: 30px; padding: 4px 10px; font-size: 12px; }
+.cp-retire-btn { color: #a13b3b; }
+.cp-retire-btn:hover:not(:disabled) { border-color: #e4b7b7; background: #fff5f5; color: #a22323; }
+.cp-hierarchy-path { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-top: 11px; color: #7d91a5; font-size: 11px; line-height: 1.5; }
+.cp-hierarchy-path i { font-style: normal; color: #b7c3ce; }
+.cp-detail-head h2 { margin: 5px 0 8px; color: #20364c; font-size: 24px; line-height: 1.35; }
+.cp-purpose { display: flex; align-items: flex-start; gap: 8px; }
+.cp-purpose > span { flex: none; padding: 1px 7px; border-radius: 4px; background: #edf4fb; color: #3e6a98; font-size: 10.5px; font-weight: 600; line-height: 17px; }
+.cp-purpose p { margin: 0; color: #4e6278; font-size: 12.5px; line-height: 1.8; }
+.cp-detail-error { margin-top: 9px; }
+.cp-facts { display: grid; grid-template-columns: 1.1fr 0.75fr 0.85fr 0.8fr; margin: 0; border-bottom: 1px solid #edf1f6; }
+.cp-facts > div { padding: 11px 16px; border-right: 1px solid #edf1f6; min-width: 0; }
+.cp-facts > div:last-child { border-right: 0; }
+.cp-facts dt { color: #8b99aa; font-size: 10.5px; line-height: 1.5; }
+.cp-facts dd { margin: 4px 0 0; color: #2e445a; font-size: 12.5px; line-height: 1.6; }
+.cp-detail-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-bottom: 1px solid #edf1f6; }
+.cp-prose { padding: 15px 17px 16px; min-width: 0; }
+.cp-prose + .cp-prose { border-left: 1px solid #edf1f6; }
+.cp-prose h3, .cp-ownership h3, .cp-section-head h3 { display: flex; align-items: center; gap: 6px; margin: 0 0 7px; color: #273d54; font-size: 13px; }
+.cp-mark { width: 3px; height: 13px; border-radius: 2px; background: #b2543b; }
+.cp-mark.is-warm { background: #a47b4e; }
+.cp-prose p { margin: 0; color: #52677d; font-size: 12px; line-height: 1.85; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cp-ownership { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0; border-bottom: 1px solid #edf1f6; }
+.cp-owner-col { padding: 14px 17px 15px; min-width: 0; }
+.cp-owner-col + .cp-owner-col { border-left: 1px solid #edf1f6; }
+.cp-owner-col h3 { margin-bottom: 7px; }
+.cp-owner-second { margin-top: 13px !important; }
+.cp-tag-list { display: flex; flex-wrap: wrap; gap: 5px; }
+.cp-tag-list span { padding: 2px 7px; border: 1px solid #e0e9f1; border-radius: 5px; background: #f7fafc; color: #48647d; font-size: 11px; line-height: 1.6; }
+.cp-tag-list.is-soft span { border-color: #e8e4db; background: #fcfaf6; color: #716858; }
+.cp-muted { margin: 0; color: #8b9aab; font-size: 11.5px; }
+.cp-siblings { padding: 12px 17px 14px; border-bottom: 1px solid #edf1f6; }
+.cp-siblings .cp-section-head { margin-bottom: 7px; }
+.cp-sibling-list { display: flex; flex-wrap: wrap; gap: 5px; }
+.cp-sibling { display: inline-flex; align-items: center; gap: 5px; padding: 3px 7px; border: 1px solid #e1e8f0; border-radius: 6px; background: #fbfdff; color: #48647d; font: inherit; font-size: 11px; line-height: 1.55; cursor: pointer; }
+.cp-sibling:hover { border-color: #b7cddd; background: #f2f8fd; color: #24557e; }
+.cp-sibling:focus-visible { outline: 2px solid #9cbad5; outline-offset: 1px; }
+.cp-requirements { padding: 14px 17px 16px; }
+.cp-section-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.cp-section-head h3 { margin: 0; }
+.cp-section-head small { margin-left: 3px; color: #8c99aa; font-size: 10.5px; font-weight: 500; }
+.cp-section-head > span { color: #8b9aab; font-size: 11px; }
+.cp-req-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.cp-req { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 10px 12px 9px; border: 1px solid #e1e8f0; border-radius: 8px; background: #fff; color: inherit; text-decoration: none; transition: border-color 0.16s ease, background-color 0.16s ease; }
+.cp-req:hover { border-color: #b7cddd; background: #fafdff; }
+.cp-req:focus-visible { outline: 2px solid #9cbad5; outline-offset: 1px; }
+.cp-req-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-height: 18px; }
+.cp-priority { padding: 0 5px; border-radius: 4px; font-size: 9.5px; font-weight: 600; line-height: 1.65; }
+.cp-priority.is-high { background: #fff0ea; color: #a64930; }
+.cp-priority.is-mid { background: #fff5df; color: #916222; }
+.cp-priority.is-low { background: #eef4fa; color: #57748f; }
+.cp-req-number { color: #8b9aab; font-size: 10px; }
+.cp-req-domain { margin-left: auto; color: #8b9aab; font-size: 10px; }
+.cp-req strong { color: #2c465f; font-size: 12.5px; font-weight: 600; line-height: 1.5; }
+.cp-req p { display: -webkit-box; margin: 0; overflow: hidden; color: #62788e; font-size: 11px; line-height: 1.65; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.cp-req-more { align-self: flex-end; margin-top: 1px; color: #6485a5; font-size: 10.5px; }
+@media (max-width: 1080px) { .capability-layout { grid-template-columns: 230px minmax(0, 1fr); } .cp-detail-body, .cp-ownership { grid-template-columns: minmax(0, 1fr); } .cp-prose + .cp-prose, .cp-owner-col + .cp-owner-col { border-left: 0; border-top: 1px solid #edf1f6; } }
+@media (max-width: 860px) { .capability-layout { grid-template-columns: minmax(0, 1fr); } .cp-side { position: static; max-height: 280px; } .cp-grid, .cp-req-list { grid-template-columns: minmax(0, 1fr); } .cp-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } .cp-facts > div:nth-child(2) { border-right: 0; } .cp-facts > div:nth-child(-n + 2) { border-bottom: 1px solid #edf1f6; } }
+</style>

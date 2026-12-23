@@ -2,6 +2,7 @@
 import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { api, errorText, list, loadGraph, user, type Asset, type GraphData, type RecordRow } from './api'
 import BusinessMap from './BusinessMap.vue'
+import CapabilityModel from './CapabilityModel.vue'
 import BusinessObjectModel from './BusinessObjectModel.vue'
 import EntityModel from './EntityModel.vue'
 import MarketModel from './MarketModel.vue'
@@ -27,6 +28,7 @@ const ledger = ref(false)
 const processRefresh = ref(0)
 const objectRefresh = ref(0)
 const entityRefresh = ref(0)
+const capabilityRefresh = ref(0)
 let ticket = 0
 let pending: AbortController | undefined
 const historyRequest = new AbortController()
@@ -58,6 +60,13 @@ async function loadAssetGraph(signal: AbortSignal): Promise<GraphData> {
   return { nodes, edges: [] }
 }
 async function load(refresh = true) {
+  if (props.tab === 'capability') {
+    // 能力模型自行读取能力/需求专用空间，不再为 166 条能力装载整个业务图谱。
+    busy.value = false
+    error.value = ''
+    if (refresh) capabilityRefresh.value += 1
+    return
+  }
   // 流程模型按领域/资产按需加载，不再请求全量业务图谱（曾约 20MB）
   if (props.tab === 'process') {
     busy.value = false
@@ -163,6 +172,13 @@ watch([baseline, () => props.tab], () => {
         <summary>评估记录与执行</summary>
         <Operations v-if="openedLedger" collection="business-assessments" /></details
     ></template>
+    <CapabilityModel
+      v-else-if="tab === 'capability'"
+      :editor="editor"
+      :historical="!!baseline"
+      :baseline="baseline"
+      :refresh-key="capabilityRefresh"
+    />
     <MarketModel
       v-else-if="tab === 'market'"
       :graph="graph"
