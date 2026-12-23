@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, Download, Plus, Search, X, Pencil, Workflow } from 'lucide-vue-next'
+import { ArrowLeft, Download, ListTree, Plus, Search, X, Pencil, Trash2, Upload, Workflow } from 'lucide-vue-next'
 import { ApiError, api, errorText, segment, type Asset } from './api'
 import {
   domainWorkspaceFromGraph, fetchDomainWorkspace, fetchDomainWorkspaceFallback,
@@ -10,6 +10,7 @@ import {
 import { fetchCapabilityWorkspace, fetchCapabilityWorkspaceFallback, type CapabilityRecord, type CapabilityWorkspace } from './capabilityModel'
 import type { ProcessScenarioSummary, ProcessScenariosPayload } from './processModel'
 import { saveJson } from './businessModel'
+import BusinessMap from './BusinessMap.vue'
 import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import ModelBar from './ModelBar.vue'
 import Pagination from './Pagination.vue'
@@ -32,6 +33,8 @@ const query = ref('')
 const page = ref(1), pageSize = ref(24)
 const selectedId = ref('')
 const dirTree = ref<InstanceType<typeof DirectoryTree> | null>(null)
+const toolsRef = ref<InstanceType<typeof BusinessMap> | null>(null)
+const detailBusy = ref(false), detailError = ref('')
 let ticket = 0
 let request: AbortController | undefined
 
@@ -54,9 +57,17 @@ const levelOrder = computed(() => new Map(domainsByLevel.value.map((group, index
 function domainAsset(domain: DomainRecord): Asset {
   return {
     id: domain.id, code: domain.code, name: domain.name, domain: 'BUSINESS', type: 'DOMAIN', status: 'ACTIVE',
-    version: domain.version, orgId: '', attributes: { domainLevelName: domain.domainLevelName, serviceClass: domain.serviceClass },
+    version: domain.version, orgId: '',
+    attributes: {
+      domainLevelName: domain.domainLevelName, serviceClass: domain.serviceClass, purpose: domain.purpose,
+      definition: domain.definition, scope: domain.scope, scopeInclude: domain.scopeInclude,
+      scopeExclude: domain.scopeExclude, capabilityText: domain.capabilityText, executiveRole: domain.executiveRole,
+      systems: domain.systems, departments: domain.departments, standardCode: domain.standardCode || '',
+      sourceCode: domain.sourceCode || '',
+    },
   }
 }
+const toolGraph = computed(() => ({ nodes: domains.value.map(domainAsset), edges: [] }))
 const groupId = (name: string) => `domain-group:${name}`
 function groupAsset(name: string, total: number): Asset {
   return {
@@ -154,7 +165,17 @@ const selectedCapabilities = computed(() => selectedDomain.value
 const selectedRoles = computed(() => splitTags(selectedDomain.value?.executiveRole))
 const selectedSystems = computed(() => splitTags(selectedDomain.value?.systems))
 const selectedDepartments = computed(() => splitTags(selectedDomain.value?.departments))
-const newDomainLink = { path: '/modeling', query: { new: '1', domain: 'BUSINESS', type: 'DOMAIN' } }
+const selectedAdjacentDomains = computed(() => {
+  const names = new Set<string>()
+  for (const match of String(selectedDomain.value?.scopeExclude || '').matchAll(/[（(]([^（）()]+)[）)]/g)) {
+    for (const name of splitTags(match[1])) names.add(name)
+  }
+  return [...names].map((name) => ({ name, domain: domains.value.find((domain) => domain.name === name) }))
+    .filter((item): item is { name: string; domain: DomainRecord } => Boolean(item.domain))
+})
+function dirReadonly(a: Asset) { return a.type === 'DOMAIN_GROUP' }
+function findDomain(a: Asset) { return domains.value.find((domain) => String(domain.id) === String(a.id)) }
+function findDomainRecord(domain: DomainRecord) { return domains.value.find((item) => String(item.id) === String(domain.id)) }
 function selectDomain(domain: DomainRecord) {
   selectedId.value = String(domain.id)
   void router.replace({ query: { ...route.query, domainAsset: String(domain.id) } })
@@ -169,6 +190,52 @@ function backToList() {
   void router.replace({ query: clearDomainAssetQuery() })
 }
 function exportDomains() { saveJson('业务领域清单', domains.value) }
+
+async function waitForTools(): Promise<InstanceType<typeof BusinessMap> | null> {
+  for (let attempt = 0; attempt < 30 && !toolsRef.value; attempt += 1) {
+    await nextTick()
+    if (!toolsRef.value) await new Promise((resolve) => window.setTimeout(resolve, 25))
+  }
+  return toolsRef.value
+}
+async function runTools(action: (tools: InstanceType<typeof BusinessMap>) => void) {
+  if (!canEdit.value) return
+  const tools = await waitForTools()
+  if (tools) action(tools)
+}
+function createDomain() { void runTools((tools) => tools.createBusinessObject()) }
+function createDomainFromTemplate() { void runTools((tools) => tools.openTemplates()) }
+async function fullDomainAsset(domain: DomainRecord): Promise<Asset> {
+  return api<Asset>(`/modeling/assets/${segment(domain.id)}?version=${segment(String(domain.version))}`, { timeout: 60000 })
+}
+async function openEditDomain(domain: DomainRecord) {
+  if (!domain || !canEdit.value || detailBusy.value) return
+  detailBusy.value = true
+  detailError.value = ''
+  try {
+    const asset = await fullDomainAsset(findDomainRecord(domain) || domain)
+    await runTools((tools) => tools.editBusinessObject(asset))
+  } catch (failure) { detailError.value = errorText(failure) }
+  finally { detailBusy.value = false }
+}
+async function openRetireDomain(domain: DomainRecord) {
+  if (!domain || !canEdit.value || detailBusy.value) return
+  detailBusy.value = true
+  detailError.value = ''
+  try {
+    const asset = await fullDomainAsset(findDomainRecord(domain) || domain)
+    await runTools((tools) => tools.retireBusinessObject(asset))
+  } catch (failure) { detailError.value = errorText(failure) }
+  finally { detailBusy.value = false }
+}
+async function editDirNode(a: Asset) {
+  const domain = findDomain(a)
+  if (domain) await openEditDomain(domain)
+}
+async function retireDirNode(a: Asset) {
+  const domain = findDomain(a)
+  if (domain) await openRetireDomain(domain)
+}
 
 const routeAsset = computed(() => typeof route.query.domainAsset === 'string' ? route.query.domainAsset : '')
 watch(routeAsset, (id) => {
@@ -228,8 +295,10 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
     <ModelBar :metrics="metrics" :readonly="historical">
       <template #controls><ProcessViewSwitch /></template>
       <template #actions>
-        <RouterLink v-if="canEdit" class="button primary" :to="newDomainLink"><Plus :size="14" aria-hidden="true" />新增领域</RouterLink>
-        <button v-else type="button" class="button primary" disabled><Plus :size="14" aria-hidden="true" />新增领域</button>
+        <button type="button" class="button primary" :disabled="!canEdit" @click="createDomain"><Plus :size="14" aria-hidden="true" />新增领域</button>
+        <button type="button" class="button" :disabled="!canEdit" @click="createDomainFromTemplate"><ListTree :size="14" aria-hidden="true" />从模板新建</button>
+        <RouterLink v-if="canEdit" class="button" to="/imports"><Upload :size="14" aria-hidden="true" />导入清单</RouterLink>
+        <button v-else type="button" class="button" disabled><Upload :size="14" aria-hidden="true" />导入清单</button>
         <button type="button" class="button" @click="exportDomains"><Download :size="14" aria-hidden="true" />导出清单</button>
       </template>
     </ModelBar>
@@ -253,13 +322,17 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
         :total="dirRows.length"
         :selected-id="dirSelectedId"
         :meta="dirMeta"
-        hint="点击节点筛选或查看详情 · 方向键浏览目录"
+        :editor="canEdit"
+        :historical="historical"
+        :readonly="dirReadonly"
+        hint="点击节点筛选或查看详情 · 方向键浏览目录 · 右键查看操作"
         empty-text="暂无领域目录数据。"
         search-placeholder="查找领域名称或编码"
-        :context-menu="false"
         @select="selectDirNode"
         @open-detail="selectDirNode"
         @locate="locateDirNode"
+        @inline-edit="editDirNode"
+        @retire="retireDirNode"
       />
       <main class="dm-main">
         <template v-if="selectedDomain">
@@ -275,12 +348,14 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
                   <code>{{ selectedDomain.code }}</code>
                 </div>
                 <div class="dm-detail-actions">
-                  <RouterLink v-if="canEdit" class="button" :to="{ path: '/modeling', query: { new: '1', asset: selectedDomain.id, domain: 'BUSINESS' } }"><Pencil :size="14" aria-hidden="true" />编辑领域</RouterLink>
+                  <button type="button" class="button" :disabled="!canEdit || detailBusy" @click="openEditDomain(selectedDomain)"><Pencil :size="14" aria-hidden="true" />编辑领域</button>
+                  <button type="button" class="button dm-retire-btn" :disabled="!canEdit || detailBusy" @click="openRetireDomain(selectedDomain)"><Trash2 :size="14" aria-hidden="true" />申请退役</button>
                   <RouterLink v-if="selectedProcess" class="button" :to="{ path: '/business', query: { tab: 'process', domain: selectedDomain.name } }"><Workflow :size="14" aria-hidden="true" />进入流程专题</RouterLink>
                 </div>
               </div>
               <h2>{{ selectedDomain.name }}</h2>
               <div class="dm-purpose"><span>目的</span><p>{{ selectedDomain.purpose || '—' }}</p></div>
+              <p v-if="detailError" class="inline-error dm-detail-error" role="alert">{{ detailError }}</p>
             </header>
             <dl class="dm-facts">
               <div><dt>领域层级</dt><dd>{{ selectedDomain.domainLevelName || '—' }}</dd></div>
@@ -325,6 +400,14 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
                 <h3 class="dm-second-title">关联系统</h3>
                 <div v-if="selectedSystems.length" class="dm-tag-list is-soft"><span v-for="name in selectedSystems" :key="name">{{ name }}</span></div>
                 <p v-else class="dm-muted">—</p>
+              </div>
+            </section>
+            <section v-if="selectedAdjacentDomains.length" class="dm-adjacent">
+              <h3>边界关联领域</h3>
+              <div class="dm-adjacent-list">
+                <button v-for="item in selectedAdjacentDomains" :key="item.name" type="button" class="dm-adjacent-link" @click="selectDomain(item.domain)">
+                  <strong>{{ item.name }}</strong><span>查看领域 →</span>
+                </button>
               </div>
             </section>
             <section class="dm-capabilities">
@@ -377,6 +460,17 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
         </section>
       </main>
     </div>
+
+    <BusinessMap
+      v-if="domains.length"
+      ref="toolsRef"
+      :graph="toolGraph"
+      :types="['DOMAIN']"
+      :editor="editor"
+      :historical="historical"
+      :relations="false"
+      tools-only
+    />
   </div>
 </template>
 
@@ -432,6 +526,9 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
 .dm-tags code { color: #8191a4; font-family: var(--font-mono); font-size: 10.5px; }
 .dm-detail-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
 .dm-detail-actions .button { min-height: 30px; padding: 4px 10px; font-size: 12px; }
+.dm-retire-btn { color: #a24a39; }
+.dm-retire-btn:hover:not(:disabled) { border-color: #d8aaa0; background: #fff7f5; }
+.dm-detail-error { margin-top: 8px; }
 .dm-detail-head h2 { margin: 10px 0 8px; color: #20364c; font-size: 24px; line-height: 1.35; }
 .dm-purpose { display: flex; align-items: flex-start; gap: 8px; }
 .dm-purpose > span { flex: none; padding: 1px 7px; border-radius: 4px; background: #edf4fb; color: #3e6a98; font-size: 10.5px; font-weight: 600; line-height: 17px; white-space: nowrap; }
@@ -459,6 +556,12 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
 .dm-tag-list.is-soft span { border-color: #e8e4db; background: #fcfaf6; color: #716858; }
 .dm-muted { margin: 0; color: #8b9aab; font-size: 11.5px; }
 .dm-capabilities, .dm-process { padding: 14px 17px 16px; }
+.dm-adjacent { padding: 14px 17px 2px; }
+.dm-adjacent h3 { margin: 0 0 8px; color: #273d54; font-size: 13px; }
+.dm-adjacent-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.dm-adjacent-link { display: inline-flex; align-items: center; gap: 7px; padding: 5px 9px; border: 1px solid #d9e5ef; border-radius: 7px; background: #f9fcff; color: #315a7b; font: inherit; font-size: 11.5px; cursor: pointer; }
+.dm-adjacent-link:hover { border-color: #aac4da; background: #f1f8fd; }
+.dm-adjacent-link span { color: #748fa8; font-size: 10px; }
 .dm-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
 .dm-section-head h3 { margin: 0; }
 .dm-section-head small { margin-left: 3px; color: #8c99aa; font-size: 10.5px; font-weight: 500; }
