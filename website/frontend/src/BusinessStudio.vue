@@ -10,6 +10,7 @@ import ProcessModel from './ProcessModel.vue'
 import BusinessLibrary from './BusinessLibrary.vue'
 import BusinessCompare from './BusinessCompare.vue'
 import BusinessMaturity from './BusinessMaturity.vue'
+import CrudMatrix from './CrudMatrix.vue'
 import GovernanceAnalysis from './pages/GovernanceAnalysis.vue'
 import RiskWorkbench from './pages/RiskWorkbench.vue'
 import FeatureView from './FeatureView.vue'
@@ -117,8 +118,8 @@ watch([baseline, () => props.tab], () => {
 </script>
 <template>
   <section class="studio">
-    <div class="button-row">
-      <h1 v-if="tab !== 'entity'">{{ title }}</h1>
+    <div class="button-row studio-top">
+      <h1>{{ title }}</h1>
       <slot name="actions" />
       <select v-if="history.length && !ledger" v-model="baseline" aria-label="切换基线">
         <option value="">当前生效基线</option>
@@ -192,6 +193,14 @@ watch([baseline, () => props.tab], () => {
       :baseline="baseline"
       :refresh-key="objectRefresh"
     />
+    <CrudMatrix
+      v-else-if="tab === 'entity' && view === 'crud'"
+      :baseline="baseline"
+      :historical="!!baseline"
+      :refresh-key="entityRefresh"
+    >
+      <template #subnav><slot name="subnav" /></template>
+    </CrudMatrix>
     <EntityModel
       v-else-if="tab === 'entity'"
       :key="tab"
@@ -201,7 +210,9 @@ watch([baseline, () => props.tab], () => {
       :historical="!!baseline"
       :baseline="baseline"
       :refresh-key="entityRefresh"
-    />
+    >
+      <template #subnav><slot name="subnav" /></template>
+    </EntityModel>
     <BusinessMap
       v-else
       :key="tab"
@@ -220,6 +231,7 @@ watch([baseline, () => props.tab], () => {
   grid-template-columns: minmax(0, 1fr);
 }
 h1 { margin-right: auto; }
+.studio-top { align-items: center; }
 .studio > .button-row { justify-content: flex-end; }
 select {
   width: auto;

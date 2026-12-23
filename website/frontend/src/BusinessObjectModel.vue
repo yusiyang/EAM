@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Download, Layers3, ListTree, Network, Pencil, Plus, Search, Trash2, Upload, X } from 'lucide-vue-next'
 import { ApiError, api, errorText, loadGraph, type Asset, type Edge, type GraphData } from './api'
 import BusinessMap from './BusinessMap.vue'
+import ModelBar from './ModelBar.vue'
 import Pagination from './Pagination.vue'
 import { saveJson } from './businessModel'
 import {
@@ -141,6 +142,12 @@ const mainStateKey = computed(() => {
 
 const linkedEntityCount = computed(() => atlas.value.linkedEntityCount || atlas.value.entityCount)
 const averageEntities = computed(() => (objects.value.length ? (linkedEntityCount.value / objects.value.length).toFixed(1) : '0'))
+const objectMetrics = computed(() => [
+  { value: objects.value.length || (loadingObjects.value ? '…' : 0), label: '业务对象' },
+  { value: entitiesReady.value ? linkedEntityCount.value : '…', label: '关联实体' },
+  { value: objects.value.length ? topics.value.length : '…', label: '主题分类' },
+  { value: entitiesReady.value ? averageEntities.value : '…', label: '平均实体覆盖' },
+])
 const topObjects = computed(() =>
   [...objects.value].sort((a, b) => entityCountOf(atlas.value, b.id) - entityCountOf(atlas.value, a.id) || String(a.name).localeCompare(String(b.name), 'zh-CN')).slice(0, 10),
 )
@@ -545,8 +552,8 @@ watch(
 
 <template>
   <div class="bo-model">
-    <div class="bo-modebar">
-      <span v-if="historical" class="bo-history-tag">历史基线 · 只读</span>
+    <ModelBar :metrics="objectMetrics" :readonly="historical">
+      <template #actions>
       <div v-if="objects.length" class="bo-actions" role="group" aria-label="业务对象维护">
         <button
           type="button"
@@ -574,7 +581,8 @@ watch(
           <Download :size="14" aria-hidden="true" />导出清单
         </button>
       </div>
-    </div>
+      </template>
+    </ModelBar>
 
     <div v-if="loadingObjects && !objects.length" class="bo-loading" role="status" aria-live="polite">
       <div class="bo-loading-title"><span class="bo-loading-spinner" aria-hidden="true"></span>正在读取业务对象清单…</div>
@@ -824,25 +832,6 @@ watch(
 
         <!-- 主题全景 -->
         <template v-else>
-          <div class="bo-metrics">
-            <article class="bo-metric is-primary">
-              <span class="bo-metric-icon"><Layers3 :size="18" aria-hidden="true" /></span>
-              <div><small>业务对象</small><strong>{{ objects.length }}</strong></div>
-            </article>
-            <article class="bo-metric">
-              <span class="bo-metric-icon is-teal"><Network :size="18" aria-hidden="true" /></span>
-              <div><small>关联实体</small><strong>{{ entitiesReady ? linkedEntityCount : '…' }}</strong></div>
-            </article>
-            <article class="bo-metric">
-              <span class="bo-metric-icon is-amber"><ListTree :size="18" aria-hidden="true" /></span>
-              <div><small>主题分类</small><strong>{{ topics.length }}</strong></div>
-            </article>
-            <article class="bo-metric">
-              <span class="bo-metric-icon is-violet"><Layers3 :size="18" aria-hidden="true" /></span>
-              <div><small>平均实体覆盖</small><strong>{{ entitiesReady ? averageEntities : '…' }}</strong></div>
-            </article>
-          </div>
-
           <section class="bo-card bo-bento-card" aria-labelledby="bo-treemap-title">
             <header class="bo-card-head">
               <div>

@@ -14,6 +14,7 @@ import Pagination from './Pagination.vue'
 import Chart from './Chart.vue'
 import RecordData from './RecordData.vue'
 import BusinessLibrary from './BusinessLibrary.vue'
+import ModelBar from './ModelBar.vue'
 import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import { levelClass } from './levels'
 const props = defineProps<{
@@ -750,13 +751,8 @@ defineExpose({
       {{ m === '未分类' ? m : m + '分类' }}
     </button>
   </div>
-  <div class="button-row">
-    <div v-if="overviewItems.length" class="model-overview" aria-live="polite">
-      <template v-for="(item, index) in overviewItems" :key="item.label">
-        <span v-if="index" class="mo-sep" aria-hidden="true">·</span>
-        <span><b>{{ item.count }}</b> {{ item.label }}</span>
-      </template>
-    </div>
+  <ModelBar :metrics="overviewItems.map((item) => ({ value: item.count, label: item.label }))" :readonly="historical">
+    <template #actions>
     <template v-if="editor && (!market || category !== '未分类')"
       ><button v-for="t in types" :key="t" class="button primary" @click="create(undefined, t)">
         新增{{ label(t) }}
@@ -782,7 +778,8 @@ defineExpose({
     <button v-if="['CAPABILITY', 'DOMAIN'].includes(kind)" class="button" @click="chart = !chart">
       {{ chart ? '收起图谱' : label(kind) + '图谱' }}
     </button>
-  </div>
+    </template>
+  </ModelBar>
   <details v-if="affected.length" class="feedback warning">
     <summary>{{ affected.length }} 条领域关联更新晚于能力，请评估影响</summary>
     <p v-for="{ a, d } in affected" :key="a.code + d.code">

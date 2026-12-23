@@ -27,6 +27,7 @@ import { assetFields, type Field } from './fields'
 import BusinessLibrary from './BusinessLibrary.vue'
 import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import FieldEditor from './FieldEditor.vue'
+import ModelBar from './ModelBar.vue'
 import Operations from './Operations.vue'
 import Pagination from './Pagination.vue'
 import ProductDetail from './ProductDetail.vue'
@@ -238,6 +239,11 @@ const productCounts = computed(() => {
 const countOf = (a: Asset) => productCounts.value.get(String(a.id)) ?? 0
 const lineCount = computed(() => lineCategoryNodes.value.length)
 const groupCount = computed(() => groupCategoryNodes.value.length)
+const productMetrics = computed(() => [
+  { value: lineCount.value, label: '条产品线' },
+  { value: groupCount.value, label: '个产品组' },
+  { value: products.value.length, label: '项基础产品' },
+])
 
 function lineOfCategory(a: Asset): string {
   if (!isCategory(a)) return rawLine(a)
@@ -1105,7 +1111,8 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="product-model">
-    <div class="button-row product-toolbar">
+    <ModelBar class="product-toolbar" :metrics="productMetrics" :readonly="historical">
+      <template #controls>
       <div class="segmented" role="group" aria-label="展示方式">
         <button type="button" :aria-pressed="view === 'tree'" @click="setView('tree')">
           <ListTree :size="15" aria-hidden="true" />树形目录
@@ -1114,13 +1121,8 @@ onBeforeUnmount(() => {
           <Network :size="15" aria-hidden="true" />条件实例化谱系
         </button>
       </div>
-      <div class="model-overview" aria-live="polite">
-        <span><b>{{ lineCount }}</b> 条产品线</span>
-        <span class="mo-sep" aria-hidden="true">·</span>
-        <span><b>{{ groupCount }}</b> 个产品组</span>
-        <span class="mo-sep" aria-hidden="true">·</span>
-        <span><b>{{ products.length }}</b> 项基础产品</span>
-      </div>
+      </template>
+      <template #actions>
       <template v-if="view === 'tree'">
         <template v-if="canEdit">
           <button type="button" class="button primary" @click="create()">新增基础产品</button>
@@ -1131,7 +1133,8 @@ onBeforeUnmount(() => {
           导出筛选清单 · {{ exportRows.length }}
         </button>
       </template>
-    </div>
+      </template>
+    </ModelBar>
 
     <p v-if="failure && !dialog" class="inline-error" role="alert">{{ failure }}</p>
     <RouterLink v-if="partial && !busy" class="link" :to="{ path: '/modeling', query: { draft: partial } }">

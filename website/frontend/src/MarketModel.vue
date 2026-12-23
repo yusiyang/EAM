@@ -58,6 +58,7 @@ import DirectoryTree, { type DirGroup, type DirMeta, type DirRow } from './Direc
 import FieldEditor from './FieldEditor.vue'
 import MarketCpcSvg from './MarketCpcSvg.vue'
 import MarketDetail from './MarketDetail.vue'
+import ModelBar from './ModelBar.vue'
 import Operations from './Operations.vue'
 import Pagination from './Pagination.vue'
 import RecordData from './RecordData.vue'
@@ -99,6 +100,7 @@ const marketOverview = computed(() =>
     count: all.value.filter((a) => classOf(a) === m).length,
   })),
 )
+const marketMetrics = computed(() => marketOverview.value.map((item) => ({ value: item.count, label: item.label })))
 const scope = computed(() => all.value.filter((a) => classOf(a) === category.value))
 const scopeSet = computed(() => new Set(scope.value))
 const categoryLabel = computed(() => (category.value === '未分类' ? '未分类' : `${category.value}分类`))
@@ -1630,19 +1632,8 @@ if (!selected.value) selected.value = defaultSelection()
 
 <template>
   <div class="market-model">
-    <div class="tabs">
-      <button
-        v-for="m in tabs"
-        :key="m"
-        type="button"
-        :aria-pressed="category === m"
-        @click="switchCategory(m)"
-      >
-        {{ m === '未分类' ? m : m + '分类' }}
-      </button>
-    </div>
-
-    <div class="button-row market-toolbar">
+    <ModelBar class="market-toolbar" :metrics="marketMetrics" :readonly="historical">
+      <template #controls>
       <div class="segmented" role="group" aria-label="展示方式">
         <button type="button" :aria-pressed="view === 'tree'" @click="setView('tree')">
           <ListTree :size="15" aria-hidden="true" />树形目录
@@ -1651,13 +1642,8 @@ if (!selected.value) selected.value = defaultSelection()
           <Network :size="15" aria-hidden="true" />CPC 树形图
         </button>
       </div>
-      <div class="model-overview" aria-live="polite">
-        <template v-for="(item, index) in marketOverview" :key="item.label">
-          <span v-if="index" class="mo-sep" aria-hidden="true">·</span>
-          <span><b>{{ item.count }}</b> {{ item.label }}</span>
-        </template>
-      </div>
-
+      </template>
+      <template #actions>
       <template v-if="view === 'tree'">
         <template v-if="editor && category !== '未分类'">
           <button type="button" class="button primary" @click="create()">新增{{ label(kind) }}</button>
@@ -1708,6 +1694,18 @@ if (!selected.value) selected.value = defaultSelection()
           <Expand :size="15" aria-hidden="true" /><span>全屏展示</span>
         </button>
       </template>
+      </template>
+    </ModelBar>
+    <div class="tabs">
+      <button
+        v-for="m in tabs"
+        :key="m"
+        type="button"
+        :aria-pressed="category === m"
+        @click="switchCategory(m)"
+      >
+        {{ m === '未分类' ? m : m + '分类' }}
+      </button>
     </div>
 
     <p v-if="failure && !dialog" class="inline-error" role="alert">{{ failure }}</p>

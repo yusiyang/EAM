@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, ChevronDown, ChevronRight, Download, Layers3, ListTree, Network, Pencil, Plus, Printer, Search, Trash2, Upload, X } from 'lucide-vue-next'
 import { api, download, errorText, type Asset, type GraphData } from './api'
 import BusinessMap from './BusinessMap.vue'
+import ModelBar from './ModelBar.vue'
 import Pagination from './Pagination.vue'
 import { saveJson } from './businessModel'
 import { label } from './ui'
@@ -274,6 +275,12 @@ watch([relationTypeFilter, relationQuery], () => { showAllRelations.value = fals
 
 const relationCount = computed(() => relations.value.length)
 const topRelationCount = computed(() => relationsLoading.value ? '…' : relationsError.value ? '—' : String(relationCount.value))
+const entityMetrics = computed(() => [
+  { value: loading.value ? '…' : entities.value.length, label: '实体' },
+  { value: loading.value ? '…' : coreCount.value, label: '核心实体' },
+  { value: loading.value ? '…' : objects.value.length, label: '业务对象' },
+  { value: topRelationCount.value, label: '实体关系' },
+])
 
 function cacheKey(): string {
   return props.baseline || 'current'
@@ -587,17 +594,8 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="em-model">
-    <div class="em-topbar">
-      <div class="em-stats" aria-live="polite">
-        <span><b>{{ loading ? '…' : entities.length }}</b> 实体</span>
-        <i aria-hidden="true"></i>
-        <span><b>{{ loading ? '…' : coreCount }}</b> 核心实体</span>
-        <i aria-hidden="true"></i>
-        <span><b>{{ loading ? '…' : objects.length }}</b> 业务对象</span>
-        <i aria-hidden="true"></i>
-        <span><b>{{ topRelationCount }}</b> 实体关系</span>
-        <span v-if="historical" class="em-history-tag">历史基线 · 只读</span>
-      </div>
+    <ModelBar :metrics="entityMetrics" :readonly="historical">
+      <template #actions>
       <div v-if="entities.length" class="em-actions" role="group" aria-label="实体维护">
         <button type="button" class="button primary em-action-create" :disabled="!canEdit" @click="createEntity">
           <Plus :size="14" aria-hidden="true" />新增实体
@@ -611,7 +609,9 @@ onBeforeUnmount(() => {
           <Download :size="14" aria-hidden="true" />导出清单
         </button>
       </div>
-    </div>
+      </template>
+    </ModelBar>
+    <slot name="subnav" />
 
     <div v-if="loading" class="em-loading" role="status" aria-live="polite">
       <div class="em-loading-title"><span class="em-spinner" aria-hidden="true"></span>正在读取实体清单…</div>

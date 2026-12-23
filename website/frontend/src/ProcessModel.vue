@@ -34,6 +34,7 @@ import { draft } from './businessModel'
 import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import BpmnEditor from './BpmnEditor.vue'
 import FieldEditor from './FieldEditor.vue'
+import ModelBar from './ModelBar.vue'
 import ProcessFlowViewer from './ProcessFlowViewer.vue'
 import SourceImagePreview from './SourceImagePreview.vue'
 import SourceSupplementDialog from './SourceSupplementDialog.vue'
@@ -1412,6 +1413,20 @@ const totalCoverage = computed(() => {
     percent: coveragePercent({ activities: value.activities, coveredActivities: value.coveredActivities }),
   }
 })
+const overviewMetrics = computed(() => {
+  const values = totals.value
+  const coverage = totalCoverage.value
+  return [
+    { value: values?.scenarios ?? 0, label: '业务领域' },
+    { value: values?.valueStreams ?? 0, label: '价值流 L2' },
+    { value: values?.activities ?? 0, label: '活动 L3' },
+    { value: values?.tasks ?? 0, label: '任务 L4' },
+    { value: values?.roles ?? 0, label: '角色' },
+    coverage
+      ? { value: `${coverage.covered} / ${coverage.activities}`, label: `源图覆盖 ${coverage.percent}%` }
+      : { value: '—', label: '源图覆盖' },
+  ]
+})
 
 const filterOptions = computed<{ key: OverviewFilter; label: string; count: number }[]>(() => {
   const list = scenarios.value
@@ -2056,51 +2071,16 @@ async function createDomain() {
         </div>
 
         <template v-else-if="summary">
-          <section class="panel pm-stats">
-            <div class="pm-stat">
-              <span class="pm-stat-label">业务领域</span>
-              <strong>{{ totals?.scenarios ?? 0 }}</strong>
-              <small>按业务领域组织流程模型</small>
-            </div>
-            <div class="pm-stat">
-              <span class="pm-stat-label">价值流 L2</span>
-              <strong>{{ totals?.valueStreams ?? 0 }}</strong>
-              <small>端到端价值流</small>
-            </div>
-            <div class="pm-stat">
-              <span class="pm-stat-label">活动 L3</span>
-              <strong>{{ totals?.activities ?? 0 }}</strong>
-              <small>流程活动节点</small>
-            </div>
-            <div class="pm-stat">
-              <span class="pm-stat-label">任务 L4</span>
-              <strong>{{ totals?.tasks ?? 0 }}</strong>
-              <small>活动下业务任务</small>
-            </div>
-            <div class="pm-stat">
-              <span class="pm-stat-label">角色</span>
-              <strong>{{ totals?.roles ?? 0 }}</strong>
-              <small>业务角色资产</small>
-            </div>
-            <div v-if="totalCoverage" class="pm-stat pm-stat-cover">
-              <div class="pm-stat-cover-top">
-                <div>
-                  <span class="pm-stat-label">源泳道图覆盖</span>
-                  <strong>{{ totalCoverage.covered }}<em> / {{ totalCoverage.activities }}</em></strong>
-                </div>
-                <span class="pm-cover-percent">{{ totalCoverage.percent }}%</span>
+          <ModelBar :metrics="overviewMetrics" :readonly="historicalView">
+            <template #actions>
+              <div v-if="canEdit" class="pm-toolbar-actions">
+                <button type="button" class="button primary" @click="openDomainDialog">
+                  <Plus :size="14" aria-hidden="true" />新增领域
+                </button>
+                <RouterLink class="button" to="/imports">导入清单</RouterLink>
               </div>
-              <div class="pm-cover-track" role="img" :aria-label="`全部活动源泳道图覆盖率 ${totalCoverage.percent}%`">
-                <i :style="{ width: `${totalCoverage.percent}%` }"></i>
-              </div>
-              <small>{{ totalCoverage.diagrams }} 张源泳道图 · 待补 {{ totalCoverage.missing }} 个活动</small>
-            </div>
-            <div v-else class="pm-stat pm-stat-cover is-muted">
-              <span class="pm-stat-label">源泳道图覆盖</span>
-              <strong>—</strong>
-              <small>{{ historicalView ? '历史基线不包含源图覆盖统计' : legacyMode ? '兼容模式：进入领域后按领域统计源图覆盖' : '暂无源图覆盖统计' }}</small>
-            </div>
-          </section>
+            </template>
+          </ModelBar>
 
           <div class="panel pm-toolbar">
             <label class="search pm-overview-search">
@@ -2130,12 +2110,6 @@ async function createDomain() {
             </label>
             <button v-if="hasActiveOverviewFilter" type="button" class="link pm-clear-filter" @click="clearOverviewFilter">清除筛选</button>
             <span v-if="summaryBusy" class="pm-updating" role="status"><Loader2 class="spin" :size="13" />正在刷新…</span>
-            <div v-if="canEdit" class="pm-toolbar-actions">
-              <button type="button" class="button primary" @click="openDomainDialog">
-                <Plus :size="14" aria-hidden="true" />新增领域
-              </button>
-              <RouterLink class="button" to="/imports">导入清单</RouterLink>
-            </div>
           </div>
 
           <p v-if="summaryError && summary" class="inline-error pm-inline-alert" role="alert">

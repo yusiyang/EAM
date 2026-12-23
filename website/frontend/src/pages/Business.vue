@@ -5,7 +5,6 @@ import { businessTarget, businessTabs } from '../businessModel'
 import { useRoute, useRouter } from 'vue-router'
 import { titles } from '../navigation'
 import FeatureView from '../FeatureView.vue'
-import CrudMatrix from '../CrudMatrix.vue'
 import type { Collection } from '../fields'
 import BusinessStudio from '../BusinessStudio.vue'
 
@@ -64,25 +63,25 @@ watch(() => route.fullPath, async (_, __, cleanup) => {
 </script>
 
 <template>
-  <header v-if="active.key === 'entity'" class="page-heading">
-    <h1>{{ active.title }}</h1>
-    <div class="button-row">
-      <div class="segmented entity-views" aria-label="实体模型视图">
-        <button v-for="view in entityViews" :key="view.key" :aria-pressed="entityView === view.key" @click="changeEntityView(view.key)">{{ view.title }}</button>
-      </div>
-      <RouterLink class="button" to="/er?tab=attributes">实体属性</RouterLink>
-      <RouterLink class="button" to="/er?tab=keys">主外键</RouterLink>
-      <RouterLink class="button" to="/er?tab=relations">关系约束</RouterLink>
-      <RouterLink class="button" to="/er?tab=diagrams">ER 图纸台账</RouterLink>
-    </div>
-  </header>
   <p v-if="locateError" role="alert" class="inline-error">{{ locateError }}</p>
   <p v-else-if="locating" role="status">正在定位业务资产…</p>
-  <CrudMatrix v-else-if="active.key === 'entity' && entityView === 'crud'" />
   <BusinessStudio v-else-if="!['requirements','stakeholders'].includes(active.key)" :key="active.key"
     :tab="active.key" :title="active.title" :types="active.types || []"
     :relations="active.key === 'entity' && entityView === 'relations'"
     :view="active.key === 'entity' ? entityView : undefined">
+    <template #subnav>
+      <div v-if="active.key === 'entity'" class="entity-subnav">
+        <div class="segmented entity-views" aria-label="实体模型视图">
+          <button v-for="view in entityViews" :key="view.key" :aria-pressed="entityView === view.key" @click="changeEntityView(view.key)">{{ view.title }}</button>
+        </div>
+        <div class="entity-links">
+          <RouterLink class="button" to="/er?tab=attributes">实体属性</RouterLink>
+          <RouterLink class="button" to="/er?tab=keys">主外键</RouterLink>
+          <RouterLink class="button" to="/er?tab=relations">关系约束</RouterLink>
+          <RouterLink class="button" to="/er?tab=diagrams">ER 图纸台账</RouterLink>
+        </div>
+      </div>
+    </template>
     <template #actions>
       <RouterLink v-if="active.key === 'process'" class="button" to="/business?tab=stakeholders">干系人 / 角色 / 事件</RouterLink>
       <RouterLink v-if="active.key === 'capability'" class="button" to="/business?tab=requirements">高阶需求</RouterLink>
@@ -97,5 +96,7 @@ watch(() => route.fullPath, async (_, __, cleanup) => {
 </template>
 
 <style scoped>
-.entity-views { align-self: flex-start; }
+.entity-subnav { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
+.entity-links { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 7px; margin-left: auto; }
+.entity-links .button { min-height: 31px; padding: 4px 10px; font-size: 12px; }
 </style>

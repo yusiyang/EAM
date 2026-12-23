@@ -1,15 +1,21 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type CSSProperties } from 'vue'
-import { Download, RefreshCw, Search } from 'lucide-vue-next'
+import { Download, Search } from 'lucide-vue-next'
 import ResourceState from './ResourceState.vue'
+import ModelBar from './ModelBar.vue'
 import { matches } from './ui'
 import { api, errorText, isData, user, type Asset } from './api'
 import { draft } from './businessModel'
 import { fetchEntityCrudWorkspace } from './entityModel'
 import { useRouter } from 'vue-router'
 const router=useRouter()
+const props = withDefaults(defineProps<{ baseline?: string; historical?: boolean; refreshKey?: number }>(), {
+  baseline: '',
+  historical: false,
+  refreshKey: 0,
+})
 const editTask=ref(''),editEntity=ref(''),editOps=ref<string[]>([]),saving=ref(false),saveError=ref('')
-const editable=computed(()=>['ADMIN','DESIGNER'].includes(user.value?.role||''))
+const editable=computed(()=>!props.historical&&['ADMIN','DESIGNER'].includes(user.value?.role||''))
 const editorOpen=ref(false)
 watch([editTask,editEntity],()=>{editOps.value=[...(fixture.value?.cells.find(c=>c.entity===editEntity.value&&c.task===editTask.value)?.ops||'')]})
 async function saveCell(){
@@ -42,6 +48,15 @@ const opMeta = Object.fromEntries(ops.map(op => [op.code, op])) as Record<string
 
 const fixture = shallowRef<CrudFixture | null>(null)
 const busy = ref(true), error = ref('')
+const crudMetrics = computed(() => fixture.value ? [
+  { value: fixture.value.entities.length, label: '实体' },
+  { value: fixture.value.tasks.length, label: '任务' },
+  { value: fixture.value.cells.length, label: '对接标记' },
+] : [
+  { value: '…', label: '实体' },
+  { value: '…', label: '任务' },
+  { value: '…', label: '对接标记' },
+])
 const domain = ref(''), activity = ref(''), entityQuery = ref(''), taskQuery = ref('')
 const allowed = ref<string[]>(['C', 'R', 'U', 'D'])
 const detail = ref<{ entity: CrudEntity; task: CrudTask; ops: string[] }>()
@@ -207,7 +222,7 @@ async function load() {
   try {
     const [response, workspace] = await Promise.all([
       fetch(`${import.meta.env.BASE_URL}crud-matrix.json`, { cache: 'no-cache', signal: controller.signal }),
-      fetchEntityCrudWorkspace(controller.signal),
+      fetchEntityCrudWorkspace(controller.signal, props.baseline),
     ])
     if (sequence !== loadSequence) return
     if (!response.ok) throw new Error(`加载 CRUD 矩阵数据失败（${response.status}）`)
@@ -237,6 +252,12 @@ async function load() {
   } finally { if (sequence === loadSequence) busy.value = false }
 }
 onMounted(() => { window.addEventListener('resize', measureViewport); void load() })
+watch(() => props.baseline, () => {
+  domain.value = ''
+  detail.value = undefined
+  void load()
+})
+watch(() => props.refreshKey, () => { void load() })
 onBeforeUnmount(() => {
   loadSequence++
   loadAbort?.abort()
@@ -268,21 +289,13 @@ function exportCsv() {
 
 <template>
   <section class="feature-view">
-    <header class="crud-topbar">
-      <div class="crud-stats" aria-live="polite">
-        <template v-if="fixture">
-          <span><b>{{ fixture.entities.length }}</b> 实体</span><i aria-hidden="true"></i>
-          <span><b>{{ fixture.tasks.length }}</b> 任务</span><i aria-hidden="true"></i>
-          <span><b>{{ fixture.cells.length }}</b> 对接标记</span>
-        </template>
-        <span v-else class="crud-loading-label">CRUD 矩阵</span>
-      </div>
-      <div class="button-row">
+    <ModelBar :metrics="crudMetrics" :readonly="historical">
+      <template #actions>
         <button v-if="editable&&fixture" class="button" :disabled="busy" @click="editTask='';editEntity='';saveError='';editorOpen=true">维护任务权限草稿</button>
-        <button class="button" :disabled="busy" @click="load"><RefreshCw :size="14" />刷新</button>
         <button class="button primary" :disabled="!rows.length || !cols.length" @click="exportCsv"><Download :size="14" />导出筛选 CSV</button>
-      </div>
-    </header>
+      </template>
+    </ModelBar>
+    <slot name="subnav" />
     <ResourceState :busy="busy" :error="error" :empty="!fixture" message="暂无 CRUD 矩阵数据" @retry="load">
       <template v-if="fixture">
         <section class="panel">
