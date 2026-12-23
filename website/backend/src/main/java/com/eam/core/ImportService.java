@@ -559,6 +559,10 @@ class ImportService {
         switch (template) {
             case "CAPABILITY" -> {
                 w.attrs.put("level", levelLetter(w.level));
+                w.attrs.put("level1Name", blankToNull(pick(raw, "一级业务能力")));
+                w.attrs.put("level2Name", blankToNull(pick(raw, "二级业务能力")));
+                String sourceOrder = pick(raw, "序号");
+                if (sourceOrder != null && sourceOrder.matches("\\d+")) w.attrs.put("sourceOrder", Integer.parseInt(sourceOrder));
                 w.attrs.put("implementationStatus", blankToNull(pick(raw, "是否实现")));
                 w.attrs.put("topicText", blankToNull(pick(raw, "对应专题")));
                 w.attrs.put("sourceBasis", blankToNull(pick(raw, "来源")));

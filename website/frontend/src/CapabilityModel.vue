@@ -22,6 +22,8 @@ const route = useRoute(), router = useRouter()
 
 const workspace = ref<CapabilityWorkspace>({ capabilities: [], requirements: [], domains: [] })
 const loading = ref(true), error = ref('')
+type CapabilityViewMode = 'overview' | 'directory'
+const viewMode = ref<CapabilityViewMode>('overview')
 const l1Filter = ref(''), l2Filter = ref('')
 const expandedL1 = ref<Set<string>>(new Set())
 const domainFilter = ref('')
@@ -58,10 +60,10 @@ const requirementsByCapability = computed(() => {
 })
 const reqCount = (cap: CapabilityRecord) => requirementsByCapability.value.get(cap.name)?.length || 0
 
-interface CapabilityL2Group { name: string; order: number; total: number; done: number; percent: number }
+interface CapabilityL2Group { name: string; order: number; total: number; done: number; percent: number; items: CapabilityRecord[] }
 interface CapabilityL1Group { name: string; order: number; total: number; done: number; percent: number; groups: CapabilityL2Group[] }
 const hierarchy = computed<CapabilityL1Group[]>(() => {
-  const map = new Map<string, { name: string; order: number; total: number; done: number; groups: Map<string, { name: string; order: number; total: number; done: number }> }>()
+  const map = new Map<string, { name: string; order: number; total: number; done: number; groups: Map<string, { name: string; order: number; total: number; done: number; items: CapabilityRecord[] }> }>()
   for (const cap of [...capabilities.value].sort((a, b) => a.order - b.order)) {
     const l1Name = cap.l1 || '未归类', l2Name = cap.l2 || '未归类', order = Number(cap.order) || 9999
     let l1 = map.get(l1Name)
@@ -71,18 +73,19 @@ const hierarchy = computed<CapabilityL1Group[]>(() => {
     }
     let l2 = l1.groups.get(l2Name)
     if (!l2) {
-      l2 = { name: l2Name, order, total: 0, done: 0 }
+      l2 = { name: l2Name, order, total: 0, done: 0, items: [] }
       l1.groups.set(l2Name, l2)
     }
     l1.total += 1
     l2.total += 1
+    l2.items.push(cap)
     if (isDone(cap)) { l1.done += 1; l2.done += 1 }
   }
   return [...map.values()].sort((a, b) => a.order - b.order).map((l1) => ({
     name: l1.name, order: l1.order, total: l1.total, done: l1.done,
     percent: l1.total ? Math.round((l1.done / l1.total) * 100) : 0,
     groups: [...l1.groups.values()].sort((a, b) => a.order - b.order).map((l2) => ({
-      name: l2.name, order: l2.order, total: l2.total, done: l2.done,
+      name: l2.name, order: l2.order, total: l2.total, done: l2.done, items: l2.items,
       percent: l2.total ? Math.round((l2.done / l2.total) * 100) : 0,
     })),
   }))
@@ -223,20 +226,30 @@ function resetListFilters() {
 function chooseAll() {
   l1Filter.value = ''
   l2Filter.value = ''
+  viewMode.value = 'directory'
   resetListFilters()
 }
 function chooseL1(name: string) {
   l1Filter.value = name
   l2Filter.value = ''
+  viewMode.value = 'directory'
   revealL1(name)
   resetListFilters()
 }
 function chooseL2(l1: string, l2: string) {
   l1Filter.value = l1
   l2Filter.value = l2
+  viewMode.value = 'directory'
   revealL1(l1)
   resetListFilters()
 }
+function setViewMode(mode: CapabilityViewMode) {
+  if (viewMode.value === mode && !selectedId.value) return
+  viewMode.value = mode
+  if (selectedId.value) backToList()
+}
+function openOverviewL1(name: string) { chooseL1(name) }
+function openOverviewL2(l1: string, l2: string) { chooseL2(l1, l2) }
 function statusClass(cap: CapabilityRecord) { return isDone(cap) ? 'is-done' : 'is-todo' }
 function priorityClass(priority: string) {
   return priority === '高' ? 'is-high' : priority === '中' ? 'is-mid' : 'is-low'
@@ -291,6 +304,12 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
 <template>
   <div class="capability-model">
     <ModelBar :metrics="capabilityMetrics" :readonly="historical">
+      <template #controls>
+        <div class="segmented cp-view-switch" role="group" aria-label="能力模型展示方式">
+          <button type="button" :aria-pressed="viewMode === 'overview'" @click="setViewMode('overview')">能力全景</button>
+          <button type="button" :aria-pressed="viewMode === 'directory'" @click="setViewMode('directory')">能力目录</button>
+        </div>
+      </template>
       <template #actions>
         <button type="button" class="button primary" :disabled="!canEdit" @click="createCapability">
           <Plus :size="14" aria-hidden="true" />新增能力
@@ -317,8 +336,8 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
     <section v-else-if="!capabilities.length && !error" class="panel cp-empty">
       <p>暂无能力数据</p>
     </section>
-    <div v-else-if="capabilities.length" class="capability-layout">
-      <aside class="panel cp-side" aria-label="能力架构目录">
+    <div v-else-if="capabilities.length" class="capability-layout" :class="{ 'is-overview': viewMode === 'overview' && !selectedCapability }">
+      <aside v-if="selectedCapability || viewMode === 'directory'" class="panel cp-side" aria-label="能力架构目录">
         <header class="cp-side-head">
           <div><h2>能力架构</h2><span>{{ hierarchy.length }} 个一级 · {{ l2Count }} 个二级</span></div>
         </header>
@@ -439,7 +458,33 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
         </template>
 
         <template v-else>
-          <section class="panel cp-list" aria-label="能力列表">
+          <section v-if="viewMode === 'overview'" class="panel cp-overview" aria-label="能力全景">
+            <header class="cp-overview-head">
+              <div><h2>能力全景</h2><span>{{ hierarchy.length }} 个一级能力 · {{ l2Count }} 个二级能力 · {{ capabilities.length }} 项三级能力</span></div>
+              <div class="cp-overview-legend"><span><i class="cp-dot is-done" aria-hidden="true"></i>已实现</span><span><i class="cp-dot is-todo" aria-hidden="true"></i>未实现</span></div>
+            </header>
+            <div class="cp-map">
+              <article v-for="group in hierarchy" :key="group.name" class="cp-map-row">
+                <div class="cp-map-axis">
+                  <span class="cp-map-level">一级能力</span>
+                  <h3>{{ group.name }}</h3>
+                  <div class="cp-map-stat"><strong>{{ group.done }}</strong><span>/ {{ group.total }} 项已实现</span><em>{{ group.percent }}%</em></div>
+                  <span class="cp-progress-track" aria-hidden="true"><i :style="{ width: `${group.percent}%` }"></i></span>
+                  <button type="button" class="cp-map-more" @click="openOverviewL1(group.name)">进入能力目录 <span>→</span></button>
+                </div>
+                <div class="cp-map-groups">
+                  <button v-for="sub in group.groups" :key="sub.name" type="button" class="cp-map-group" :aria-label="`${sub.name}：${sub.done} 项已实现，${sub.total - sub.done} 项未实现`" @click="openOverviewL2(group.name, sub.name)">
+                    <span class="cp-map-group-top"><strong>{{ sub.name }}</strong><em>{{ sub.done }}/{{ sub.total }}</em></span>
+                    <span class="cp-dot-strip" aria-hidden="true">
+                      <i v-for="cap in sub.items" :key="cap.id" :class="isDone(cap) ? 'is-done' : 'is-todo'" :title="`${cap.name} · ${isDone(cap) ? '已实现' : '未实现'}`"></i>
+                    </span>
+                    <span class="cp-map-group-note" :class="{ 'is-todo': sub.total - sub.done > 0 }">{{ sub.total - sub.done ? `${sub.total - sub.done} 项待实现` : '已全部实现' }}</span>
+                  </button>
+                </div>
+              </article>
+            </div>
+          </section>
+          <section v-else class="panel cp-list" aria-label="能力列表">
             <header class="cp-list-head">
               <div><h2>{{ scopeTitle }}</h2><span>{{ filteredCapabilities.length }} 项三级能力</span></div>
             </header>
@@ -516,6 +561,7 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
 @keyframes cp-shimmer { 0% { background-position: 100% 50%; } 100% { background-position: 0 50%; } }
 .cp-empty { padding: 44px 20px; text-align: center; color: #7b8da1; font-size: 13px; }
 .capability-layout { display: grid; grid-template-columns: 258px minmax(0, 1fr); gap: 14px; align-items: start; min-width: 0; }
+.capability-layout.is-overview { grid-template-columns: minmax(0, 1fr); }
 .cp-side { position: sticky; top: 72px; max-height: calc(100dvh - 84px); overflow: hidden; display: flex; flex-direction: column; }
 .cp-side-head { padding: 14px 16px 10px; border-bottom: 1px solid #edf1f6; }
 .cp-side-head > div { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
@@ -558,6 +604,41 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
 .cp-backrow { display: flex; align-items: center; }
 .cp-back { display: inline-flex; align-items: center; gap: 5px; padding: 2px 0; border: 0; background: none; color: #607b96; font: inherit; font-size: 12px; cursor: pointer; }
 .cp-back:hover { color: #b04a36; }
+.cp-overview { overflow: hidden; }
+.cp-overview-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 15px 17px 13px; border-bottom: 1px solid #edf1f6; }
+.cp-overview-head > div:first-child { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+.cp-overview-head h2 { margin: 0; color: #20364c; font-size: 16px; }
+.cp-overview-head > div:first-child > span { color: #8a99aa; font-size: 11.5px; }
+.cp-overview-legend { display: flex; align-items: center; gap: 11px; color: #7d8fa2; font-size: 11px; }
+.cp-overview-legend span { display: inline-flex; align-items: center; gap: 4px; }
+.cp-map { display: flex; flex-direction: column; }
+.cp-map-row { display: grid; grid-template-columns: 205px minmax(0, 1fr); gap: 16px; padding: 15px 17px 16px; border-bottom: 1px solid #edf1f6; }
+.cp-map-row:last-child { border-bottom: 0; }
+.cp-map-row:nth-child(even) { background: #fcfdff; }
+.cp-map-axis { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
+.cp-map-level { color: #91a0b1; font-size: 10px; letter-spacing: 0.06em; }
+.cp-map-axis h3 { margin: 3px 0 9px; color: #213a53; font-size: 15px; line-height: 1.45; }
+.cp-map-stat { display: flex; align-items: baseline; gap: 3px; width: 100%; color: #8797a8; font-size: 10.5px; }
+.cp-map-stat strong { color: #2d6b4f; font-size: 19px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.cp-map-stat em { margin-left: auto; color: #4f8b6d; font-size: 11px; font-style: normal; font-weight: 600; }
+.cp-progress-track { display: block; width: 100%; height: 4px; margin-top: 6px; border-radius: 99px; background: #f0e6dc; overflow: hidden; }
+.cp-progress-track i { display: block; height: 100%; border-radius: inherit; background: #4f9a72; }
+.cp-map-more { display: inline-flex; align-items: center; gap: 3px; margin-top: 10px; padding: 0; border: 0; background: none; color: #5d7e9b; font: inherit; font-size: 11px; cursor: pointer; }
+.cp-map-more:hover { color: #9c3e31; }
+.cp-map-more:focus-visible { outline: 2px solid #9cbad5; outline-offset: 2px; }
+.cp-map-groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 7px; align-content: start; min-width: 0; }
+.cp-map-group { display: flex; flex-direction: column; align-items: stretch; gap: 5px; min-width: 0; padding: 8px 9px 7px; border: 1px solid #e1e8f0; border-radius: 8px; background: #fff; text-align: left; font: inherit; cursor: pointer; transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease; }
+.cp-map-group:hover { border-color: #b7cddd; box-shadow: 0 2px 8px rgba(47, 82, 112, 0.08); transform: translateY(-1px); }
+.cp-map-group:focus-visible { outline: 2px solid #9cbad5; outline-offset: 1px; }
+.cp-map-group-top { display: flex; align-items: baseline; justify-content: space-between; gap: 5px; min-width: 0; }
+.cp-map-group-top strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #2d465f; font-size: 11.5px; font-weight: 600; }
+.cp-map-group-top em { flex: none; color: #7d90a4; font-size: 10px; font-style: normal; font-variant-numeric: tabular-nums; }
+.cp-dot-strip { display: flex; flex-wrap: wrap; gap: 3px; min-height: 7px; }
+.cp-dot-strip i { width: 7px; height: 7px; border-radius: 50%; cursor: help; }
+.cp-dot-strip i.is-done { background: #57a17a; }
+.cp-dot-strip i.is-todo { background: #d19b55; }
+.cp-map-group-note { color: #8b9caf; font-size: 9.5px; line-height: 1.35; }
+.cp-map-group-note.is-todo { color: #aa7535; }
 .cp-list { overflow: hidden; }
 .cp-list-head { padding: 15px 17px 10px; }
 .cp-list-head > div { display: flex; align-items: baseline; gap: 8px; }
@@ -663,5 +744,5 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
 .cp-req p { display: -webkit-box; margin: 0; overflow: hidden; color: #62788e; font-size: 11px; line-height: 1.65; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .cp-req-more { align-self: flex-end; margin-top: 1px; color: #6485a5; font-size: 10.5px; }
 @media (max-width: 1080px) { .capability-layout { grid-template-columns: 230px minmax(0, 1fr); } .cp-detail-body, .cp-ownership { grid-template-columns: minmax(0, 1fr); } .cp-prose + .cp-prose, .cp-owner-col + .cp-owner-col { border-left: 0; border-top: 1px solid #edf1f6; } }
-@media (max-width: 860px) { .capability-layout { grid-template-columns: minmax(0, 1fr); } .cp-side { position: static; max-height: 280px; } .cp-grid, .cp-req-list { grid-template-columns: minmax(0, 1fr); } .cp-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } .cp-facts > div:nth-child(2) { border-right: 0; } .cp-facts > div:nth-child(-n + 2) { border-bottom: 1px solid #edf1f6; } }
+@media (max-width: 860px) { .capability-layout { grid-template-columns: minmax(0, 1fr); } .cp-side { position: static; max-height: 280px; } .cp-grid, .cp-req-list { grid-template-columns: minmax(0, 1fr); } .cp-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } .cp-facts > div:nth-child(2) { border-right: 0; } .cp-facts > div:nth-child(-n + 2) { border-bottom: 1px solid #edf1f6; } .cp-map-row { grid-template-columns: minmax(0, 1fr); gap: 10px; } .cp-map-axis { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: 8px; } .cp-map-level { grid-column: 1 / -1; } .cp-map-axis h3 { margin: 0; } .cp-map-stat { width: auto; } .cp-map-axis .cp-progress-track { grid-column: 1 / -1; } .cp-map-more { grid-column: 1 / -1; margin-top: 2px; } }
 </style>

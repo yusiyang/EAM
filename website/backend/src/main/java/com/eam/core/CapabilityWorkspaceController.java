@@ -28,7 +28,7 @@ class CapabilityWorkspaceController {
                                  String implementationStatus, String level, String domain, String topicText,
                                  String sourceBasis, String ownerDepartment, String responsibleComponentText,
                                  String responsibleActivityText, String purpose, String definition, String scope,
-                                 String standardCode) {}
+                                 String standardCode, String level1Name, String level2Name, int sourceOrder) {}
 
     private record RequirementRow(String id, String code, String name, int version, String number, String domain,
                                   String priority, String relatedCapabilities, String description, String painPoint,
@@ -59,7 +59,8 @@ class CapabilityWorkspaceController {
                             text(attrs, "topicText"), text(attrs, "sourceBasis"), text(attrs, "ownerDepartment"),
                             text(attrs, "responsibleComponentText"), text(attrs, "responsibleActivityText"),
                             text(attrs, "purpose"), text(attrs, "definition"), text(attrs, "scope"),
-                            text(attrs, "standardCode"));
+                            text(attrs, "standardCode"), text(attrs, "level1Name"), text(attrs, "level2Name"),
+                            integer(attrs, "sourceOrder"));
                 })
                 .toList();
 
@@ -84,5 +85,11 @@ class CapabilityWorkspaceController {
         if (node == null) return "";
         JsonNode value = node.get(key);
         return value == null || value.isNull() ? "" : value.asText("").strip();
+    }
+
+    private static int integer(JsonNode node, String key) {
+        if (node == null) return 0;
+        JsonNode value = node.get(key);
+        return value == null || value.isNull() ? 0 : value.asInt(0);
     }
 }

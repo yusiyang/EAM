@@ -397,7 +397,7 @@ const fields = computed(() => {
   const f = assetFields('BUSINESS', type.value)
   return f.map((x) => ({
     ...x,
-    readonly: ['parentCode', 'parentName', 'productTier', 'level', 'marketClass', 'processKind'].includes(x.key),
+    readonly: Boolean(x.readonly) || ['parentCode', 'parentName', 'productTier', 'level', 'marketClass', 'processKind'].includes(x.key),
   }))
 })
 const suggestions = computed(() => {

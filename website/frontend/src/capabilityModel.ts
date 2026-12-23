@@ -18,6 +18,10 @@ export interface CapabilityRecord {
   definition: string
   scope: string
   standardCode?: string
+  /** 后台源表回填字段；旧接口或尚未完成迁移时由 capabilityTaxonomy 兜底。 */
+  level1Name?: string
+  level2Name?: string
+  sourceOrder?: number
   /** 以下层级来自源表 2.1业务能力清单：当前业务资产只落了 L3，一级/二级由源表清单恢复。 */
   l1: string
   l2: string
@@ -66,6 +70,7 @@ export function capabilityWorkspaceFromGraph(graph: GraphData): CapabilityWorksp
 function capabilityWorkspaceFromAssets(nodes: Asset[], baselineId?: string): CapabilityWorkspace {
   const capabilities = nodes.filter((asset) => asset.type === 'CAPABILITY').map((asset): CapabilityRecord => {
     const taxonomy = capabilityTaxonomy[asset.name]
+    const sourceOrder = Number(asset.attributes?.sourceOrder)
     return {
       id: String(asset.id), code: asset.code, name: asset.name, version: Number(asset.version) || 0,
       implementationStatus: text(asset.attributes, 'implementationStatus'), level: text(asset.attributes, 'level'),
@@ -75,7 +80,11 @@ function capabilityWorkspaceFromAssets(nodes: Asset[], baselineId?: string): Cap
       responsibleActivityText: text(asset.attributes, 'responsibleActivityText'), purpose: text(asset.attributes, 'purpose'),
       definition: text(asset.attributes, 'definition'), scope: text(asset.attributes, 'scope'),
       standardCode: text(asset.attributes, 'standardCode'),
-      l1: taxonomy?.l1 || '未归类', l2: taxonomy?.l2 || '未归类', order: taxonomy?.order ?? 9999,
+      level1Name: text(asset.attributes, 'level1Name'), level2Name: text(asset.attributes, 'level2Name'),
+      sourceOrder: Number.isFinite(sourceOrder) && sourceOrder > 0 ? sourceOrder : undefined,
+      l1: text(asset.attributes, 'level1Name') || taxonomy?.l1 || '未归类',
+      l2: text(asset.attributes, 'level2Name') || taxonomy?.l2 || '未归类',
+      order: Number.isFinite(sourceOrder) && sourceOrder > 0 ? sourceOrder : taxonomy?.order ?? 9999,
     }
   })
   const requirements = nodes.filter((asset) => asset.type === 'HIGH_REQUIREMENT').map((asset): CapabilityRequirement => ({
@@ -96,7 +105,12 @@ function enrichCapabilityWorkspace(data: CapabilityWorkspace): CapabilityWorkspa
     ...data,
     capabilities: (data.capabilities || []).map((cap) => {
       const taxonomy = capabilityTaxonomy[cap.name]
-      return { ...cap, l1: taxonomy?.l1 || '未归类', l2: taxonomy?.l2 || '未归类', order: taxonomy?.order ?? 9999 }
+      return {
+        ...cap,
+        l1: cap.level1Name || taxonomy?.l1 || '未归类',
+        l2: cap.level2Name || taxonomy?.l2 || '未归类',
+        order: cap.sourceOrder && cap.sourceOrder > 0 ? cap.sourceOrder : taxonomy?.order ?? 9999,
+      }
     }),
   }
 }
@@ -126,7 +140,8 @@ function capabilityAsset(cap: CapabilityRecord): Asset {
     id: cap.id, code: cap.code, name: cap.name, domain: 'BUSINESS', type: 'CAPABILITY', status: 'ACTIVE',
     version: cap.version, orgId: '', updatedAt: '',
     attributes: {
-      level: cap.level, implementationStatus: cap.implementationStatus, domainName: cap.domain,
+      level: cap.level, level1Name: cap.level1Name || cap.l1, level2Name: cap.level2Name || cap.l2,
+      sourceOrder: cap.sourceOrder || cap.order, implementationStatus: cap.implementationStatus, domainName: cap.domain,
       topicText: cap.topicText || '', sourceBasis: cap.sourceBasis, ownerDepartment: cap.ownerDepartment,
       responsibleComponentText: cap.responsibleComponentText, responsibleActivityText: cap.responsibleActivityText || '',
       purpose: cap.purpose, definition: cap.definition, scope: cap.scope, standardCode: cap.standardCode || '',
