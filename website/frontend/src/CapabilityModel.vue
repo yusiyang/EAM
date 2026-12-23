@@ -202,8 +202,7 @@ function createCapabilityFromTemplate() { void runTools((tools) => tools.openTem
 async function fullCapabilityAsset(cap: CapabilityRecord): Promise<Asset> {
   return api<Asset>(`/modeling/assets/${segment(cap.id)}?version=${segment(String(cap.version))}`, { timeout: 60000 })
 }
-async function editSelectedCapability() {
-  const cap = selectedCapability.value
+async function openEditCapability(cap: CapabilityRecord) {
   if (!cap || !canEdit.value || detailBusy.value) return
   detailBusy.value = true
   detailError.value = ''
@@ -213,8 +212,10 @@ async function editSelectedCapability() {
   } catch (failure) { detailError.value = errorText(failure) }
   finally { detailBusy.value = false }
 }
-async function retireSelectedCapability() {
-  const cap = selectedCapability.value
+async function editSelectedCapability() {
+  if (selectedCapability.value) await openEditCapability(selectedCapability.value)
+}
+async function openRetireCapability(cap: CapabilityRecord) {
   if (!cap || !canEdit.value || detailBusy.value) return
   detailBusy.value = true
   detailError.value = ''
@@ -223,6 +224,9 @@ async function retireSelectedCapability() {
     await runTools((tools) => tools.retireBusinessObject(asset))
   } catch (failure) { detailError.value = errorText(failure) }
   finally { detailBusy.value = false }
+}
+async function retireSelectedCapability() {
+  if (selectedCapability.value) await openRetireCapability(selectedCapability.value)
 }
 function exportCapabilities() { saveJson('能力清单', capabilities.value) }
 
@@ -280,6 +284,38 @@ function selectDirNode(a: Asset) {
   }
   const cap = capabilities.value.find((item) => String(item.id) === String(a.id))
   if (cap) selectCapability(cap)
+}
+function dirCapability(a: Asset) {
+  return capabilities.value.find((item) => String(item.id) === String(a.id))
+}
+function dirReadonly(a: Asset) { return a.type === 'CAPABILITY_GROUP' }
+async function locateDirNode(a: Asset) {
+  if (a.type === 'CAPABILITY_GROUP') {
+    const level = String(a.attributes?.level || 'L1')
+    if (level === 'L1') chooseL1(a.name)
+    else chooseL2(String(a.attributes?.l1 || ''), a.name)
+    return
+  }
+  const cap = dirCapability(a)
+  if (!cap) return
+  l1Filter.value = cap.l1
+  l2Filter.value = cap.l2
+  domainFilter.value = ''
+  statusFilter.value = 'ALL'
+  query.value = ''
+  viewMode.value = 'directory'
+  if (selectedId.value) backToList()
+  await nextTick()
+  const index = filteredCapabilities.value.findIndex((item) => String(item.id) === String(cap.id))
+  if (index >= 0) page.value = Math.floor(index / pageSize.value) + 1
+}
+async function editDirNode(a: Asset) {
+  const cap = dirCapability(a)
+  if (cap) await openEditCapability(cap)
+}
+async function retireDirNode(a: Asset) {
+  const cap = dirCapability(a)
+  if (cap) await openRetireCapability(cap)
 }
 watch(dirTree, async (tree) => {
   if (!tree) return
@@ -387,12 +423,17 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
         :total="dirRows.length"
         :selected-id="dirSelectedId"
         :meta="dirMeta"
-        hint="点击节点筛选或查看详情 · 方向键浏览目录"
+        :editor="canEdit"
+        :historical="historical"
+        :readonly="dirReadonly"
+        hint="点击节点筛选或查看详情 · 方向键浏览目录 · 右键查看操作"
         empty-text="暂无能力目录数据。"
         search-placeholder="查找能力、分组或编码"
-        :context-menu="false"
         @select="selectDirNode"
         @open-detail="selectDirNode"
+        @locate="locateDirNode"
+        @inline-edit="editDirNode"
+        @retire="retireDirNode"
       />
 
       <main class="cp-main">
