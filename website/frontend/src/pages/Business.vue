@@ -74,12 +74,6 @@ watch(() => route.fullPath, async (_, __, cleanup) => {
         <div class="segmented entity-views" aria-label="实体模型视图">
           <button v-for="view in entityViews" :key="view.key" :aria-pressed="entityView === view.key" @click="changeEntityView(view.key)">{{ view.title }}</button>
         </div>
-        <div class="entity-links">
-          <RouterLink class="button" to="/er?tab=attributes">实体属性</RouterLink>
-          <RouterLink class="button" to="/er?tab=keys">主外键</RouterLink>
-          <RouterLink class="button" to="/er?tab=relations">关系约束</RouterLink>
-          <RouterLink class="button" to="/er?tab=diagrams">ER 图纸台账</RouterLink>
-        </div>
       </div>
     </template>
     <template #actions>
@@ -96,7 +90,5 @@ watch(() => route.fullPath, async (_, __, cleanup) => {
 </template>
 
 <style scoped>
-.entity-subnav { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
-.entity-links { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 7px; margin-left: auto; }
-.entity-links .button { min-height: 31px; padding: 4px 10px; font-size: 12px; }
+.entity-subnav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
 </style>

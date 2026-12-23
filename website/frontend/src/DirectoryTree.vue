@@ -420,7 +420,7 @@ onMounted(() => {
     if (props.selectedId) scrollToKey(props.selectedId, reduced() ? 'auto' : 'smooth')
   })
 })
-defineExpose({ reveal })
+defineExpose({ reveal, collapseAll })
 
 /* ---------- 高亮与样式辅助 ---------- */
 function highlight(value: unknown): string[] {

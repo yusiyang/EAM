@@ -78,7 +78,7 @@ type ViewKey = 'tree' | 'cpc'
 
 /* ---------- 基础状态 ---------- */
 const view = ref<ViewKey>('tree')
-const category = ref(markets[0])
+const MARKET_CPC_KEY = '市场'
 const filter = ref('')
 const sort = ref('code')
 const reverse = ref(false)
@@ -101,13 +101,12 @@ const marketOverview = computed(() =>
   })),
 )
 const marketMetrics = computed(() => marketOverview.value.map((item) => ({ value: item.count, label: item.label })))
-const scope = computed(() => all.value.filter((a) => classOf(a) === category.value))
+const scope = computed(() => all.value)
 const scopeSet = computed(() => new Set(scope.value))
-const categoryLabel = computed(() => (category.value === '未分类' ? '未分类' : `${category.value}分类`))
 
 function parentOf(a: Asset): Asset | undefined {
   const p = index.value.parent.get(a)
-  return p && p !== a && p.type === a.type && scopeSet.value.has(p) ? p : undefined
+  return p && p !== a && p.type === a.type && scopeSet.value.has(p) && classOf(p) === classOf(a) ? p : undefined
 }
 
 const childrenMap = computed(() => {
@@ -120,7 +119,16 @@ const childrenMap = computed(() => {
   return map
 })
 const childrenOf = (a?: Asset): Asset[] => (a ? childrenMap.value.get(a) || [] : [])
-const roots = computed(() => scope.value.filter((a) => !parentOf(a)))
+const roots = computed(() => {
+  const order: readonly string[] = markets
+  const rank = (a: Asset) => {
+    const idx = order.indexOf(classOf(a))
+    return idx < 0 ? order.length : idx
+  }
+  return scope.value
+    .filter((a) => !parentOf(a))
+    .sort((a, b) => rank(a) - rank(b) || a.code.localeCompare(b.code, 'zh', { numeric: true }))
+})
 const hasHierarchy = computed(() => scope.value.some((a) => !!parentOf(a)))
 const legacy = computed(() => scope.value.length > 0 && !hasHierarchy.value)
 
@@ -216,7 +224,7 @@ const dirMeta = (a: Asset): DirMeta => {
   const level = effectiveLevel(a)
   return { level: `L${level}`, tag: marketLevelName(level), code: a.code }
 }
-const dirCanAdd = () => props.editor && !props.historical && category.value !== '未分类'
+const dirCanAdd = (a: Asset) => props.editor && !props.historical && classOf(a) !== '未分类'
 const dirCanDrag = () => props.editor && !props.historical
 const dirHint = computed(() =>
   props.editor && !props.historical
@@ -258,22 +266,10 @@ function clearSelection() {
   page.value = 1
 }
 
-function switchCategory(next: string) {
-  if (category.value === next) return
-  category.value = next
-  checked.value = []
-  filter.value = ''
-  page.value = 1
-  inlineAsset.value = undefined
-  failure.value = ''
-  cpcQuery.value = ''
-  selected.value = defaultSelection()
-}
-
 function reloadSelected() {
   const current = selected.value
   const fresh = current ? all.value.find((a) => sameId(a.id, current.id)) : undefined
-  selected.value = fresh && classOf(fresh) === category.value ? fresh : defaultSelection()
+  selected.value = fresh || defaultSelection()
   if (editing.value) {
     const target = editing.value
     editing.value = all.value.find((a) => sameId(a.id, target.id)) || target
@@ -281,9 +277,6 @@ function reloadSelected() {
   inlineAsset.value = undefined
 }
 watch(all, reloadSelected)
-watch(tabs, (list) => {
-  if (!list.includes(category.value)) category.value = list[0]
-})
 
 /* ---------- 表格 ---------- */
 function subtree(a: Asset) {
@@ -310,7 +303,7 @@ const pageRows = computed(() => list.value.slice((page.value - 1) * size.value, 
 const exportRows = computed(() =>
   checked.value.length ? scope.value.filter((a) => checked.value.includes(a.code)) : list.value,
 )
-watch([filter, sort, category, selected], () => {
+watch([filter, sort, selected], () => {
   page.value = 1
 })
 
@@ -384,11 +377,11 @@ const related = computed<RelatedLink[]>(() => {
   return [...local, ...extraRelated.value.filter((x) => !seen.has(String(x.id)))]
 })
 
-function hierarchy(p?: Asset): Data {
+function hierarchy(p?: Asset, marketClass = p ? classOf(p) : selected.value ? classOf(selected.value) : markets[0]): Data {
   return {
     parentCode: p?.code || '',
     parentName: p?.name || '',
-    marketClass: category.value,
+    marketClass,
     marketLevel: String(p ? Math.min(9, effectiveLevel(p) + 1) : 0),
   }
 }
@@ -481,12 +474,16 @@ function move(item: Asset | undefined, p?: Asset) {
     failure.value = '不能移入自身或下级分类。'
     return
   }
+  if (p && classOf(p) !== classOf(item)) {
+    failure.value = '不能将分类节点移动到其他分类类型下。'
+    return
+  }
   if (childrenOf(item).length && parseMarketLevel(item.attributes.marketLevel) !== null && effectiveLevel(item) !== (p ? effectiveLevel(p) + 1 : 0)) {
     failure.value = '该分类带有下级节点，移动会改变下级层次，请先调整下级节点后再移动。'
     return
   }
   openDrawer(item)
-  form.value = { ...form.value, ...hierarchy(p) }
+  form.value = { ...form.value, ...hierarchy(p, classOf(item)) }
 }
 
 function outgoing(row: Draft, base: Asset | undefined, values: Data) {
@@ -623,7 +620,7 @@ function readLayoutStore(): Record<string, CpcLayoutOverrides> {
   }
 }
 const layoutStore = ref<Record<string, CpcLayoutOverrides>>(readLayoutStore())
-const cpcOverrides = computed<CpcLayoutOverrides>(() => layoutStore.value[category.value] || {})
+const cpcOverrides = computed<CpcLayoutOverrides>(() => layoutStore.value[MARKET_CPC_KEY] || {})
 function hasOverrideContent(o: CpcLayoutOverrides) {
   return (
     !!(o.order && Object.keys(o.order).length) ||
@@ -650,7 +647,7 @@ watch(
 )
 
 const cpcInput = computed(() => ({
-  category: category.value,
+  category: MARKET_CPC_KEY,
   nodes: scope.value.map((a) => ({
     key: String(a.id),
     name: a.name || a.code || String(a.id),
@@ -680,8 +677,8 @@ const cpcLayout = computed(() => {
 const cpcDrawable = computed(() => cpcModel.value.mode !== 'none')
 const cpcNoneText = computed(() =>
   scope.value.length
-    ? '当前分类暂无上下级归属关系，无法绘制 CPC 分层视图；请先在树形目录中维护上级分类，或使用含「上级」列的清单模板重新导入。'
-    : '当前分类暂无节点数据。',
+    ? '当前暂无上下级归属关系，无法绘制 CPC 分层视图；请先在树形目录中维护上级分类，或使用含「上级」列的清单模板重新导入。'
+    : '当前暂无节点数据。',
 )
 
 const cpcQuery = ref('')
@@ -979,7 +976,7 @@ const cpcIndex = computed(() => {
 })
 
 function updateCpcOverrides(mutate: (cur: CpcLayoutOverrides) => CpcLayoutOverrides) {
-  const cat = category.value
+  const cat = MARKET_CPC_KEY
   const store = { ...layoutStore.value }
   const next = mutate(store[cat] || {})
   const clean: CpcLayoutOverrides = {}
@@ -1474,20 +1471,8 @@ async function showInCpc() {
     if (selected.value) scrollToBox(String(selected.value.id), true)
   })
 }
-watch(category, async () => {
-  if (view.value !== 'cpc') return
-  cpcError.value = ''
-  cpcQuery.value = ''
-  cpcAuto.value = true
-  stopCpcZoomAnim()
-  await nextTick()
-  applyFit()
-  if (cpcScroll.value) cpcScroll.value.scrollLeft = 0
-  if (cpcAsideOpen.value) scrollAsideTop()
-})
-
 function exportBaseName() {
-  return `${category.value === '未分类' ? '未分类' : category.value + '分类'}-CPC树形图`
+  return '市场分类-CPC树形图'
 }
 function exportDoc() {
   return cpcSvg(cpcModel.value, {
@@ -1585,7 +1570,10 @@ function onWindowResize() {
     if (cpcFull.value && fsAuto.value) applyFsFit()
   })
 }
-onMounted(() => window.addEventListener('resize', onWindowResize))
+onMounted(() => {
+  window.addEventListener('resize', onWindowResize)
+  void nextTick(() => dirTree.value?.collapseAll())
+})
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onWindowResize)
   disconnectObserver()
@@ -1604,14 +1592,6 @@ watch(
     if (!raw) return
     const target = all.value.find((a) => String(a.id) === String(raw))
     if (!target) return
-    const targetClass = classOf(target)
-    if (tabs.value.includes(targetClass) && category.value !== targetClass) {
-      category.value = targetClass
-      checked.value = []
-      filter.value = ''
-      page.value = 1
-      inlineAsset.value = undefined
-    }
     selected.value = target
     page.value = 1
     if (view.value === 'cpc') {
@@ -1645,7 +1625,7 @@ if (!selected.value) selected.value = defaultSelection()
       </template>
       <template #actions>
       <template v-if="view === 'tree'">
-        <template v-if="editor && category !== '未分类'">
+        <template v-if="editor && (!selected || classOf(selected) !== '未分类')">
           <button type="button" class="button primary" @click="create()">新增{{ label(kind) }}</button>
           <button type="button" class="button" @click="templates = true">从模板新建</button>
           <RouterLink class="button" to="/imports">导入清单</RouterLink>
@@ -1696,17 +1676,6 @@ if (!selected.value) selected.value = defaultSelection()
       </template>
       </template>
     </ModelBar>
-    <div class="tabs">
-      <button
-        v-for="m in tabs"
-        :key="m"
-        type="button"
-        :aria-pressed="category === m"
-        @click="switchCategory(m)"
-      >
-        {{ m === '未分类' ? m : m + '分类' }}
-      </button>
-    </div>
 
     <p v-if="failure && !dialog" class="inline-error" role="alert">{{ failure }}</p>
     <p v-if="view === 'cpc' && cpcError" class="inline-error" role="alert">{{ cpcError }}</p>
@@ -1718,7 +1687,6 @@ if (!selected.value) selected.value = defaultSelection()
     <div v-if="view === 'tree'" class="market-layout">
       <DirectoryTree
         ref="dirTree"
-        :key="category"
         class="tree-panel"
         title="分类目录"
         :rows="legacy ? [] : dirRows"
@@ -1759,12 +1727,12 @@ if (!selected.value) selected.value = defaultSelection()
             :chain="selectedChain"
             :parent="parentOf(selected)"
             :children="childrenOf(selected)"
-            :category="category"
+            :category="classOf(selected)"
             @select="selectNode"
           >
             <template #actions>
               <button type="button" class="button" @click="openDrawer(selected)">完整属性与关联</button>
-              <button v-if="editor && category !== '未分类'" type="button" class="button" @click="create(selected)">
+              <button v-if="editor && classOf(selected) !== '未分类'" type="button" class="button" @click="create(selected)">
                 新增下级
               </button>
               <button type="button" class="button" @click="showInCpc">在 CPC 树形图中查看</button>
@@ -2189,9 +2157,9 @@ if (!selected.value) selected.value = defaultSelection()
                 </p>
 
                 <section class="edit-sec edit-global">
-                  <p class="edit-hint">布局调整仅保存在本机浏览器，只影响当前「{{ category === '未分类' ? '未分类' : category + '分类' }}」的展示效果，不会修改模型内容，也不影响其他同事。</p>
+                  <p class="edit-hint">布局调整仅保存在本机浏览器，只影响当前市场模型的展示效果，不会修改模型内容，也不影响其他同事。</p>
                   <button type="button" class="button" :disabled="!hasCpcOverrides" @click="resetCpcLayout">
-                    <RotateCcw :size="13" aria-hidden="true" />重置当前分类全部布局
+                    <RotateCcw :size="13" aria-hidden="true" />重置全部布局
                   </button>
                 </section>
               </div>
@@ -2202,7 +2170,7 @@ if (!selected.value) selected.value = defaultSelection()
                   :chain="selectedChain"
                   :parent="parentOf(selected)"
                   :children="childrenOf(selected)"
-                  :category="category"
+                  :category="classOf(selected)"
                   compact
                   @select="selectNode"
                 />
@@ -2340,8 +2308,6 @@ if (!selected.value) selected.value = defaultSelection()
   align-content: start;
   min-width: 0;
 }
-/* 分类页签仅 3 项无需滚动；关闭全局 .tabs 的 overflow-x:auto，否则按钮 -1px 下边距会产生 1px 纵向滚动条 */
-.market-model > .tabs { overflow: visible; }
 .market-toolbar .segmented button { white-space: nowrap; }
 
 /* ---------- 树形目录 ---------- */
