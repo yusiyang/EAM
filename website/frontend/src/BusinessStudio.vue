@@ -211,7 +211,7 @@ watch([baseline, () => props.tab], () => {
       :historical="!!baseline"
     />
     <ProcessModel
-      v-else-if="tab === 'process' && view !== 'domain'"
+      v-else-if="tab === 'process' && view === 'workbench'"
       :baseline="baseline"
       :editor="editor"
       :historical="!!baseline"

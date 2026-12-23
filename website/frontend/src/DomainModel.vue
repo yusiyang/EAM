@@ -14,7 +14,6 @@ import BusinessMap from './BusinessMap.vue'
 import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import ModelBar from './ModelBar.vue'
 import Pagination from './Pagination.vue'
-import ProcessViewSwitch from './ProcessViewSwitch.vue'
 
 const props = withDefaults(defineProps<{
   editor?: boolean
@@ -293,7 +292,6 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
 <template>
   <div class="domain-model">
     <ModelBar :metrics="metrics" :readonly="historical">
-      <template #controls><ProcessViewSwitch /></template>
       <template #actions>
         <button type="button" class="button primary" :disabled="!canEdit" @click="createDomain"><Plus :size="14" aria-hidden="true" />新增领域</button>
         <button type="button" class="button" :disabled="!canEdit" @click="createDomainFromTemplate"><ListTree :size="14" aria-hidden="true" />从模板新建</button>
@@ -350,7 +348,7 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
                 <div class="dm-detail-actions">
                   <button type="button" class="button" :disabled="!canEdit || detailBusy" @click="openEditDomain(selectedDomain)"><Pencil :size="14" aria-hidden="true" />编辑领域</button>
                   <button type="button" class="button dm-retire-btn" :disabled="!canEdit || detailBusy" @click="openRetireDomain(selectedDomain)"><Trash2 :size="14" aria-hidden="true" />申请退役</button>
-                  <RouterLink v-if="selectedProcess" class="button" :to="{ path: '/business', query: { tab: 'process', domain: selectedDomain.name } }"><Workflow :size="14" aria-hidden="true" />进入流程专题</RouterLink>
+                  <RouterLink v-if="selectedProcess" class="button" :to="{ path: '/business', query: { tab: 'process', domain: selectedDomain.name } }"><Workflow :size="14" aria-hidden="true" />进入领域工作台</RouterLink>
                 </div>
               </div>
               <h2>{{ selectedDomain.name }}</h2>
@@ -360,7 +358,7 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
             <dl class="dm-facts">
               <div><dt>领域层级</dt><dd>{{ selectedDomain.domainLevelName || '—' }}</dd></div>
               <div><dt>服务分类</dt><dd>{{ selectedDomain.serviceClass || '—' }}</dd></div>
-              <div><dt>流程专题</dt><dd>{{ selectedProcess ? `${selectedProcess.valueStreams} 条价值流 · ${selectedProcess.activities} 个活动` : '暂无对应专题' }}</dd></div>
+              <div><dt>下属流程</dt><dd>{{ selectedProcess ? `${selectedProcess.valueStreams} 条价值流 · ${selectedProcess.activities} 个活动` : '暂无下属流程' }}</dd></div>
               <div><dt>关联能力</dt><dd>{{ selectedCapabilities.length }} 项</dd></div>
             </dl>
             <div class="dm-detail-body">
@@ -422,7 +420,7 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
               <p v-else class="dm-muted">当前未直接关联能力资产，可参考上方能力描述。</p>
             </section>
             <section v-if="selectedProcess" class="dm-process">
-              <header class="dm-section-head"><h3>流程专题</h3><RouterLink class="link" :to="{ path: '/business', query: { tab: 'process', domain: selectedDomain.name } }">进入流程专题 →</RouterLink></header>
+              <header class="dm-section-head"><h3>下属流程</h3><RouterLink class="link" :to="{ path: '/business', query: { tab: 'process', domain: selectedDomain.name } }">进入领域工作台 →</RouterLink></header>
               <div class="dm-process-stats">
                 <span><b>{{ selectedProcess.valueStreams }}</b> 价值流</span><span><b>{{ selectedProcess.activities }}</b> 活动</span><span><b>{{ selectedProcess.tasks }}</b> 任务</span><span><b>{{ selectedProcess.roles }}</b> 角色</span>
               </div>

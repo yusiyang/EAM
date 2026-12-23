@@ -41,7 +41,9 @@ function changeEntityView(view: EntityView) {
   void router.replace({ query: { ...route.query, tab: 'entity', view } })
 }
 const locating = computed(() => !route.query.tab && typeof route.query.asset === 'string' && !!route.query.asset)
-const processDomainView = computed(() => active.value.key === 'process' && route.query.view === 'domain')
+const processWorkbench = computed(() => active.value.key === 'process'
+  && ((typeof route.query.domain === 'string' && Boolean(route.query.domain))
+    || (typeof route.query.scenario === 'string' && Boolean(route.query.scenario))))
 const locateError = ref('')
 watch(() => route.fullPath, async (_, __, cleanup) => {
   locateError.value = ''
@@ -56,8 +58,13 @@ watch(() => route.fullPath, async (_, __, cleanup) => {
       if (!request.signal.aborted) locateError.value = errorText(e)
     }
   } else if (route.query.tab === 'domain') {
-    // 旧领域入口改为流程模块内的领域模型视图。
-    void router.replace({ query: { ...route.query, tab: 'process', view: 'domain' } })
+    // 旧领域入口合并为流程模型默认的领域总览。
+    void router.replace({ query: { ...route.query, tab: 'process', view: undefined } })
+  } else if (route.query.tab === 'process' && route.query.view === 'domain') {
+    // 兼容上一版流程模型内领域模型视图链接，去掉临时视图参数。
+    const next = { ...route.query }
+    delete next.view
+    void router.replace({ query: next })
   } else if (route.query.tab === 'crud') void router.replace({ query: { ...route.query, tab: 'entity', view: 'crud' } })
   else if (route.query.tab === 'entity' && !entityViews.some(v => v.key === route.query.view)) void router.replace({ query: { ...route.query, view: 'ledger' } })
 }, { immediate: true })
@@ -67,9 +74,9 @@ watch(() => route.fullPath, async (_, __, cleanup) => {
   <p v-if="locateError" role="alert" class="inline-error">{{ locateError }}</p>
   <p v-else-if="locating" role="status">正在定位业务资产…</p>
   <BusinessStudio v-else-if="active.key !== 'stakeholders'" :key="active.key"
-    :tab="active.key" :title="processDomainView ? '领域模型' : active.title" :types="active.types || []"
+    :tab="active.key" :title="active.title" :types="active.types || []"
     :relations="active.key === 'entity' && entityView === 'relations'"
-    :view="active.key === 'entity' ? entityView : processDomainView ? 'domain' : undefined">
+    :view="active.key === 'entity' ? entityView : active.key === 'process' && processWorkbench ? 'workbench' : undefined">
     <template #subnav>
       <div v-if="active.key === 'entity'" class="entity-subnav">
         <div class="segmented entity-views" aria-label="实体模型视图">

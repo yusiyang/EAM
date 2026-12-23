@@ -35,7 +35,6 @@ import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import BpmnEditor from './BpmnEditor.vue'
 import FieldEditor from './FieldEditor.vue'
 import ModelBar from './ModelBar.vue'
-import ProcessViewSwitch from './ProcessViewSwitch.vue'
 import ProcessFlowViewer from './ProcessFlowViewer.vue'
 import SourceImagePreview from './SourceImagePreview.vue'
 import SourceSupplementDialog from './SourceSupplementDialog.vue'
@@ -1418,7 +1417,7 @@ const overviewMetrics = computed(() => {
   const values = totals.value
   const coverage = totalCoverage.value
   return [
-    { value: values?.scenarios ?? 0, label: '流程专题' },
+    { value: values?.scenarios ?? 0, label: '领域' },
     { value: values?.valueStreams ?? 0, label: '价值流 L2' },
     { value: values?.activities ?? 0, label: '活动 L3' },
     { value: values?.tasks ?? 0, label: '任务 L4' },
@@ -1431,7 +1430,7 @@ const overviewMetrics = computed(() => {
 
 const filterOptions = computed<{ key: OverviewFilter; label: string; count: number }[]>(() => {
   const list = scenarios.value
-  const base = { key: 'all' as OverviewFilter, label: '全部专题', count: list.length }
+  const base = { key: 'all' as OverviewFilter, label: '全部领域', count: list.length }
   if (historicalView.value || legacyMode.value) return [base]
   return [
     base,
@@ -2037,7 +2036,7 @@ async function createDomain() {
         </p>
         <p v-if="legacyMode && !historicalView" class="pm-banner is-legacy" role="status">
           <Info :size="14" />
-          <span>当前后端尚未提供流程专题接口，已自动启用兼容模式：通过模型图谱实时聚合专题数据（首次加载约需数秒），源泳道图覆盖在进入专题后按需统计，模型图标记暂不可用；后端升级后刷新页面即可恢复完整模式。</span>
+          <span>当前后端尚未提供领域接口，已自动启用兼容模式：通过模型图谱实时聚合领域数据（首次加载约需数秒），源泳道图覆盖在进入领域后按需统计，模型图标记暂不可用；后端升级后刷新页面即可恢复完整模式。</span>
         </p>
         <p v-if="locateBusy" class="pm-banner is-info" role="status">
           <Loader2 class="spin" :size="14" /><span>正在定位流程资产…</span>
@@ -2058,13 +2057,13 @@ async function createDomain() {
                 <span class="pm-sk-line w-90" />
               </div>
             </div>
-            <span class="pm-sr">正在读取流程专题总览…</span>
+            <span class="pm-sr">正在读取领域总览…</span>
           </div>
         </template>
 
         <div v-else-if="summaryError && !summary" class="panel pm-state" role="alert">
           <CircleAlert :size="24" />
-          <h3>流程专题总览加载失败</h3>
+          <h3>领域总览加载失败</h3>
           <p>{{ summaryError }}</p>
           <div class="pm-state-actions">
             <button type="button" class="button primary" @click="loadSummary(true)"><RefreshCw :size="14" />重新加载</button>
@@ -2073,7 +2072,6 @@ async function createDomain() {
 
         <template v-else-if="summary">
           <ModelBar :metrics="overviewMetrics" :readonly="historicalView">
-            <template #controls><ProcessViewSwitch /></template>
             <template #actions>
               <RouterLink v-if="canEdit" class="button" to="/imports">导入清单</RouterLink>
             </template>
@@ -2082,9 +2080,9 @@ async function createDomain() {
           <div class="panel pm-toolbar">
             <label class="search pm-overview-search">
               <Search :size="15" />
-              <input v-model="overviewQuery" type="search" placeholder="搜索流程专题名称或目录序号" aria-label="搜索流程专题" />
+              <input v-model="overviewQuery" type="search" placeholder="搜索领域名称或目录序号" aria-label="搜索领域" />
             </label>
-            <div class="pm-filter-chips" role="group" aria-label="按源图覆盖筛选流程专题">
+            <div class="pm-filter-chips" role="group" aria-label="按源图覆盖筛选领域">
               <button
                 v-for="option in filterOptions"
                 :key="option.key"
@@ -2099,9 +2097,9 @@ async function createDomain() {
             </div>
             <label class="pm-sort">
               <span>排序</span>
-              <select v-model="overviewSort" aria-label="专题排序方式">
-                <option value="order">按专题序号</option>
-                <option value="name">按专题名称</option>
+              <select v-model="overviewSort" aria-label="领域排序方式">
+                <option value="order">按领域序号</option>
+                <option value="name">按领域名称</option>
                 <option value="scale">按模型规模</option>
               </select>
             </label>
@@ -2115,7 +2113,7 @@ async function createDomain() {
           </p>
 
           <div class="pm-result-line" role="status">
-            <span>共显示 <b>{{ filteredScenarios.length }}</b> 个流程专题<template v-if="hasActiveOverviewFilter">（全部 {{ scenarios.length }} 个）</template></span>
+            <span>共显示 <b>{{ filteredScenarios.length }}</b> 个领域<template v-if="hasActiveOverviewFilter">（全部 {{ scenarios.length }} 个）</template></span>
             <span v-if="!historicalView && !legacyMode" class="pm-legend">
               <i class="pm-dot is-ok"></i>源图完整
               <i class="pm-dot is-warn"></i>待补源图
@@ -2133,11 +2131,11 @@ async function createDomain() {
               type="button"
               class="pm-card"
               :style="{ '--i': Math.min(index, 12) }"
-              :aria-label="`进入流程专题 ${item.topic}`"
+              :aria-label="`进入领域 ${item.topic}`"
               @click="enterScenario(item.topic)"
             >
               <div class="pm-card-top">
-                <span class="pm-order" :title="item.order ? `目录序号 ${item.order}` : '该专题在当前基线无来源目录序号'">{{ item.order || '—' }}</span>
+                <span class="pm-order" :title="item.order ? `目录序号 ${item.order}` : '该领域在当前基线无来源目录序号'">{{ item.order || '—' }}</span>
                 <span class="pm-card-title">{{ item.topic }}</span>
                 <span v-if="!historicalView && coverageKnown(item)" class="pm-quality" :class="qualityInfo(item).tone">{{ qualityInfo(item).label }}</span>
                 <span v-else-if="historicalView" class="pm-quality is-muted">历史只读</span>
@@ -2164,22 +2162,22 @@ async function createDomain() {
                   <span
                     v-if="!historicalView && topicWarningCount(item.topic)"
                     class="pm-card-warn"
-                :title="`源泳道图有 ${topicWarningCount(item.topic)} 张存在待处理校验提示，进入专题后可在目录与活动详情查看、忽略或修改`"
+                :title="`源泳道图有 ${topicWarningCount(item.topic)} 张存在待处理校验提示，进入领域后可在目录与活动详情查看、忽略或修改`"
                   >
                     <TriangleAlert :size="12" aria-hidden="true" />{{ topicWarningCount(item.topic) }} 张源图待确认
                   </span>
                 </div>
               </div>
               <div v-else class="pm-card-cover is-hist">
-                <span>{{ historicalView ? '历史基线不包含源图覆盖统计' : legacyMode ? '兼容模式：进入专题后加载并统计源泳道图覆盖' : '该专题暂无活动，无法统计源图覆盖' }}</span>
+                <span>{{ historicalView ? '历史基线不包含源图覆盖统计' : legacyMode ? '兼容模式：进入领域后加载并统计源泳道图覆盖' : '该领域暂无活动，无法统计源图覆盖' }}</span>
               </div>
-                <span class="pm-card-go">进入专题工作台 <ChevronRight :size="15" /></span>
+                <span class="pm-card-go">进入领域工作台 <ChevronRight :size="15" /></span>
             </button>
           </TransitionGroup>
 
           <div v-else class="panel pm-empty">
             <Search :size="24" />
-              <h3>{{ scenarios.length ? '没有符合筛选条件的流程专题' : '当前基线暂无流程专题' }}</h3>
+              <h3>{{ scenarios.length ? '没有符合筛选条件的领域' : '当前基线暂无领域' }}</h3>
             <p v-if="scenarios.length">可调整搜索关键字或清除筛选条件后重试。</p>
             <p v-else>请先在导入中心发布包含流程模型数据的基线。</p>
             <button v-if="hasActiveOverviewFilter" type="button" class="button" @click="clearOverviewFilter">清除筛选</button>
@@ -2188,17 +2186,17 @@ async function createDomain() {
 
         <div v-else class="panel pm-empty">
           <Layers :size="24" />
-            <h3>暂无流程专题数据</h3>
-            <p>未读取到流程专题，请刷新后重试。</p>
+            <h3>暂无领域数据</h3>
+            <p>未读取到领域，请刷新后重试。</p>
           <button type="button" class="button" @click="loadSummary(true)"><RefreshCw :size="14" />刷新</button>
         </div>
       </div>
 
-        <!-- 流程专题工作台 -->
+        <!-- 领域工作台 -->
       <div v-else key="workbench" class="pm-workbench">
         <div class="panel pm-wb-head">
           <button type="button" class="button pm-back" @click="backToOverview">
-            <ArrowLeft :size="15" />专题总览
+            <ArrowLeft :size="15" />领域总览
           </button>
           <div class="pm-wb-title">
             <span class="pm-order pm-order-lg">{{ scenarioOrder || '—' }}</span>
@@ -2212,20 +2210,20 @@ async function createDomain() {
             </div>
           </div>
           <label class="pm-scenario-switch">
-              <span>切换专题</span>
-              <select :value="scenarioParam" aria-label="切换流程专题" :disabled="!scenarios.length || summaryBusy" @change="onSwitchScenario">
+              <span>切换领域</span>
+              <select :value="scenarioParam" aria-label="切换领域" :disabled="!scenarios.length || summaryBusy" @change="onSwitchScenario">
               <option v-if="!scenarios.some((item) => item.topic === scenarioParam)" :value="scenarioParam">{{ scenarioParam }}</option>
               <option v-for="item in scenarios" :key="item.topic" :value="item.topic">
                 {{ item.order ? `${item.order} · ` : '' }}{{ item.topic }}
               </option>
             </select>
           </label>
-            <div class="segmented pm-view-tabs" role="group" aria-label="专题视图切换">
+            <div class="segmented pm-view-tabs" role="group" aria-label="领域视图切换">
             <button type="button" :aria-pressed="viewParam === 'swimlane'" @click="setView('swimlane')">
               <Workflow :size="15" />泳道工作台
             </button>
             <button type="button" :aria-pressed="viewParam === 'list'" @click="setView('list')">
-              <ListTree :size="15" />专题清单
+              <ListTree :size="15" />领域清单
             </button>
           </div>
         </div>
@@ -2274,14 +2272,14 @@ async function createDomain() {
           <div class="panel pm-tree-panel pm-sk-tree">
             <span class="pm-sk-line w-40 tall" />
             <span v-for="n in 7" :key="n" class="pm-sk-line" :style="{ width: `${82 - (n % 3) * 13}%` }" />
-            <span class="pm-sr">正在读取专题流程目录…</span>
+            <span class="pm-sr">正在读取领域流程目录…</span>
           </div>
           <div class="panel pm-sk-detail">
             <span class="pm-sk-line w-30" />
             <span class="pm-sk-line w-60 tall" />
             <span class="pm-sk-line w-90" />
             <div class="pm-sk-canvas">
-            <Loader2 class="spin" :size="22" /><span>正在读取专题流程模型…</span>
+            <Loader2 class="spin" :size="22" /><span>正在读取领域流程模型…</span>
             </div>
           </div>
         </div>
@@ -2292,7 +2290,7 @@ async function createDomain() {
           <p>{{ detailError }}</p>
           <div class="pm-state-actions">
             <button type="button" class="button primary" @click="loadScenario(scenarioParam, true)"><RefreshCw :size="14" />重新加载</button>
-            <button type="button" class="button" @click="backToOverview">返回专题总览</button>
+            <button type="button" class="button" @click="backToOverview">返回领域总览</button>
           </div>
         </div>
 
@@ -2302,12 +2300,12 @@ async function createDomain() {
             <button type="button" class="link" @click="loadScenario(scenarioParam, true)">重试</button>
           </p>
 
-            <!-- 专题流程清单 -->
+            <!-- 领域流程清单 -->
           <section v-if="viewParam === 'list'" class="panel pm-list-panel">
             <div class="pm-list-tools">
               <label class="search pm-list-search">
                 <Search :size="15" />
-              <input v-model="listQuery" type="search" placeholder="搜索名称、编码、序号、角色、价值流或说明" aria-label="搜索专题流程清单" />
+              <input v-model="listQuery" type="search" placeholder="搜索名称、编码、序号、角色、价值流或说明" aria-label="搜索领域流程清单" />
               </label>
               <div class="segmented pm-list-types" role="group" aria-label="按类型筛选">
                 <button type="button" :aria-pressed="listType === 'all'" @click="listType = 'all'">全部</button>
@@ -2337,7 +2335,7 @@ async function createDomain() {
               <small>角色（{{ roleList.length }} 个）不归属具体价值流；选定价值流后仅显示该价值流下的活动与任务。</small>
             </div>
             <div v-if="allListRows.length" class="pm-list-scroll">
-            <div class="pm-list-table" role="table" aria-label="专题流程清单">
+            <div class="pm-list-table" role="table" aria-label="领域流程清单">
                 <div class="pm-list-row pm-list-head" role="row">
                   <span role="columnheader">层级</span>
                   <span role="columnheader">序号</span>
@@ -2372,8 +2370,8 @@ async function createDomain() {
             </div>
             <div v-else class="pm-empty pm-empty-inline">
               <ListTree :size="24" />
-              <h3>当前专题暂无流程清单数据</h3>
-              <p>价值流、活动、任务与角色均为空，可能该基线尚未导入该专题的流程模型。</p>
+              <h3>当前领域暂无流程清单数据</h3>
+              <p>价值流、活动、任务与角色均为空，可能该基线尚未导入该领域的流程模型。</p>
             </div>
             <div v-if="allListRows.length && !filteredListRows.length" class="pm-empty pm-empty-inline">
               <Search :size="24" />
@@ -2815,9 +2813,9 @@ async function createDomain() {
 
                 <section v-else key="empty" class="panel pm-empty">
                   <Layers :size="24" />
-            <h3>当前专题暂无可展示的流程节点</h3>
-            <p>可切换专题，或在专题总览查看其他流程专题。</p>
-            <button type="button" class="button" @click="backToOverview">返回专题总览</button>
+            <h3>当前领域暂无可展示的流程节点</h3>
+            <p>可切换领域，或在领域总览查看其他领域。</p>
+            <button type="button" class="button" @click="backToOverview">返回领域总览</button>
                 </section>
               </Transition>
             </div>
@@ -2826,7 +2824,7 @@ async function createDomain() {
 
         <div v-else class="panel pm-empty">
           <Layers :size="24" />
-            <h3>正在等待专题数据…</h3>
+            <h3>正在等待领域数据…</h3>
           <button type="button" class="button" @click="loadScenario(scenarioParam, true)"><RefreshCw :size="14" />重新加载</button>
         </div>
       </div>
