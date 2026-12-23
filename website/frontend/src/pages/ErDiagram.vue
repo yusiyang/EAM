@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Download, Edit3, Save, Search, X } from 'lucide-vue-next'
 import { api, downloadAuthorized, errorText, segment, user } from '../api'
@@ -10,6 +10,9 @@ type Row = Record<string, any>
 const route = useRoute(), router = useRouter()
 const diagramId = computed(() => String(route.params.id))
 const baselineId = computed(() => typeof route.query.baselineId === 'string' ? route.query.baselineId : '')
+const originAssetId = computed(() => typeof route.query.asset === 'string' ? route.query.asset : '')
+const contextual = computed(() => route.query.from === 'entity' && !!originAssetId.value)
+const backTarget = computed(() => contextual.value ? { path: '/business', query: { tab: 'entity', asset: originAssetId.value } } : '/er?tab=diagrams')
 const diagram = ref<Row | null>(null), pages = ref<Row[]>([]), pageIndex = ref(0)
 const busy = ref(false), error = ref(''), message = ref('')
 const canEdit = computed(() => ['ADMIN', 'DESIGNER'].includes(user.value?.role || ''))
@@ -17,6 +20,7 @@ const editing = ref(false), saving = ref(false)
 const selectedKey = ref(''), search = ref(''), showFields = ref(true), zoom = ref(0.72), viewMode = ref<'source' | 'model'>('source')
 const showDiff = ref(false), baselines = ref<Row[]>([]), fromBaseline = ref(''), toBaseline = ref(''), diff = ref<Row | null>(null), diffBusy = ref(false)
 const draftPayload = ref<Row | null>(null)
+const canvasScroll = ref<HTMLElement | null>(null)
 let drag: { key: string; startX: number; startY: number; cardX: number; cardY: number } | null = null
 
 const page = computed<Row>(() => pages.value[pageIndex.value] || { cards: [], edges: [] })
@@ -56,6 +60,16 @@ const edgeLines = computed(() => (page.value.edges || []).filter((edge: Row) => 
   }
 }))
 const selectedCard = computed(() => cards.value.find(card => String(card.key) === selectedKey.value) || null)
+function focusSelectedCard() {
+  const scroller = canvasScroll.value
+  const card = positionedCards.value.find((item: Row) => String(item.key) === selectedKey.value)
+  if (!scroller || !card) return
+  scroller.scrollTo({
+    left: Math.max(0, (card.x + card.left / 2) * zoom.value - scroller.clientWidth / 2),
+    top: Math.max(0, (card.y + card.top / 2) * zoom.value - scroller.clientHeight / 2),
+    behavior: 'auto',
+  })
+}
 const fieldsText = computed({
   get: () => (selectedCard.value?.fields || []).map((field: Row) => `${field.pk ? 'PK ' : ''}${field.fk ? 'FK ' : ''}${field.name}`).join('\n'),
   set: (value: string) => {
@@ -81,6 +95,8 @@ async function load() {
     if (queryPage >= 1 && queryPage <= pages.value.length) pageIndex.value = queryPage - 1
     selectedKey.value = typeof route.query.occurrence === 'string' ? route.query.occurrence : ''
     if (!selectedKey.value && cards.value.length) selectedKey.value = String(cards.value[0].key)
+    await nextTick()
+    requestAnimationFrame(focusSelectedCard)
   } catch (failure) { error.value = errorText(failure) } finally { busy.value = false }
 }
 async function loadBaselines() {
@@ -137,10 +153,10 @@ onMounted(async () => { await load(); await loadBaselines() })
     <div><h1>{{ diagram?.name || 'ER图纸' }} <span v-if="diagram" class="chip chip-info">v{{ diagram.version }}</span></h1>
       <p v-if="diagram">{{ diagram.payload?.topic }} · 来源 {{ diagram.payload?.sourceFileName || '—' }} · 基线 {{ diagram.baselineId }}</p></div>
     <div class="button-row">
-      <RouterLink class="button" to="/er?tab=diagrams"><ArrowLeft :size="16" />返回台账</RouterLink>
-      <button v-if="canEdit" class="button" :class="{ primary: editing }" @click="editing = !editing"><Edit3 :size="16" />{{ editing ? '退出编辑' : '在线维护' }}</button>
-      <button v-if="canEdit && editing" class="button primary" :disabled="saving" @click="saveDraft"><Save :size="16" />{{ saving ? '保存中…' : '保存草稿' }}</button>
-      <button class="button" @click="showDiff = !showDiff">版本对比</button>
+      <RouterLink class="button" :to="backTarget"><ArrowLeft :size="16" />{{ contextual ? '返回实体' : '返回台账' }}</RouterLink>
+      <button v-if="canEdit && !contextual" class="button" :class="{ primary: editing }" @click="editing = !editing"><Edit3 :size="16" />{{ editing ? '退出编辑' : '在线维护' }}</button>
+      <button v-if="canEdit && editing && !contextual" class="button primary" :disabled="saving" @click="saveDraft"><Save :size="16" />{{ saving ? '保存中…' : '保存草稿' }}</button>
+      <button v-if="!contextual" class="button" @click="showDiff = !showDiff">版本对比</button>
       <button class="button" @click="exportFile('drawio')"><Download :size="16" />Draw.io</button>
       <button class="button" @click="exportFile('svg')">SVG</button>
       <button class="button" @click="exportFile('png')">PNG</button>
@@ -168,7 +184,7 @@ onMounted(async () => { await load(); await loadBaselines() })
   </section>
 
   <div v-if="busy" class="busy-state panel padded">正在加载图纸…</div>
-  <div v-if="diagram" class="er-workspace">
+  <div v-if="diagram" class="er-workspace" :class="{ 'is-contextual': contextual }">
     <section class="panel er-canvas-panel">
       <div class="er-toolbar">
         <div class="segmented" aria-label="视图"><button :aria-pressed="viewMode === 'source'" @click="viewMode = 'source'">原始成果</button><button :aria-pressed="viewMode === 'model'" @click="viewMode = 'model'">系统建模</button></div>
@@ -177,7 +193,7 @@ onMounted(async () => { await load(); await loadBaselines() })
         <label class="checkbox"><input v-model="showFields" type="checkbox" />显示字段</label>
         <label class="zoom">缩放 <input type="range" min="0.35" max="1.5" step="0.05" :value="zoom" @input="updateZoom" /><span>{{ Math.round(zoom * 100) }}%</span></label>
       </div>
-      <div class="canvas-scroll">
+      <div ref="canvasScroll" class="canvas-scroll">
         <div class="canvas-inner" :style="{ width: `${bounds.width * zoom}px`, height: `${bounds.height * zoom}px` }">
           <div class="canvas-scale" :style="{ transform: `scale(${zoom})`, width: `${bounds.width}px`, height: `${bounds.height}px` }">
             <svg class="edge-layer" :width="bounds.width" :height="bounds.height" aria-hidden="true">
@@ -195,13 +211,13 @@ onMounted(async () => { await load(); await loadBaselines() })
       </div>
       <div class="er-foot muted">共 {{ cards.length }} 张实体卡片、{{ page.edges?.length || 0 }} 条图形连线；{{ editing ? '拖动卡片可调整布局，右侧可编辑字段。' : '点击卡片查看实体详情、字段和关系约束。' }}</div>
     </section>
-    <aside class="panel er-side">
+    <aside v-if="!contextual" class="panel er-side">
       <template v-if="selectedCard">
         <div class="panel-heading"><div><h2>{{ selectedCard.title }}</h2><p>{{ selectedCard.core ? '核心实体' : '描述实体' }} · {{ selectedCard.entityId ? '已绑定正式资产' : '未绑定' }}</p></div><button class="icon-button" aria-label="关闭详情" @click="selectedKey = ''"><X :size="16" /></button></div>
         <div class="er-side-body">
           <div v-if="selectedCard.entityId" class="button-row"><RouterLink class="button" :to="{ path: '/business', query: { tab: 'entity', asset: selectedCard.entityId } }">打开业务实体详情</RouterLink></div>
           <div v-if="editing" class="field"><span>字段清单（每行一个，可加 PK/FK 前缀）</span><textarea v-model="fieldsText" rows="8"></textarea></div>
-          <RelationPanel v-if="selectedCard.entityId" :asset-id="String(selectedCard.entityId)" :asset-name="selectedCard.title" :baseline-id="baselineId" />
+          <RelationPanel v-if="selectedCard.entityId" :asset-id="String(selectedCard.entityId)" :asset-name="selectedCard.title" :baseline-id="baselineId" :return-to-entity="contextual ? originAssetId : ''" />
           <p v-else class="muted">该卡片尚未绑定正式实体，将通过导入评审建立或关联。</p>
         </div>
       </template>
@@ -221,6 +237,7 @@ onMounted(async () => { await load(); await loadBaselines() })
 .diff-columns h4 { margin: 0 0 4px; }
 .diff-columns ul { margin: 0; padding-left: 16px; }
 .er-workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(310px, 360px); gap: 16px; align-items: stretch; height: calc(100vh - 230px); min-height: 560px; }
+.er-workspace.is-contextual { grid-template-columns: minmax(0, 1fr); }
 .er-canvas-panel { height: 100%; overflow: hidden; }
 .er-side { height: 100%; overflow-y: auto; }
 .er-side-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; }

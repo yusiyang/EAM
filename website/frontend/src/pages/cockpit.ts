@@ -6,7 +6,7 @@ export const metrics: Record<string,string> = { total:'基线资产', open:'未�
 export const charts: Record<string,string> = { domain:'架构分类', maturity:'成熟度分布', trend:'月度新增与退役', riskType:'风险资产占比', adaptation:'信创适配分布', classification:'密级分布' }
 export const blocks: Record<string,string> = { ...metrics, quick:'快捷操作', favorites:'我的收藏', ...charts, details:'重点资产明细' }
 export const shortcuts = [
-  ['资产台账','/modeling?tab=755'], ['建模画布','/modeling?tab=761'], ['架构全景','/modeling?tab=738'], ['ER 图纸','/er?tab=diagrams'],
+  ['资产台账','/modeling?tab=755'], ['建模画布','/modeling?tab=761'], ['架构全景','/modeling?tab=738'],
   ['统计与导出','/reports?tab=summary'], ['资产统计','/modeling?tab=745'], ['风险报表','/reports?tab=risks'], ['风险预警','/workbench?tab=risks'],
   ['审批待办','/workbench?tab=pending'], ['治理进度','/workbench?tab=progress'], ['我的操作','/workbench?tab=history'], ['消息通知','/workbench?tab=messages'],
   ['业务架构','/business'], ['应用架构','/it?domain=APPLICATION'], ['数据架构','/it?domain=DATA'], ['技术架构','/it?domain=TECHNOLOGY'], ['集成架构','/it?domain=INTEGRATION'],
@@ -44,6 +44,6 @@ export const viewPath = '/workbench/preferences/cockpit', workspacePath = '/work
 export async function readWorkspace():Promise<Workspace> {
   const w = await api<Partial<Workspace>>(workspacePath)
   return { layout:w.layout?.filter(t => Object.hasOwn(blocks,t.key) && [1,2,3,4].includes(t.width)) || defaults(), groups:w.groups || [],
-    links:(w.links || []).filter(l => shortcuts.some(([,to]) => to === l.to) || /^\/(er\/diagrams\/[\w-]+|modeling\?tab=738&asset=[\w-]+|it\?domain=(APPLICATION|DATA|TECHNOLOGY|INTEGRATION)&asset=[\w-]+)$/.test(l.to)) }
+    links:(w.links || []).filter(l => shortcuts.some(([,to]) => to === l.to) || /^\/(modeling\?tab=738&asset=[\w-]+|it\?domain=(APPLICATION|DATA|TECHNOLOGY|INTEGRATION)&asset=[\w-]+)$/.test(l.to)) }
 }
 export async function readViews() { return (await api<{views?:View[]}>(viewPath)).views || [] }

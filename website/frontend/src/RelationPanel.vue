@@ -11,7 +11,7 @@ interface Attribute { id: string; name: string; pk?: boolean; fk?: boolean; type
 interface KeyRow { id: string; keyKind: string; name: string; attributes?: string[]; targetAttributes?: string[]; confirmationState?: string }
 interface Occurrence { diagramId: string; diagramName: string; diagramVersion: number; topic?: string; pageNo: number; title?: string; occurrenceKey?: string }
 
-const props = withDefaults(defineProps<{ assetId: string; assetName?: string; baselineId?: string }>(), { assetName: '', baselineId: '' })
+const props = withDefaults(defineProps<{ assetId: string; assetName?: string; baselineId?: string; returnToEntity?: string }>(), { assetName: '', baselineId: '', returnToEntity: '' })
 const emit = defineEmits<{ select: [Asset] }>()
 const relations = ref<ModelRelation[]>([]), erRelations = ref<ErRelation[]>([]), attributes = ref<Attribute[]>([]), keys = ref<KeyRow[]>([]), occurrences = ref<Occurrence[]>([])
 const busy = ref(false), error = ref('')
@@ -385,7 +385,7 @@ function clip(value: string, max = 10) { return value.length > max ? value.slice
         <h5>出现在 ER 图纸</h5>
         <ul class="compact-list">
           <li v-for="(item, index) in occurrences" :key="`${item.diagramId}-${index}`">
-            <RouterLink class="link" :to="{ path: `/er/diagrams/${item.diagramId}`, query: { page: item.pageNo, occurrence: item.occurrenceKey } }">{{ item.diagramName }} · 第 {{ item.pageNo }} 页</RouterLink>
+            <RouterLink class="link" :to="{ path: `/er/diagrams/${item.diagramId}`, query: { page: item.pageNo, occurrence: item.occurrenceKey, ...(returnToEntity ? { from: 'entity', asset: returnToEntity } : {}) } }">{{ item.diagramName }} · 第 {{ item.pageNo }} 页</RouterLink>
             <span>v{{ item.diagramVersion }}</span>
           </li>
         </ul>

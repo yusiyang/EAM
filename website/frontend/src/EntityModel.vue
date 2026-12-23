@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, ChevronDown, ChevronRight, Download, Layers3, ListTree, Network, Pencil, Plus, Printer, Search, Trash2, Upload, X } from 'lucide-vue-next'
 import { api, download, errorText, type Asset, type GraphData } from './api'
 import BusinessMap from './BusinessMap.vue'
+import EntityErSource from './EntityErSource.vue'
 import ModelBar from './ModelBar.vue'
 import Pagination from './Pagination.vue'
 import { saveJson } from './businessModel'
@@ -843,6 +844,7 @@ onBeforeUnmount(() => {
                 <p>{{ selectedScope || '—' }}</p>
               </section>
             </div>
+            <EntityErSource :asset-id="selectedId" :baseline-id="baseline || ''" />
             <section class="em-related">
               <header class="em-related-head">
                 <h3>关联实体 <small>{{ relationsLoading ? '加载中…' : `${relationRows.length} 个` }}</small></h3>

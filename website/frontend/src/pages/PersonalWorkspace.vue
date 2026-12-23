@@ -140,7 +140,7 @@ onMounted(() => {
             <select v-model="destination" aria-label="移动目标"><option value="">未分组</option><option v-for="g in folders" :key="g.id" :value="g.id">{{ g.path }}</option></select></div>
           <div v-if="selected.length" class="controls"><button @click="move(destination)">移入 ({{ selected.length }})</button><button @click="move('')">移出</button><button @click="move(null)">取消收藏</button></div>
           <h2>添加至当前组</h2>
-          <select v-model="source" aria-label="资源类型" @change="keyword='';search()"><option value="asset">资产台账</option><option value="star">本机星标资产</option><option value="diagram">ER 架构图纸</option><option value="page">建模画布、报表与功能入口</option></select>
+            <select v-model="source" aria-label="资源类型" @change="keyword='';search()"><option value="asset">资产台账</option><option value="star">本机星标资产</option><option value="page">建模画布、报表与功能入口</option></select>
           <div v-if="source!=='star'" class="controls"><input v-model="keyword" aria-label="搜索资源" placeholder="名称关键词" @keyup.enter="search"><button @click="search">查询</button></div>
           <p v-if="searching">查询中…</p><p v-else-if="searchError" role="alert">{{ searchError }}</p><p v-else-if="!candidates.length">未找到可用资源</p><p v-else-if="candidates.length===30">显示前 30 项，可细化关键词</p>
           <div class="scroller"><div v-for="item in candidates" :key="item.to" class="controls"><RouterLink :to="item.to">{{ item.name }}</RouterLink><small v-if="config.links.some(l=>l.to===item.to)">已收藏</small><button v-else class="link" @click="add(item)">收藏</button></div></div>

@@ -48,7 +48,6 @@ const addShortcutKey = ref('')
 
 const defaultShortcuts: Shortcut[] = [
   { id: 'new-asset', label: '新建资产', to: '/modeling?new=1' },
-  { id: 'er-diagrams', label: 'ER图纸中心', to: '/er?tab=diagrams' },
   { id: 'imports', label: '成果导入', to: '/imports' },
   { id: 'pending', label: '我的审批', to: '/workbench?tab=pending' },
   { id: 'risks', label: '风险整改', to: '/governance?tab=risks' },
@@ -61,7 +60,7 @@ function readStorage<T>(key: string, fallback: T): T {
 }
 const hiddenKeys = ref<string[]>(readStorage<string[]>('eam.nav.hidden', []).filter(key => modules.some(module => module.key === key)))
 const shortcuts = ref<Shortcut[]>(readStorage('eam.nav.shortcuts', defaultShortcuts).filter(item =>
-  item.id !== 'business-domain' && item.to !== '/business?tab=domain' && !/[?&]view=domain(?:&|$)/.test(item.to),
+  item.id !== 'business-domain' && item.to !== '/business?tab=domain' && !/[?&]view=domain(?:&|$)/.test(item.to) && !/^\/er(?:\/|\?|$)/.test(item.to),
 ))
 const expanded = ref<string[]>([])
 const expandedNested = ref<string[]>([])
@@ -110,7 +109,7 @@ const allEntries = computed(() => {
     entries.push({ key: `module:${module.key}`, label: module.label, to: module.path })
     if (module.children?.length) walk(module.children, module.key, module.label, '')
   }
-  for (const item of [...defaultShortcuts, { id: 'crud', label: 'CRUD矩阵', to: '/business?tab=entity&view=crud' }, { id: 'er', label: 'ER 图导入批次', to: '/er?tab=batches' }]) {
+  for (const item of [...defaultShortcuts, { id: 'crud', label: 'CRUD矩阵', to: '/business?tab=entity&view=crud' }]) {
     if (permitted(item.to) && !entries.some(entry => entry.to === item.to)) entries.push({ key: item.id, label: item.label, to: item.to })
   }
   return entries

@@ -90,10 +90,6 @@ watch(() => [route.path, route.query.domain, route.query.tab, route.query.asset]
   if (!/^\/it(?:-architecture)?\/?$/.test(route.path)) return
   if (route.path === '/it' && route.query.domain === domain.value && (entry.value || active.value)) return
   const key = String(route.query.tab)
-  if (domain.value === 'DATA' && ['mapping', 'mappings'].includes(key)) {
-    void router.replace({ path: '/er', query: { ...route.query, tab: 'mappings' } })
-    return
-  }
   const aliases = legacy[domain.value]
   const fallback = route.query.asset ? String(ledgers[domain.value]) : first.value
   const target = entry.value || active.value ? key : Object.hasOwn(aliases, key) ? String(aliases[key]) : fallback
@@ -106,7 +102,6 @@ watch(() => [route.path, route.query.domain, route.query.tab, route.query.asset]
     <div><h1>{{ entry ? `${domainLabels[domain]}数据录入` : titles[Number(route.query.tab)] }}</h1><p>{{ active?.description }}</p></div>
     <div class="button-row">
       <RouterLink v-if="active?.link" class="button" :to="active.link[0]">{{ active.link[1] }}</RouterLink>
-      <RouterLink v-if="domain === 'DATA'" class="button" to="/er?tab=mappings">数据映射</RouterLink>
       <RouterLink class="button" :to="{ path: '/it', query: { domain, tab: entry ? first : 'entry' } }">{{ entry ? domainLabels[domain] : '数据录入' }}</RouterLink>
     </div>
   </header>

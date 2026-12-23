@@ -171,7 +171,7 @@ void load()
       <template v-if="tab==='818'"><span>基线资产 {{ assets.length }} · 机构草稿 {{ draftCount }}</span><RouterLink class="link" :to="{query:{tab:'738',org}}">机构全景</RouterLink><button v-if="spaces.data.value.length>1" class="button" @click="aggregate">总部汇总</button><span v-if="summary.busy.value">汇总中…</span>{{ summary.error.value }}<span v-for="s in summary.data.value" :key="s.org">{{ s.org }} · {{ s.assets }} 项资产 / {{ s.drafts }} 份草稿</span></template>
     </div>
     <div v-if="tab === '803'" class="panel-heading">
-      <div class="button-row"><RouterLink class="button" to="/imports">咨询成果导入</RouterLink><RouterLink class="button" to="/er?tab=batches">ER 导入批次</RouterLink></div>
+      <div class="button-row"><RouterLink class="button" to="/imports">咨询成果导入</RouterLink></div>
       <RouterLink class="link" to="/modeling?tab=813">查看生成的草稿</RouterLink>
     </div>
     <ResourceState :busy="graph.busy.value" :error="graph.error.value" @retry="load">
