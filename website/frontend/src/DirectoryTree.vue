@@ -47,6 +47,7 @@ const props = withDefaults(
     canAdd?: (a: Asset) => boolean
     canDrag?: (a: Asset) => boolean
     readonly?: (a: Asset) => boolean
+    contextMenu?: boolean
   }>(),
   {
     rows: () => [],
@@ -58,6 +59,7 @@ const props = withDefaults(
     searchPlaceholder: '查找名称或编码',
     addLabel: '新增下级',
     virtualThreshold: 80,
+    contextMenu: true,
   },
 )
 
@@ -535,6 +537,7 @@ const popup = ref<HTMLElement>()
 const target = shallowRef<Asset>()
 const hasChildren = ref(false)
 async function context(event: MouseEvent | KeyboardEvent, a: Asset, count: number) {
+  if (!props.contextMenu) return
   const current = event.currentTarget as HTMLElement | null
   const anchor = current?.getBoundingClientRect() || (event.target as HTMLElement | null)?.getBoundingClientRect()
   target.value = a

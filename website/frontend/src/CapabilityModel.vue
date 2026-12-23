@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, ChevronRight, Download, ListTree, Plus, Search, Upload, X, Pencil, Trash2 } from 'lucide-vue-next'
+import { ArrowLeft, Download, ListTree, Plus, Search, Upload, X, Pencil, Trash2 } from 'lucide-vue-next'
 import { ApiError, api, errorText, segment, type Asset } from './api'
 import {
   capabilityToolGraph, fetchCapabilityWorkspace, fetchCapabilityWorkspaceFallback,
@@ -9,6 +9,7 @@ import {
 } from './capabilityModel'
 import { saveJson } from './businessModel'
 import BusinessMap from './BusinessMap.vue'
+import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import ModelBar from './ModelBar.vue'
 import Pagination from './Pagination.vue'
 
@@ -25,12 +26,12 @@ const loading = ref(true), error = ref('')
 type CapabilityViewMode = 'overview' | 'directory'
 const viewMode = ref<CapabilityViewMode>('overview')
 const l1Filter = ref(''), l2Filter = ref('')
-const expandedL1 = ref<Set<string>>(new Set())
 const domainFilter = ref('')
 const statusFilter = ref<'ALL' | 'DONE' | 'TODO'>('ALL')
 const query = ref('')
 const page = ref(1), pageSize = ref(24)
 const selectedId = ref('')
+const dirTree = ref<InstanceType<typeof DirectoryTree> | null>(null)
 const toolsRef = ref<InstanceType<typeof BusinessMap> | null>(null)
 const detailBusy = ref(false), detailError = ref('')
 let ticket = 0
@@ -92,6 +93,46 @@ const hierarchy = computed<CapabilityL1Group[]>(() => {
 })
 const l2Count = computed(() => hierarchy.value.reduce((total, group) => total + group.groups.length, 0))
 const allPercent = computed(() => capabilities.value.length ? Math.round((implementedCount.value / capabilities.value.length) * 100) : 0)
+const l1GroupId = (name: string) => `capability-l1:${name}`
+const l2GroupId = (l1: string, l2: string) => `capability-l2:${l1}:${l2}`
+function groupAsset(id: string, name: string, level: 'L1' | 'L2', l1: string, l2 = ''): Asset {
+  return { id, code: '', name, domain: 'BUSINESS', type: 'CAPABILITY_GROUP', status: 'ACTIVE', version: 0, orgId: '', attributes: { level, l1, l2 } }
+}
+function directoryAsset(cap: CapabilityRecord): Asset {
+  return {
+    id: cap.id, code: cap.code, name: cap.name, domain: 'BUSINESS', type: 'CAPABILITY', status: 'ACTIVE',
+    version: cap.version, orgId: '', attributes: { level: cap.level || 'L3' },
+  }
+}
+const dirRows = computed<DirRow[]>(() => {
+  const rows: DirRow[] = []
+  for (const group of hierarchy.value) {
+    const l1Start = rows.length
+    const l1Id = l1GroupId(group.name)
+    rows.push({ a: groupAsset(l1Id, group.name, 'L1', group.name), depth: 0, count: 0, end: 0 })
+    let l2Count = 0
+    for (const sub of group.groups) {
+      l2Count += 1
+      const l2Id = l2GroupId(group.name, sub.name)
+      const l2Start = rows.length
+      rows.push({ a: groupAsset(l2Id, sub.name, 'L2', group.name, sub.name), depth: 1, count: sub.items.length, end: 0 })
+      for (const cap of sub.items) rows.push({ a: directoryAsset(cap), depth: 2, count: 0, end: 0 })
+      rows[l2Start].end = rows.length
+    }
+    rows[l1Start].count = l2Count
+    rows[l1Start].end = rows.length
+  }
+  return rows
+})
+function dirMeta(a: Asset): DirMeta {
+  if (a.type === 'CAPABILITY_GROUP') {
+    const level = String(a.attributes?.level || 'L1')
+    return { level, tag: level === 'L1' ? '一级业务能力' : '二级业务能力' }
+  }
+  return { level: String(a.attributes?.level || 'L3'), tag: '三级业务能力', code: a.code }
+}
+const dirSelectedId = computed(() => selectedId.value
+  || (l2Filter.value ? l2GroupId(l1Filter.value, l2Filter.value) : l1Filter.value ? l1GroupId(l1Filter.value) : ''))
 const capabilityMetrics = computed(() => {
   const empty = loading.value && !capabilities.value.length
   return [
@@ -193,7 +234,6 @@ watch(routeAsset, (id) => {
 function selectCapability(cap: CapabilityRecord) {
   selectedId.value = String(cap.id)
   detailError.value = ''
-  revealL1(cap.l1)
   void router.replace({ query: { ...route.query, asset: String(cap.id) } })
 }
 function clearAssetQuery() {
@@ -205,16 +245,6 @@ function backToList() {
   selectedId.value = ''
   detailError.value = ''
   void router.replace({ query: clearAssetQuery() })
-}
-function revealL1(name: string) {
-  if (!name || expandedL1.value.has(name)) return
-  expandedL1.value = new Set([...expandedL1.value, name])
-}
-function toggleL1(name: string) {
-  const next = new Set(expandedL1.value)
-  if (next.has(name)) next.delete(name)
-  else next.add(name)
-  expandedL1.value = next
 }
 function resetListFilters() {
   domainFilter.value = ''
@@ -233,16 +263,29 @@ function chooseL1(name: string) {
   l1Filter.value = name
   l2Filter.value = ''
   viewMode.value = 'directory'
-  revealL1(name)
   resetListFilters()
 }
 function chooseL2(l1: string, l2: string) {
   l1Filter.value = l1
   l2Filter.value = l2
   viewMode.value = 'directory'
-  revealL1(l1)
   resetListFilters()
 }
+function selectDirNode(a: Asset) {
+  if (a.type === 'CAPABILITY_GROUP') {
+    const level = String(a.attributes?.level || 'L1')
+    if (level === 'L1') chooseL1(a.name)
+    else chooseL2(String(a.attributes?.l1 || ''), a.name)
+    return
+  }
+  const cap = capabilities.value.find((item) => String(item.id) === String(a.id))
+  if (cap) selectCapability(cap)
+}
+watch(dirTree, async (tree) => {
+  if (!tree) return
+  await nextTick()
+  tree.collapseAll()
+})
 function setViewMode(mode: CapabilityViewMode) {
   if (viewMode.value === mode && !selectedId.value) return
   viewMode.value = mode
@@ -279,7 +322,6 @@ async function loadWorkspace(force = false) {
     const requested = routeAsset.value
     const selected = requested ? capabilities.value.find((cap) => String(cap.id) === requested) : undefined
     selectedId.value = selected ? requested : ''
-    if (selected) revealL1(selected.l1)
   } catch (failure) {
     if (id === ticket) error.value = errorText(failure)
   } finally {
@@ -289,7 +331,6 @@ async function loadWorkspace(force = false) {
 watch(() => props.baseline, () => {
   l1Filter.value = ''
   l2Filter.value = ''
-  expandedL1.value = new Set()
   domainFilter.value = ''
   statusFilter.value = 'ALL'
   query.value = ''
@@ -337,37 +378,22 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
       <p>暂无能力数据</p>
     </section>
     <div v-else-if="capabilities.length" class="capability-layout" :class="{ 'is-overview': viewMode === 'overview' && !selectedCapability }">
-      <aside v-if="selectedCapability || viewMode === 'directory'" class="panel cp-side" aria-label="能力架构目录">
-        <header class="cp-side-head">
-          <div><h2>能力架构</h2><span>{{ hierarchy.length }} 个一级 · {{ l2Count }} 个二级</span></div>
-        </header>
-        <div class="cp-side-scroll">
-          <button type="button" class="cp-domain is-all" :aria-pressed="!l1Filter && !l2Filter" @click="chooseAll">
-            <span class="cp-domain-line"><strong>全部能力</strong><span class="cp-domain-count">{{ capabilities.length }}</span></span>
-            <span class="cp-domain-meta">已实现 {{ implementedCount }} · 未实现 {{ todoCount }}</span>
-            <span class="cp-domain-track" aria-hidden="true"><i :style="{ width: `${allPercent}%` }"></i></span>
-          </button>
-          <div v-for="group in hierarchy" :key="group.name" class="cp-l1">
-            <div class="cp-l1-row">
-              <button type="button" class="cp-tree-toggle" :aria-expanded="expandedL1.has(group.name)" :aria-label="`${expandedL1.has(group.name) ? '收起' : '展开'}${group.name}的二级能力`" @click="toggleL1(group.name)">
-                <ChevronRight :size="14" aria-hidden="true" />
-              </button>
-              <button type="button" class="cp-domain cp-l1-main" :aria-pressed="l1Filter === group.name && !l2Filter" @click="chooseL1(group.name)">
-                <span class="cp-domain-line"><strong>{{ group.name }}</strong><span class="cp-domain-count">{{ group.total }}</span></span>
-                <span class="cp-domain-meta">已实现 {{ group.done }} · 未实现 {{ group.total - group.done }}</span>
-                <span class="cp-domain-track" :class="{ 'is-empty': !group.done }" aria-hidden="true"><i :style="{ width: `${group.percent}%` }"></i></span>
-              </button>
-            </div>
-            <div v-if="expandedL1.has(group.name)" class="cp-l2-list">
-              <button v-for="sub in group.groups" :key="sub.name" type="button" class="cp-l2" :aria-pressed="l1Filter === group.name && l2Filter === sub.name" @click="chooseL2(group.name, sub.name)">
-                <span class="cp-l2-top"><span>{{ sub.name }}</span><b>{{ sub.total }}</b></span>
-                <span class="cp-l2-meta">{{ sub.done }} / {{ sub.total }} 已实现</span>
-                <span class="cp-l2-track" aria-hidden="true"><i :style="{ width: `${sub.percent}%` }"></i></span>
-              </button>
-            </div>
-          </div>
-        </div>
-      </aside>
+      <DirectoryTree
+        v-if="selectedCapability || viewMode === 'directory'"
+        ref="dirTree"
+        class="cp-tree-panel"
+        title="能力目录"
+        :rows="dirRows"
+        :total="dirRows.length"
+        :selected-id="dirSelectedId"
+        :meta="dirMeta"
+        hint="点击节点筛选或查看详情 · 方向键浏览目录"
+        empty-text="暂无能力目录数据。"
+        search-placeholder="查找能力、分组或编码"
+        :context-menu="false"
+        @select="selectDirNode"
+        @open-detail="selectDirNode"
+      />
 
       <main class="cp-main">
         <template v-if="selectedCapability">
@@ -562,6 +588,7 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
 .cp-empty { padding: 44px 20px; text-align: center; color: #7b8da1; font-size: 13px; }
 .capability-layout { display: grid; grid-template-columns: 258px minmax(0, 1fr); gap: 14px; align-items: start; min-width: 0; }
 .capability-layout.is-overview { grid-template-columns: minmax(0, 1fr); }
+.cp-tree-panel { position: sticky; top: 72px; max-height: calc(100dvh - 84px); min-height: 0; }
 .cp-side { position: sticky; top: 72px; max-height: calc(100dvh - 84px); overflow: hidden; display: flex; flex-direction: column; }
 .cp-side-head { padding: 14px 16px 10px; border-bottom: 1px solid #edf1f6; }
 .cp-side-head > div { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
@@ -744,5 +771,5 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
 .cp-req p { display: -webkit-box; margin: 0; overflow: hidden; color: #62788e; font-size: 11px; line-height: 1.65; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .cp-req-more { align-self: flex-end; margin-top: 1px; color: #6485a5; font-size: 10.5px; }
 @media (max-width: 1080px) { .capability-layout { grid-template-columns: 230px minmax(0, 1fr); } .cp-detail-body, .cp-ownership { grid-template-columns: minmax(0, 1fr); } .cp-prose + .cp-prose, .cp-owner-col + .cp-owner-col { border-left: 0; border-top: 1px solid #edf1f6; } }
-@media (max-width: 860px) { .capability-layout { grid-template-columns: minmax(0, 1fr); } .cp-side { position: static; max-height: 280px; } .cp-grid, .cp-req-list { grid-template-columns: minmax(0, 1fr); } .cp-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } .cp-facts > div:nth-child(2) { border-right: 0; } .cp-facts > div:nth-child(-n + 2) { border-bottom: 1px solid #edf1f6; } .cp-map-row { grid-template-columns: minmax(0, 1fr); gap: 10px; } .cp-map-axis { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: 8px; } .cp-map-level { grid-column: 1 / -1; } .cp-map-axis h3 { margin: 0; } .cp-map-stat { width: auto; } .cp-map-axis .cp-progress-track { grid-column: 1 / -1; } .cp-map-more { grid-column: 1 / -1; margin-top: 2px; } }
+@media (max-width: 860px) { .capability-layout { grid-template-columns: minmax(0, 1fr); } .cp-tree-panel { position: static; max-height: 360px; } .cp-grid, .cp-req-list { grid-template-columns: minmax(0, 1fr); } .cp-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } .cp-facts > div:nth-child(2) { border-right: 0; } .cp-facts > div:nth-child(-n + 2) { border-bottom: 1px solid #edf1f6; } .cp-map-row { grid-template-columns: minmax(0, 1fr); gap: 10px; } .cp-map-axis { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: 8px; } .cp-map-level { grid-column: 1 / -1; } .cp-map-axis h3 { margin: 0; } .cp-map-stat { width: auto; } .cp-map-axis .cp-progress-track { grid-column: 1 / -1; } .cp-map-more { grid-column: 1 / -1; margin-top: 2px; } }
 </style>
