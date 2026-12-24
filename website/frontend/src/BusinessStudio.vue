@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { Check, ChevronDown } from 'lucide-vue-next'
 import { api, errorText, list, loadGraph, user, type Asset, type GraphData, type RecordRow } from './api'
 import BusinessMap from './BusinessMap.vue'
 import CapabilityModel from './CapabilityModel.vue'
@@ -17,6 +18,7 @@ import GovernanceAnalysis from './pages/GovernanceAnalysis.vue'
 import RiskWorkbench from './pages/RiskWorkbench.vue'
 import FeatureView from './FeatureView.vue'
 import Operations from './Operations.vue'
+import ModelSelect from './ModelSelect.vue'
 const props = defineProps<{ tab: string; title: string; types: string[]; relations: boolean; view?: string }>()
 const graph = shallowRef<GraphData>({ nodes: [], edges: [] })
 const busy = ref(false),
@@ -31,6 +33,26 @@ const objectRefresh = ref(0)
 const entityRefresh = ref(0)
 const capabilityRefresh = ref(0)
 const requirementRefresh = ref(0)
+const marketCategory = ref('')
+const marketCategoryOpen = ref(false)
+const marketCategoryOptions = [
+  { value: '客户', color: '#4f7fb2', ring: 'rgba(79, 127, 178, 0.15)' },
+  { value: '渠道', color: '#b58546', ring: 'rgba(181, 133, 70, 0.15)' },
+  { value: '合作方', color: '#4d8b7e', ring: 'rgba(77, 139, 126, 0.15)' },
+  { value: '', color: '#94a5b7', ring: 'rgba(148, 165, 183, 0.16)' },
+]
+const baselineSelectOptions = computed(() => [
+  { value: '', label: '当前生效基线' },
+  ...history.value.map((b) => ({ value: String(b.id), label: `${b.code || b.id} · ${b.name}（只读）` })),
+])
+function chooseMarketCategory(value: string) {
+  marketCategory.value = value
+  marketCategoryOpen.value = false
+}
+function onMarketCategoryFocusout(event: FocusEvent) {
+  const host = event.currentTarget as HTMLElement
+  if (!host.contains(event.relatedTarget as Node | null)) marketCategoryOpen.value = false
+}
 let ticket = 0
 let pending: AbortController | undefined
 const historyRequest = new AbortController()
@@ -136,15 +158,45 @@ watch([baseline, () => props.tab], () => {
 </script>
 <template>
   <section class="studio">
-    <div class="button-row studio-top">
+    <div class="button-row studio-top" :class="{ 'is-market': tab === 'market' }">
       <h1>{{ title }}</h1>
+      <div v-if="tab === 'market'" class="market-category-picker" @focusout="onMarketCategoryFocusout" @keydown.esc.stop="marketCategoryOpen = false">
+        <div class="market-category-control" :data-category="marketCategory || 'all'">
+          <button
+            type="button"
+            class="market-category-select"
+            :class="{ 'is-open': marketCategoryOpen }"
+            aria-haspopup="listbox"
+            :aria-expanded="marketCategoryOpen"
+            aria-label="按市场分类筛选目录和CPC树形图"
+            @click="marketCategoryOpen = !marketCategoryOpen"
+          >
+            <i class="market-category-dot" aria-hidden="true"></i>
+            <span>{{ marketCategory || '全选' }}</span>
+          </button>
+          <ChevronDown class="market-category-chevron" :class="{ 'is-open': marketCategoryOpen }" :size="15" aria-hidden="true" />
+          <Transition name="market-category-menu">
+            <div v-if="marketCategoryOpen" class="market-category-menu" role="listbox" aria-label="选择市场分类">
+              <button
+                v-for="option in marketCategoryOptions"
+                :key="option.value || 'all'"
+                type="button"
+                class="market-category-option"
+                :class="{ 'is-selected': marketCategory === option.value }"
+                role="option"
+                :aria-selected="marketCategory === option.value"
+                @click="chooseMarketCategory(option.value)"
+              >
+                <i class="market-category-option-dot" :style="{ background: option.color, boxShadow: `0 0 0 3px ${option.ring}` }" aria-hidden="true"></i>
+                <span>{{ option.value || '全选' }}</span>
+                <Check v-if="marketCategory === option.value" class="market-category-option-check" :size="14" aria-hidden="true" />
+              </button>
+            </div>
+          </Transition>
+        </div>
+      </div>
       <slot name="actions" />
-      <select v-if="history.length && !ledger" v-model="baseline" aria-label="切换基线">
-        <option value="">当前生效基线</option>
-        <option v-for="b in history" :key="b.id" :value="String(b.id)">
-          {{ b.code || b.id }} · {{ b.name }}（只读）
-        </option>
-      </select>
+      <ModelSelect v-if="history.length && !ledger" v-model="baseline" class="baseline-select" :options="baselineSelectOptions" aria-label="切换基线" />
       <button v-if="types.length && !baseline" class="button" @click="ledger = !ledger">
         {{ ledger ? `返回${title}` : '资产分页与版本历史' }}
       </button>
@@ -199,6 +251,7 @@ watch([baseline, () => props.tab], () => {
       v-else-if="tab === 'market'"
       :graph="graph"
       :types="types"
+      :market-category="marketCategory"
       :editor="editor"
       :historical="!!baseline"
     />
@@ -263,7 +316,66 @@ watch([baseline, () => props.tab], () => {
   grid-template-columns: minmax(0, 1fr);
 }
 h1 { margin-right: auto; }
+.studio-top.is-market h1 { margin-right: 0; }
+.market-category-picker { display: inline-flex; align-items: center; margin: 0 auto 0 6px; }
+.market-category-control { position: relative; display: inline-flex; align-items: center; }
+.market-category-dot { position: absolute; left: 11px; z-index: 1; width: 6px; height: 6px; border-radius: 50%; pointer-events: none; background: #94a5b7; box-shadow: 0 0 0 3px rgba(148, 165, 183, 0.14); }
+.market-category-control[data-category='客户'] .market-category-dot { background: #4f7fb2; box-shadow: 0 0 0 3px rgba(79, 127, 178, 0.14); }
+.market-category-control[data-category='渠道'] .market-category-dot { background: #b58546; box-shadow: 0 0 0 3px rgba(181, 133, 70, 0.14); }
+.market-category-control[data-category='合作方'] .market-category-dot { background: #4d8b7e; box-shadow: 0 0 0 3px rgba(77, 139, 126, 0.14); }
+.market-category-chevron { position: absolute; right: 10px; color: #7b91a7; pointer-events: none; transition: color 0.16s ease, transform 0.18s cubic-bezier(0.2, 0.75, 0.25, 1); }
+.market-category-control:hover .market-category-chevron { color: #375f89; }
+.market-category-chevron.is-open { color: #315d89; transform: rotate(180deg); }
+.market-category-select {
+  width: 116px;
+  max-width: 180px;
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 31px 0 27px;
+  appearance: none;
+  -webkit-appearance: none;
+  border: 1px solid #d3dfeb;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #ffffff 0%, #f5f8fc 100%);
+  box-shadow: 0 1px 2px rgba(34, 58, 86, 0.06), 0 3px 10px rgba(34, 58, 86, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  color: #294560;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+}
+.market-category-select:hover { border-color: #b9cddf; background: #fff; box-shadow: 0 2px 5px rgba(34, 58, 86, 0.07), 0 5px 14px rgba(34, 58, 86, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.95); }
+.market-category-select:focus-visible { outline: 0; border-color: #94b4d3; background: #fff; box-shadow: 0 0 0 3px rgba(79, 123, 181, 0.13), 0 4px 12px rgba(34, 58, 86, 0.07); }
+.market-category-select.is-open { border-color: #9ebbd8; background: linear-gradient(180deg, #ffffff 0%, #f1f7fd 100%); box-shadow: 0 0 0 3px rgba(79, 123, 181, 0.1), 0 4px 12px rgba(34, 58, 86, 0.08); }
+.market-category-menu {
+  position: absolute;
+  top: calc(100% + 7px);
+  left: 0;
+  z-index: 40;
+  width: 160px;
+  display: grid;
+  gap: 2px;
+  padding: 6px;
+  border: 1px solid #dbe6f0;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.98);
+  box-shadow: 0 14px 34px rgba(31, 55, 82, 0.16), 0 3px 9px rgba(31, 55, 82, 0.08);
+  backdrop-filter: blur(10px);
+}
+.market-category-option { width: 100%; display: flex; align-items: center; gap: 9px; min-height: 33px; padding: 0 8px 0 11px; border: 0; border-radius: 8px; background: transparent; color: #38526d; font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; transition: background-color 0.14s ease, color 0.14s ease; }
+.market-category-option:hover, .market-category-option:focus-visible { background: #f1f6fb; color: #214964; outline: none; }
+.market-category-option.is-selected { background: linear-gradient(90deg, #e9f3fb, #f4f9fe); color: #214c73; font-weight: 600; }
+.market-category-option-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; }
+.market-category-option-check { margin-left: auto; color: #3c74a6; }
+.market-category-menu-enter-active, .market-category-menu-leave-active { transition: opacity 0.15s ease, transform 0.15s cubic-bezier(0.2, 0.75, 0.25, 1); }
+.market-category-menu-enter-from, .market-category-menu-leave-to { opacity: 0; transform: translateY(-4px) scale(0.985); }
 .studio-top { align-items: center; }
+.studio-top :deep(.baseline-select) { width: auto; min-width: 150px; max-width: 320px; height: 34px; min-height: 34px; padding: 6px 28px 6px 10px; border: 1px solid var(--line); border-radius: var(--radius-controls); background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; }
 .studio > .button-row { justify-content: flex-end; }
 select {
   width: auto;

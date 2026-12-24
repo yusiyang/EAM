@@ -171,11 +171,11 @@ export const modules = [
   ]),
   section(336, 'business', Layers3, [
     leaf(375, '/business?tab=capability'),
-    leaf(368, '/business?tab=market'),
-    leaf(361, '/business?tab=product'),
     leaf(347, '/business?tab=process'),
     leaf(340, '/business?tab=object'),
     leaf(354, '/business?tab=entity'),
+    leaf(361, '/business?tab=product'),
+    leaf(368, '/business?tab=market'),
     leaf(382, '/business?tab=templates'),
     leaf(387, '/business?tab=scenarios'),
     leaf(392, '/business?tab=compare'),

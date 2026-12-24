@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch, type CSSProperties } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
+  ArrowLeft,
   ArrowRight,
   BookOpen,
   FileText,
@@ -28,6 +29,11 @@ import BusinessLibrary from './BusinessLibrary.vue'
 import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import FieldEditor from './FieldEditor.vue'
 import ModelBar from './ModelBar.vue'
+import ModelPdsList, { type PdsListRow } from './ModelPdsList.vue'
+import ModelSelect from './ModelSelect.vue'
+import ModelSearchWindow from './ModelSearchWindow.vue'
+import ModelRowPreview from './ModelRowPreview.vue'
+import { PDS_SEARCH_FIELDS, matchesModelSearch, type SearchCondition } from './modelSearch'
 import Operations from './Operations.vue'
 import Pagination from './Pagination.vue'
 import ProductDetail from './ProductDetail.vue'
@@ -275,7 +281,25 @@ function siblingsOf(a?: Asset): Asset[] {
   return childrenOf(p).filter((x) => x.type === 'PRODUCT' && !sameId(x.id, a.id))
 }
 
+const productLineFilter = ref('')
+const productGroupFilter = ref('')
 const lineOptions = computed(() => [...new Set(lineCategoryNodes.value.map((a) => a.name))])
+const productLineFilterOptions = computed(() => [...new Set(products.value
+  .map((a) => String(a.attributes.productLine || '')).filter(Boolean))].sort(compareText))
+const productGroupFilterOptions = computed(() => [...new Set(products.value
+  .filter((a) => !productLineFilter.value || String(a.attributes.productLine || '') === productLineFilter.value)
+  .map((a) => String(a.attributes.productGroup || '')).filter(Boolean))].sort(compareText))
+const productLineFilterSelectOptions = computed(() => [
+  { value: '', label: '全部产品线' },
+  ...productLineFilterOptions.value.map((name) => ({ value: name, label: name })),
+])
+const productGroupFilterSelectOptions = computed(() => [
+  { value: '', label: '全部产品组' },
+  ...productGroupFilterOptions.value.map((name) => ({ value: name, label: name })),
+])
+watch(productLineFilter, () => {
+  if (productGroupFilter.value && !productGroupFilterOptions.value.includes(productGroupFilter.value)) productGroupFilter.value = ''
+})
 function groupsForLine(line: string): string[] {
   if (!line) return []
   const names = groupCategoryNodes.value.filter((g) => lineOfCategory(g) === line).map((g) => g.name)
@@ -286,12 +310,19 @@ function groupsForLine(line: string): string[] {
 
 /* ---------- 基础状态 ---------- */
 const filter = ref('')
+const searchConditions = ref<SearchCondition[]>([])
+const previewRow = ref<PdsListRow | null>(null)
 const sort = ref('code')
 const reverse = ref(false)
 const page = ref(1)
 const size = ref(50)
 const selected = shallowRef<Asset>()
 const dirTree = ref<InstanceType<typeof DirectoryTree>>()
+watch(dirTree, async (tree) => {
+  if (!tree) return
+  await nextTick()
+  tree.collapseAll()
+})
 const flashKey = ref('')
 let flashTimer: ReturnType<typeof setTimeout> | undefined
 const relatedTicket = ref(0)
@@ -771,6 +802,9 @@ function isSelected(a: Asset) {
 }
 function selectNode(a: Asset) {
   selected.value = a
+  if (String(route.query.asset || '') !== String(a.id)) {
+    void router.replace({ query: { ...route.query, asset: String(a.id) } })
+  }
   page.value = 1
 }
 function defaultSelection(): Asset | undefined {
@@ -782,12 +816,22 @@ function selectRoot() {
 }
 function clearSelection() {
   selected.value = undefined
+  filter.value = ''
+  searchConditions.value = []
+  productLineFilter.value = ''
+  productGroupFilter.value = ''
   page.value = 1
+  dirTree.value?.clearSearch()
+  if (typeof route.query.asset === 'string') {
+    const next = { ...route.query }
+    delete next.asset
+    void router.replace({ query: next })
+  }
 }
 function reloadSelected() {
   const current = selected.value
   const fresh = current ? all.value.find((a) => sameId(a.id, current.id)) : undefined
-  selected.value = fresh || defaultSelection()
+  selected.value = fresh
   if (editing.value) {
     const target = editing.value
     editing.value = all.value.find((a) => sameId(a.id, target.id)) || target
@@ -815,12 +859,32 @@ const list = computed(() => {
   const set = listScoped.value && selected.value ? subtree(selected.value) : null
   const val = (a: Asset) => String(a[sort.value] ?? a.attributes[sort.value] ?? '')
   return products.value
-    .filter((a) => (!set || set.has(a)) && matches([a.name, a.code, a.attributes], filter.value))
+    .filter((a) => (!set || set.has(a)) && matchesModelSearch(productSearchValues(a), filter.value, searchConditions.value)
+      && (!productLineFilter.value || String(a.attributes.productLine || '') === productLineFilter.value)
+      && (!productGroupFilter.value || String(a.attributes.productGroup || '') === productGroupFilter.value))
     .sort((a, b) => compareText(val(a), val(b)) * (reverse.value ? -1 : 1))
 })
 const pageRows = computed(() => list.value.slice((page.value - 1) * size.value, page.value * size.value))
+function productSearchValues(a: Asset) {
+  return { ...a.attributes, code: a.code, name: a.name, levelLabel: 'L3' }
+}
+const productListRows = computed<PdsListRow[]>(() => pageRows.value.map((a) => ({
+  id: String(a.id), code: a.code, name: a.name, level: 'L3',
+  purpose: text(a.attributes.purpose), definition: text(a.attributes.definition),
+  scope: text(a.attributes.scope),
+})))
+function selectProductRow(row: PdsListRow) {
+  previewRow.value = row
+}
+function goProductPreview() {
+  const row = previewRow.value
+  if (!row) return
+  previewRow.value = null
+  const asset = products.value.find((a) => String(a.id) === row.id)
+  if (asset) selectNode(asset)
+}
 const exportRows = computed(() => list.value)
-watch([filter, sort, selected], () => {
+watch([filter, sort, selected, productLineFilter, productGroupFilter, searchConditions], () => {
   page.value = 1
 })
 
@@ -883,6 +947,18 @@ const partial = ref('')
 const currentLine = computed(() => String(form.value.productLine || '').trim())
 const currentGroup = computed(() => String(form.value.productGroup || '').trim())
 const groupOptions = computed(() => groupsForLine(currentLine.value))
+const lineSelectOptions = computed(() => [
+  { value: '', label: '请选择产品线', disabled: true },
+  ...(currentLine.value && !lineOptions.value.includes(currentLine.value)
+    ? [{ value: currentLine.value, label: currentLine.value }] : []),
+  ...lineOptions.value.map((name) => ({ value: name, label: name })),
+])
+const groupSelectOptions = computed(() => [
+  { value: '', label: '请选择产品组', disabled: true },
+  ...(currentGroup.value && !groupOptions.value.includes(currentGroup.value)
+    ? [{ value: currentGroup.value, label: currentGroup.value }] : []),
+  ...groupOptions.value.map((name) => ({ value: name, label: name })),
+])
 
 type RelatedLink = { id: string | number; name: string; type: string }
 const extraRelated = shallowRef<RelatedLink[]>([])
@@ -1090,7 +1166,7 @@ async function save() {
 watch(
   [() => route.query.asset, all],
   ([raw]) => {
-    if (!raw) return
+    if (!raw) { selected.value = undefined; return }
     const key = String(raw)
     const target = all.value.find((a) => String(a.id) === key || a.code === key)
     if (!target) return
@@ -1101,8 +1177,6 @@ watch(
   { immediate: true },
 )
 
-/* ---------- 初始化 ---------- */
-if (!selected.value) selected.value = defaultSelection()
 onBeforeUnmount(() => {
   if (flashTimer) clearTimeout(flashTimer)
   relatedTicket.value++
@@ -1169,7 +1243,10 @@ onBeforeUnmount(() => {
       />
 
       <div class="product-main">
-        <section class="panel detail-panel">
+        <div v-if="selected" class="model-detail-back">
+          <button type="button" @click="clearSelection"><ArrowLeft :size="14" aria-hidden="true" />返回列表</button>
+        </div>
+        <section v-if="selected" class="panel detail-panel">
           <ProductDetail
             v-if="selected"
             :key="selected.id"
@@ -1210,80 +1287,28 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <section class="panel list-panel" aria-label="产品清单">
+        <section v-else class="panel list-panel product-list-panel" aria-label="产品清单">
           <div class="list-panel-head">
             <div class="list-head">
               <h4>产品清单</h4>
-              <span class="list-head-sub">当前范围基础产品 · 支持筛选与排序</span>
+              <span class="list-head-sub">{{ list.length }} 项</span>
             </div>
           </div>
-          <div class="filter list-filter">
-            <label class="search list-search">
-              <Search :size="15" aria-hidden="true" />
-              <input v-model="filter" type="search" placeholder="筛选名称、编码、属性" aria-label="筛选产品表格" />
-            </label>
+          <ModelSearchWindow v-model="filter" v-model:conditions="searchConditions" :fields="PDS_SEARCH_FIELDS" placeholder="日常检索：产品编号、名称或PDS" />
+          <div class="filter list-filter product-list-filters">
+            <ModelSelect v-model="productLineFilter" class="model-filter-select" :options="productLineFilterSelectOptions" aria-label="按产品线筛选" />
+            <ModelSelect v-model="productGroupFilter" class="model-filter-select" :options="productGroupFilterSelectOptions" aria-label="按产品组筛选" />
             <span class="list-count">{{ list.length }} 项</span>
-            <span v-if="listScoped && selected" class="list-scope">
-              {{ listScopeLabel }}
-              <button type="button" class="link" @click="clearSelection">查看全部</button>
-            </span>
           </div>
-          <div class="table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>操作</th>
-                  <th v-for="col in sortColumns" :key="col.key">
-                    <button type="button" class="link" @click="toggleSort(col.key)">
-                      {{ col.label }}{{ sort === col.key ? (reverse ? ' ↓' : ' ↑') : '' }}
-                    </button>
-                  </th>
-                </tr>
-              </thead>
-              <TransitionGroup name="row-in" tag="tbody">
-                <tr
-                  v-for="a in pageRows"
-                  :key="a.id"
-                  :data-row="a.id"
-                  class="clickable-row"
-                  :class="{ selected: isSelected(a), 'is-flash': flashKey === String(a.id), 'is-editing': editingInline(a) }"
-                  @click="onRowClick(a)"
-                >
-                  <td @click.stop>
-                    <div class="ops">
-                      <template v-if="editingInline(a)">
-                        <button type="button" class="link" :disabled="busy" @click="save">存草稿</button>
-                        <button type="button" class="link" @click="cancelInline">取消</button>
-                      </template>
-                      <button v-else-if="canEdit" type="button" class="link" @click="openInline(a)">编辑</button>
-                      <button v-else type="button" class="link" @click="openDrawer(a)">详情</button>
-                    </div>
-                  </td>
-                  <td class="cell-code">{{ a.code }}</td>
-                  <td>
-                    <input v-if="editingInline(a)" v-model="name" class="cell-input" aria-label="名称" @click.stop />
-                    <button v-else type="button" class="link row-name" @click.stop="openDrawer(a)">{{ a.name }}</button>
-                  </td>
-                  <td v-for="c in tableColumns" :key="c.key">
-                    <template v-if="editingInline(a) && editableColumn(c.key)">
-                      <input v-model="form[c.key]" :aria-label="c.label" @click.stop />
-                    </template>
-                    <template v-else>{{ text(a.attributes[c.key]) }}</template>
-                  </td>
-                </tr>
-              </TransitionGroup>
-            </table>
+          <div class="simple-list-scroll">
+            <ModelPdsList :rows="productListRows" empty-text="当前条件下没有基础产品。" @select="selectProductRow" />
           </div>
-          <div v-if="!list.length" class="list-empty">当前条件下没有基础产品。</div>
           <Pagination
             :page="page"
             :page-size="size"
             :total="list.length"
             @update:page="page = $event"
-            @update:page-size="
-              size = $event;
-              page = 1
-            "
+            @update:page-size="size = $event; page = 1"
           />
         </section>
       </div>
@@ -1431,27 +1456,23 @@ onBeforeUnmount(() => {
           <label class="field">产品名称<input v-model="name" :disabled="!canEdit" /></label>
           <label class="field"
             >所属产品线
-            <select
-              :value="currentLine"
+            <ModelSelect
+              :model-value="currentLine"
+              :options="lineSelectOptions"
               :disabled="!canEdit"
-              @change="onLineChange(($event.target as HTMLSelectElement).value)"
-            >
-              <option value="" disabled>请选择产品线</option>
-              <option v-if="currentLine && !lineOptions.includes(currentLine)" :value="currentLine">{{ currentLine }}</option>
-              <option v-for="line in lineOptions" :key="line" :value="line">{{ line }}</option>
-            </select>
+              aria-label="所属产品线"
+              @change="onLineChange(String($event))"
+            />
           </label>
           <label class="field"
             >所属产品组
-            <select
-              :value="currentGroup"
+            <ModelSelect
+              :model-value="currentGroup"
+              :options="groupSelectOptions"
               :disabled="!canEdit"
-              @change="onGroupChange(($event.target as HTMLSelectElement).value)"
-            >
-              <option value="" disabled>请选择产品组</option>
-              <option v-if="currentGroup && !groupOptions.includes(currentGroup)" :value="currentGroup">{{ currentGroup }}</option>
-              <option v-for="group in groupOptions" :key="group" :value="group">{{ group }}</option>
-            </select>
+              aria-label="所属产品组"
+              @change="onGroupChange(String($event))"
+            />
           </label>
         </div>
         <FieldEditor v-model="form" :fields="fields" :disabled="!canEdit" />
@@ -1676,6 +1697,7 @@ onBeforeUnmount(() => {
     <el-dialog v-model="templates" title="选择已发布模板" width="min(960px,95vw)">
       <BusinessLibrary v-if="templates" :graph="graph" :editor="editor" :scenario="false" :picker="types" />
     </el-dialog>
+    <ModelRowPreview v-if="previewRow" :row="previewRow" @close="previewRow = null" @go="goProductPreview" />
   </div>
 </template>
 
@@ -1697,7 +1719,7 @@ onBeforeUnmount(() => {
 /* ---------- 树形目录 ---------- */
 .product-layout {
   display: grid;
-  grid-template-columns: clamp(300px, 28%, 400px) minmax(0, 1fr);
+  grid-template-columns: clamp(260px, 23%, 340px) minmax(0, 1fr);
   gap: 14px;
   align-items: start;
   min-width: 0;
@@ -2855,6 +2877,8 @@ onBeforeUnmount(() => {
   gap: 12px;
   min-width: 0;
 }
+.drawer-form :deep(.model-select-host) { width: 100%; }
+.drawer-form :deep(.model-select-trigger) { width: 100%; min-height: 34px; padding: 6px 28px 6px 10px; border: 1px solid var(--line); border-radius: var(--radius-controls); background: var(--surface); color: var(--ink); }
 .drawer-form > * {
   min-width: 0;
 }

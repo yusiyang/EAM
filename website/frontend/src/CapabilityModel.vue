@@ -10,8 +10,15 @@ import {
 import { saveJson } from './businessModel'
 import BusinessMap from './BusinessMap.vue'
 import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
+import CapabilityCpc from './CapabilityCpc.vue'
 import ModelBar from './ModelBar.vue'
+import ModelPdsList, { type PdsListRow } from './ModelPdsList.vue'
+import ModelSelect from './ModelSelect.vue'
+import ModelSearchWindow from './ModelSearchWindow.vue'
+import ModelRowPreview from './ModelRowPreview.vue'
+import { PDS_SEARCH_FIELDS, matchesModelSearch, type SearchCondition } from './modelSearch'
 import Pagination from './Pagination.vue'
+import RequirementModel from './RequirementModel.vue'
 
 const props = withDefaults(defineProps<{
   editor?: boolean
@@ -23,16 +30,20 @@ const route = useRoute(), router = useRouter()
 
 const workspace = ref<CapabilityWorkspace>({ capabilities: [], requirements: [], domains: [] })
 const loading = ref(true), error = ref('')
-type CapabilityViewMode = 'overview' | 'directory'
+type CapabilityViewMode = 'overview' | 'directory' | 'requirements'
 const viewMode = ref<CapabilityViewMode>('directory')
 const l1Filter = ref(''), l2Filter = ref('')
 const domainFilter = ref('')
 const statusFilter = ref<'ALL' | 'DONE' | 'TODO'>('ALL')
 const query = ref('')
+const searchConditions = ref<SearchCondition[]>([])
+const capabilityLevelFilter = ref('')
+const previewRow = ref<PdsListRow | null>(null)
 const page = ref(1), pageSize = ref(24)
 const selectedId = ref('')
 const dirTree = ref<InstanceType<typeof DirectoryTree> | null>(null)
 const toolsRef = ref<InstanceType<typeof BusinessMap> | null>(null)
+const requirementViewRef = ref<InstanceType<typeof RequirementModel> | null>(null)
 const detailBusy = ref(false), detailError = ref('')
 let ticket = 0
 let request: AbortController | undefined
@@ -143,6 +154,23 @@ const capabilityMetrics = computed(() => {
     { value: empty ? '…' : todoCount.value, label: '项未实现' },
   ]
 })
+const requirementViewMetrics = computed(() => {
+  const empty = loading.value && !requirements.value.length
+  const counts = { '高': 0, '中': 0, '低': 0 }
+  for (const req of requirements.value) if (req.priority in counts) counts[req.priority as keyof typeof counts] += 1
+  const capNames = new Set(capabilities.value.map((cap) => cap.name))
+  const linked = new Set(requirements.value.flatMap((req) => splitNames(req.relatedCapabilities))
+    .filter((name) => capNames.has(name))).size
+  return [
+    { value: empty ? '…' : requirements.value.length, label: '项高阶需求' },
+    { value: empty ? '…' : counts['高'], label: '项高优先级' },
+    { value: empty ? '…' : counts['中'], label: '项中优先级' },
+    { value: empty ? '…' : counts['低'], label: '项低优先级' },
+    { value: empty ? '…' : linked, label: '项关联能力' },
+  ]
+})
+const modelBarMetrics = computed(() => viewMode.value === 'requirements' ? requirementViewMetrics.value : capabilityMetrics.value)
+const newRequirementLink = { path: '/modeling', query: { new: '1', domain: 'BUSINESS', type: 'HIGH_REQUIREMENT' } }
 const domainOptions = computed(() => {
   const counts = new Map<string, number>()
   for (const cap of capabilities.value) {
@@ -152,6 +180,10 @@ const domainOptions = computed(() => {
   return [...counts.entries()].map(([name, count]) => ({ name, count }))
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-CN'))
 })
+const domainFilterOptions = computed(() => [
+  { value: '', label: `全部领域（${capabilities.value.length}）` },
+  ...domainOptions.value.map((option) => ({ value: option.name, label: `${option.name}（${option.count}）` })),
+])
 
 const selectedCapability = computed(() => capabilities.value.find((cap) => String(cap.id) === selectedId.value) || null)
 const selectedRequirements = computed(() => selectedCapability.value ? requirementsByCapability.value.get(selectedCapability.value.name) || [] : [])
@@ -171,19 +203,39 @@ const scopedCounts = computed(() => {
   const done = scopedCapabilities.value.filter(isDone).length
   return { all: scopedCapabilities.value.length, done, todo: scopedCapabilities.value.length - done }
 })
+const capabilityLevelOptions = computed(() => [...new Set(capabilities.value.map((cap) => cap.level || 'L3'))].sort())
+const capabilityLevelFilterOptions = computed(() => [
+  { value: '', label: '全部层级' },
+  ...capabilityLevelOptions.value.map((name) => ({ value: name, label: name })),
+])
 const filteredCapabilities = computed(() => {
-  const keyword = query.value.trim().toLowerCase()
   return scopedCapabilities.value.filter((cap) => {
     if (statusFilter.value === 'DONE' && !isDone(cap)) return false
     if (statusFilter.value === 'TODO' && isDone(cap)) return false
-    if (!keyword) return true
-    return [cap.name, cap.code, cap.domain, cap.l1, cap.l2, cap.purpose, cap.definition, cap.scope, cap.ownerDepartment,
-      cap.responsibleComponentText, cap.responsibleActivityText, cap.sourceBasis]
-      .some((value) => String(value || '').toLowerCase().includes(keyword))
+    if (capabilityLevelFilter.value && (cap.level || 'L3') !== capabilityLevelFilter.value) return false
+    return matchesModelSearch({
+      code: cap.code, name: cap.name, purpose: cap.purpose, definition: cap.definition, scope: cap.scope,
+      levelLabel: cap.level || 'L3', domain: cap.domain, l1: cap.l1, l2: cap.l2, owner: cap.ownerDepartment,
+      component: cap.responsibleComponentText, activity: cap.responsibleActivityText, source: cap.sourceBasis,
+    }, query.value, searchConditions.value)
   }).sort((a, b) => a.order - b.order)
 })
 const pagedCapabilities = computed(() => filteredCapabilities.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
-watch([l1Filter, l2Filter, domainFilter, statusFilter, query], () => { page.value = 1 })
+const capabilityListRows = computed<PdsListRow[]>(() => pagedCapabilities.value.map((cap) => ({
+  id: String(cap.id), code: cap.code, name: cap.name, level: cap.level || 'L3',
+  purpose: cap.purpose, definition: cap.definition, scope: cap.scope,
+})))
+function selectCapabilityRow(row: PdsListRow) {
+  previewRow.value = row
+}
+function goCapabilityPreview() {
+  const row = previewRow.value
+  if (!row) return
+  previewRow.value = null
+  const cap = capabilities.value.find((item) => String(item.id) === row.id)
+  if (cap) selectCapability(cap)
+}
+watch([l1Filter, l2Filter, domainFilter, statusFilter, capabilityLevelFilter, query, searchConditions], () => { page.value = 1 })
 
 const toolGraph = computed(() => capabilityToolGraph(workspace.value))
 async function waitForTools(): Promise<InstanceType<typeof BusinessMap> | null> {
@@ -255,10 +307,13 @@ function resetListFilters() {
   domainFilter.value = ''
   statusFilter.value = 'ALL'
   query.value = ''
+  searchConditions.value = []
+  capabilityLevelFilter.value = ''
   page.value = 1
   if (selectedId.value) backToList()
 }
 function chooseAll() {
+  dirTree.value?.clearSearch()
   l1Filter.value = ''
   l2Filter.value = ''
   viewMode.value = 'directory'
@@ -290,6 +345,7 @@ function dirCapability(a: Asset) {
   return capabilities.value.find((item) => String(item.id) === String(a.id))
 }
 function dirReadonly(a: Asset) { return a.type === 'CAPABILITY_GROUP' }
+function dirExpandOnly(a: Asset) { return a.type === 'CAPABILITY_GROUP' }
 async function locateDirNode(a: Asset) {
   if (a.type === 'CAPABILITY_GROUP') {
     const level = String(a.attributes?.level || 'L1')
@@ -325,11 +381,22 @@ watch(dirTree, async (tree) => {
 })
 function setViewMode(mode: CapabilityViewMode) {
   if (viewMode.value === mode && !selectedId.value) return
+  const previous = viewMode.value
   viewMode.value = mode
   if (selectedId.value) backToList()
+  if (previous === 'requirements' && mode !== 'requirements'
+    && requirements.value.some((req) => String(req.id) === routeAsset.value)) {
+    const next = { ...route.query }
+    delete next.asset
+    void router.replace({ query: next })
+  }
 }
 function openOverviewL1(name: string) { chooseL1(name) }
 function openOverviewL2(l1: string, l2: string) { chooseL2(l1, l2) }
+function openOverviewGroup(l1: string, l2?: string) {
+  if (l2) chooseL2(l1, l2)
+  else chooseL1(l1)
+}
 function statusClass(cap: CapabilityRecord) { return isDone(cap) ? 'is-done' : 'is-todo' }
 function priorityClass(priority: string) {
   return priority === '高' ? 'is-high' : priority === '中' ? 'is-mid' : 'is-low'
@@ -381,25 +448,35 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
 
 <template>
   <div class="capability-model">
-    <ModelBar :metrics="capabilityMetrics" :readonly="historical">
+    <ModelBar :metrics="modelBarMetrics" :readonly="historical">
       <template #controls>
         <div class="segmented cp-view-switch" role="group" aria-label="能力模型展示方式">
           <button type="button" :aria-pressed="viewMode === 'directory'" @click="setViewMode('directory')">能力目录</button>
           <button type="button" :aria-pressed="viewMode === 'overview'" @click="setViewMode('overview')">能力全景</button>
+          <button type="button" :aria-pressed="viewMode === 'requirements'" @click="setViewMode('requirements')">高阶需求目录</button>
         </div>
       </template>
       <template #actions>
-        <button type="button" class="button primary" :disabled="!canEdit" @click="createCapability">
-          <Plus :size="14" aria-hidden="true" />新增能力
-        </button>
-        <button type="button" class="button" :disabled="!canEdit" @click="createCapabilityFromTemplate">
-          <ListTree :size="14" aria-hidden="true" />从模板新建
-        </button>
-        <RouterLink v-if="canEdit" class="button" to="/imports"><Upload :size="14" aria-hidden="true" />导入清单</RouterLink>
-        <button v-else type="button" class="button" disabled><Upload :size="14" aria-hidden="true" />导入清单</button>
-        <button type="button" class="button" @click="exportCapabilities">
-          <Download :size="14" aria-hidden="true" />导出清单
-        </button>
+        <template v-if="viewMode === 'requirements'">
+          <RouterLink v-if="canEdit" class="button primary" :to="newRequirementLink"><Plus :size="14" aria-hidden="true" />新建高阶需求</RouterLink>
+          <button v-else type="button" class="button primary" disabled><Plus :size="14" aria-hidden="true" />新建高阶需求</button>
+          <button type="button" class="button" @click="requirementViewRef?.exportRequirements()">
+            <Download :size="14" aria-hidden="true" />导出需求清单
+          </button>
+        </template>
+        <template v-else>
+          <button type="button" class="button primary" :disabled="!canEdit" @click="createCapability">
+            <Plus :size="14" aria-hidden="true" />新增能力
+          </button>
+          <button type="button" class="button" :disabled="!canEdit" @click="createCapabilityFromTemplate">
+            <ListTree :size="14" aria-hidden="true" />从模板新建
+          </button>
+          <RouterLink v-if="canEdit" class="button" to="/imports"><Upload :size="14" aria-hidden="true" />导入清单</RouterLink>
+          <button v-else type="button" class="button" disabled><Upload :size="14" aria-hidden="true" />导入清单</button>
+          <button type="button" class="button" @click="exportCapabilities">
+            <Download :size="14" aria-hidden="true" />导出清单
+          </button>
+        </template>
       </template>
     </ModelBar>
 
@@ -411,10 +488,19 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
       <div class="cp-loading-title"><span class="cp-spinner" aria-hidden="true"></span>正在读取能力模型…</div>
       <div class="cp-loading-grid" aria-hidden="true"><i v-for="n in 4" :key="n"></i></div>
     </div>
+    <RequirementModel
+      v-else-if="viewMode === 'requirements'"
+      ref="requirementViewRef"
+      embedded
+      :editor="props.editor"
+      :historical="historical"
+      :baseline="baseline"
+      :refresh-key="refreshKey"
+    />
     <section v-else-if="!capabilities.length && !error" class="panel cp-empty">
       <p>暂无能力数据</p>
     </section>
-    <div v-else-if="capabilities.length" class="capability-layout" :class="{ 'is-overview': viewMode === 'overview' && !selectedCapability }">
+    <div v-else class="capability-layout" :class="{ 'is-overview': viewMode === 'overview' && !selectedCapability }">
       <DirectoryTree
         v-if="selectedCapability || viewMode === 'directory'"
         ref="dirTree"
@@ -427,6 +513,7 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
         :editor="canEdit"
         :historical="historical"
         :readonly="dirReadonly"
+        :expand-only="dirExpandOnly"
         hint="点击节点筛选或查看详情 · 方向键浏览目录 · 右键查看操作"
         empty-text="暂无能力目录数据。"
         search-placeholder="查找能力、分组或编码"
@@ -440,7 +527,7 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
       <main class="cp-main">
         <template v-if="selectedCapability">
           <div class="cp-backrow">
-            <button type="button" class="cp-back" @click="backToList"><ArrowLeft :size="14" aria-hidden="true" />返回能力列表</button>
+            <button type="button" class="cp-back" @click="backToList"><ArrowLeft :size="14" aria-hidden="true" />返回列表</button>
           </div>
           <article class="panel cp-detail">
             <header class="cp-detail-head">
@@ -526,36 +613,17 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
         </template>
 
         <template v-else>
-          <section v-if="viewMode === 'overview'" class="panel cp-overview" aria-label="能力全景">
-            <header class="cp-overview-head">
-              <div><h2>能力全景</h2><span>{{ hierarchy.length }} 个一级能力 · {{ l2Count }} 个二级能力 · {{ capabilities.length }} 项三级能力</span></div>
-              <div class="cp-overview-legend"><span><i class="cp-dot is-done" aria-hidden="true"></i>已实现</span><span><i class="cp-dot is-todo" aria-hidden="true"></i>未实现</span></div>
-            </header>
-            <div class="cp-map">
-              <article v-for="group in hierarchy" :key="group.name" class="cp-map-row">
-                <div class="cp-map-axis">
-                  <span class="cp-map-level">一级能力</span>
-                  <h3>{{ group.name }}</h3>
-                  <div class="cp-map-stat"><strong>{{ group.done }}</strong><span>/ {{ group.total }} 项已实现</span><em>{{ group.percent }}%</em></div>
-                  <span class="cp-progress-track" aria-hidden="true"><i :style="{ width: `${group.percent}%` }"></i></span>
-                  <button type="button" class="cp-map-more" @click="openOverviewL1(group.name)">进入能力目录 <span>→</span></button>
-                </div>
-                <div class="cp-map-groups">
-                  <button v-for="sub in group.groups" :key="sub.name" type="button" class="cp-map-group" :aria-label="`${sub.name}：${sub.done} 项已实现，${sub.total - sub.done} 项未实现`" @click="openOverviewL2(group.name, sub.name)">
-                    <span class="cp-map-group-top"><strong>{{ sub.name }}</strong><em>{{ sub.done }}/{{ sub.total }}</em></span>
-                    <span class="cp-dot-strip" aria-hidden="true">
-                      <i v-for="cap in sub.items" :key="cap.id" :class="isDone(cap) ? 'is-done' : 'is-todo'" :title="`${cap.name} · ${isDone(cap) ? '已实现' : '未实现'}`"></i>
-                    </span>
-                    <span class="cp-map-group-note" :class="{ 'is-todo': sub.total - sub.done > 0 }">{{ sub.total - sub.done ? `${sub.total - sub.done} 项待实现` : '已全部实现' }}</span>
-                  </button>
-                </div>
-              </article>
-            </div>
-          </section>
+          <CapabilityCpc
+            v-if="viewMode === 'overview'"
+            :hierarchy="hierarchy"
+            @select="selectCapability"
+            @open-group="openOverviewGroup"
+          />
           <section v-else class="panel cp-list" aria-label="能力列表">
             <header class="cp-list-head">
               <div><h2>{{ scopeTitle }}</h2><span>{{ filteredCapabilities.length }} 项三级能力</span></div>
             </header>
+            <ModelSearchWindow v-model="query" v-model:conditions="searchConditions" :fields="PDS_SEARCH_FIELDS" placeholder="日常检索：能力编号、名称、PDS或职责" />
             <div class="cp-toolbar">
               <div class="segmented cp-status-filter" role="group" aria-label="按实施状态筛选">
                 <button type="button" :aria-pressed="statusFilter === 'ALL'" @click="statusFilter = 'ALL'">全部 <b>{{ scopedCounts.all }}</b></button>
@@ -564,34 +632,14 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
               </div>
               <label class="cp-domain-filter">
                 <span>业务领域</span>
-                <select v-model="domainFilter" aria-label="按业务领域筛选">
-                  <option value="">全部领域（{{ capabilities.length }}）</option>
-                  <option v-for="option in domainOptions" :key="option.name" :value="option.name">{{ option.name }}（{{ option.count }}）</option>
-                </select>
+                <ModelSelect v-model="domainFilter" :options="domainFilterOptions" aria-label="按业务领域筛选" />
               </label>
-              <label class="cp-search">
-                <Search :size="14" aria-hidden="true" />
-                <input v-model="query" type="search" placeholder="搜索能力名称、编码、职责或定义" aria-label="搜索能力" />
-                <button v-if="query" type="button" aria-label="清空搜索" @click="query = ''"><X :size="12" aria-hidden="true" /></button>
+              <label class="cp-domain-filter">
+                <span>层级</span>
+                <ModelSelect v-model="capabilityLevelFilter" :options="capabilityLevelFilterOptions" aria-label="按能力层级筛选" />
               </label>
             </div>
-            <div v-if="pagedCapabilities.length" class="cp-grid">
-              <button v-for="cap in pagedCapabilities" :key="cap.id" type="button" class="cp-card" @click="selectCapability(cap)">
-                <span class="cp-card-top">
-                  <span class="cp-domain-chip" :title="`${cap.l1} / ${cap.l2}`"><i aria-hidden="true"></i>{{ cap.l1 }} / {{ cap.l2 }}</span>
-                  <span class="cp-status" :class="statusClass(cap)">{{ cap.implementationStatus || '未标注' }}</span>
-                </span>
-                <strong>{{ cap.name }}</strong>
-                <p>{{ cap.purpose || '—' }}</p>
-                <span class="cp-card-foot">
-                  <code>{{ cap.code }}</code>
-                  <span class="cp-card-meta">
-                    <span v-if="reqCount(cap)" class="cp-req-count">需求 {{ reqCount(cap) }}</span>
-                    <span class="cp-card-link">查看 →</span>
-                  </span>
-                </span>
-              </button>
-            </div>
+            <ModelPdsList v-if="pagedCapabilities.length" :rows="capabilityListRows" @select="selectCapabilityRow" />
             <div v-else class="cp-empty-list">
               <p>没有符合条件的能力</p>
               <button type="button" class="link" @click="chooseAll">清除筛选</button>
@@ -614,6 +662,7 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
       :relations="false"
       tools-only
     />
+    <ModelRowPreview v-if="previewRow" :row="previewRow" @close="previewRow = null" @go="goCapabilityPreview" />
   </div>
 </template>
 
@@ -628,7 +677,7 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
 .cp-loading-grid i { display: block; height: 112px; border-radius: 10px; background: linear-gradient(90deg, #f4f7fb 25%, #fbfcfe 37%, #f4f7fb 63%); background-size: 400% 100%; animation: cp-shimmer 1.3s ease infinite; }
 @keyframes cp-shimmer { 0% { background-position: 100% 50%; } 100% { background-position: 0 50%; } }
 .cp-empty { padding: 44px 20px; text-align: center; color: #7b8da1; font-size: 13px; }
-.capability-layout { display: grid; grid-template-columns: clamp(300px, 28%, 400px) minmax(0, 1fr); gap: 14px; align-items: start; min-width: 0; }
+.capability-layout { display: grid; grid-template-columns: clamp(260px, 23%, 340px) minmax(0, 1fr); gap: 14px; align-items: start; min-width: 0; }
 .capability-layout.is-overview { grid-template-columns: minmax(0, 1fr); }
 .cp-tree-panel { position: sticky; top: 72px; max-height: calc(100dvh - 84px); min-height: 0; }
 .cp-side { position: sticky; top: 72px; max-height: calc(100dvh - 84px); overflow: hidden; display: flex; flex-direction: column; }
@@ -715,8 +764,8 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
 .cp-list-head span { color: #8a99aa; font-size: 11.5px; }
 .cp-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 0 16px 12px; border-bottom: 1px solid #edf1f6; }
 .cp-domain-filter { display: inline-flex; align-items: center; gap: 5px; flex: none; color: #7a8da1; font-size: 11.5px; white-space: nowrap; }
-.cp-domain-filter select { width: auto; max-width: 170px; height: 30px; padding: 0 6px; border: 1px solid #dde6ef; border-radius: 8px; background: #fff; color: #405b75; font: inherit; font-size: 11px; }
-.cp-domain-filter select:focus { outline: 2px solid rgba(75, 123, 181, 0.22); outline-offset: 1px; }
+.cp-domain-filter :deep(.model-select-trigger) { width: auto; min-width: 108px; max-width: 170px; height: 30px; padding: 0 24px 0 7px; border: 1px solid #dde6ef; border-radius: 8px; background: #fff; color: #405b75; font: inherit; font-size: 11px; }
+.cp-domain-filter :deep(.model-select-trigger):focus-visible { outline: 2px solid rgba(75, 123, 181, 0.22); outline-offset: 1px; }
 .cp-status-filter button { display: inline-flex; align-items: center; gap: 5px; min-height: 29px; padding: 4px 9px; font-size: 11.5px; }
 .cp-status-filter b { color: #7e91a5; font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .cp-status-filter button[aria-pressed='true'] b { color: #2b5d88; }

@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Download, Plus, Search, X, Pencil } from 'lucide-vue-next'
-import { ApiError, errorText, segment } from './api'
+import { ApiError, errorText, segment, type Asset } from './api'
 import {
   fetchCapabilityWorkspace, fetchCapabilityWorkspaceFallback,
   type CapabilityRecord, type CapabilityRequirement, type CapabilityWorkspace,
@@ -10,13 +10,20 @@ import {
 import { saveJson } from './businessModel'
 import ModelBar from './ModelBar.vue'
 import Pagination from './Pagination.vue'
+import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
+import ModelPdsList, { type PdsListRow } from './ModelPdsList.vue'
+import ModelSelect from './ModelSelect.vue'
+import ModelRowPreview from './ModelRowPreview.vue'
+import ModelSearchWindow from './ModelSearchWindow.vue'
+import { matchesModelSearch, type SearchCondition, type SearchField } from './modelSearch'
 
 const props = withDefaults(defineProps<{
   editor?: boolean
   historical?: boolean
   baseline?: string
   refreshKey?: number
-}>(), { editor: false, historical: false, baseline: '', refreshKey: 0 })
+  embedded?: boolean
+}>(), { editor: false, historical: false, baseline: '', refreshKey: 0, embedded: false })
 const route = useRoute(), router = useRouter()
 
 const workspace = ref<CapabilityWorkspace>({ capabilities: [], requirements: [], domains: [] })
@@ -25,8 +32,11 @@ const priorityFilter = ref<'ALL' | '高' | '中' | '低'>('ALL')
 const directionFilter = ref('')
 const domainFilter = ref('')
 const query = ref('')
+const searchConditions = ref<SearchCondition[]>([])
 const page = ref(1), pageSize = ref(24)
 const selectedId = ref('')
+const requirementTree = ref<InstanceType<typeof DirectoryTree> | null>(null)
+const previewRow = ref<PdsListRow | null>(null)
 let ticket = 0
 let request: AbortController | undefined
 
@@ -71,17 +81,122 @@ const domainOptions = computed(() => {
   return [...counts.entries()].map(([name, count]) => ({ name, count }))
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-CN'))
 })
+const requirementDirectionFilterOptions = computed(() => [
+  { value: '', label: `全部方向（${requirements.value.length}）` },
+  ...directionOptions.value.map((option) => ({ value: option.name, label: `${option.name}（${option.count}）` })),
+])
+const requirementDomainFilterOptions = computed(() => [
+  { value: '', label: '全部领域' },
+  ...domainOptions.value.map((option) => ({ value: option.name, label: `${option.name}（${option.count}）` })),
+])
 
 const scopedRequirements = computed(() => {
-  const keyword = query.value.trim().toLowerCase()
   return requirements.value.filter((req) => {
     if (directionFilter.value && (req.digitalDirection || '未标注') !== directionFilter.value) return false
     if (domainFilter.value && !splitNames(req.domain).includes(domainFilter.value)) return false
-    if (!keyword) return true
-    return [req.name, req.number, req.code, req.description, req.painPoint, req.expectedOutcome, req.relatedCapabilities,
-      req.domain, req.proposingDepartment, req.digitalDirection]
-      .some((value) => String(value || '').toLowerCase().includes(keyword))
+    return matchesModelSearch(requirementSearchValues(req), query.value, searchConditions.value)
   })
+})
+const requirementSearchFields: SearchField[] = [
+  { key: 'code', label: '编号' },
+  { key: 'name', label: '名称' },
+  { key: 'purpose', label: 'P（现状痛点）' },
+  { key: 'definition', label: 'D（需求描述）' },
+  { key: 'scope', label: 'S（期望目标）' },
+  { key: 'levelLabel', label: '优先级' },
+  { key: 'digitalDirection', label: '数智方向' },
+  { key: 'domain', label: '业务领域' },
+  { key: 'proposingDepartment', label: '提出部门' },
+]
+function requirementSearchValues(req: CapabilityRequirement) {
+  return {
+    ...req,
+    code: req.code || req.number || '',
+    name: req.name,
+    purpose: req.painPoint || '',
+    definition: req.description || '',
+    scope: req.expectedOutcome || '',
+    levelLabel: req.priority ? `${req.priority}优先级` : '未分级',
+  }
+}
+const requirementListRows = computed<PdsListRow[]>(() => pagedRequirements.value.map((req) => ({
+  id: String(req.id),
+  code: req.code || req.number || '',
+  name: req.name,
+  level: req.priority ? `${req.priority}优先级` : '未分级',
+  purpose: req.painPoint || '',
+  definition: req.description || '',
+  scope: req.expectedOutcome || '',
+})))
+const requirementPriorityGroups = ['高', '中', '低', '未分级'] as const
+type RequirementPriorityGroup = typeof requirementPriorityGroups[number]
+function requirementPriorityKey(req: CapabilityRequirement): RequirementPriorityGroup {
+  return requirementPriorityGroups.includes(req.priority as RequirementPriorityGroup)
+    ? req.priority as RequirementPriorityGroup : '未分级'
+}
+const requirementDirRows = computed<DirRow[]>(() => {
+  const rows: DirRow[] = []
+  for (const priority of requirementPriorityGroups) {
+    const items = requirements.value
+      .filter((req) => requirementPriorityKey(req) === priority)
+      .sort((a, b) => priorityRank(a.priority) - priorityRank(b.priority)
+        || Number(a.number || 0) - Number(b.number || 0)
+        || a.name.localeCompare(b.name, 'zh-CN'))
+    if (!items.length) continue
+    const start = rows.length
+    const group = {
+      id: `requirement-group:${priority}`,
+      code: '',
+      name: priority === '未分级' ? '未分级' : `${priority}优先级`,
+      domain: 'BUSINESS',
+      type: 'HIGH_REQUIREMENT_GROUP',
+      status: 'ACTIVE',
+      version: 0,
+      orgId: '',
+      attributes: { priority },
+    } as Asset
+    rows.push({ a: group, depth: 0, count: items.length, end: 0 })
+    for (const req of items) {
+      const asset = {
+        id: req.id,
+        code: req.code || req.number || '',
+        name: req.name,
+        domain: 'BUSINESS',
+        type: 'HIGH_REQUIREMENT',
+        status: 'ACTIVE',
+        version: req.version,
+        orgId: '',
+        attributes: { priority: req.priority || '未分级' },
+      } as Asset
+      rows.push({ a: asset, depth: 1, count: 0, end: rows.length + 1 })
+    }
+    rows[start].end = rows.length
+  }
+  return rows
+})
+function requirementDirMeta(a: Asset): DirMeta {
+  if (a.type === 'HIGH_REQUIREMENT_GROUP') return { level: '优先级', tag: '高阶需求分组' }
+  return { level: String(a.attributes?.priority || '未分级'), tag: '高阶需求', code: a.code }
+}
+function requirementDirExpandOnly(a: Asset) { return a.type === 'HIGH_REQUIREMENT_GROUP' }
+function selectRequirementDirNode(a: Asset) {
+  const req = requirements.value.find((item) => String(item.id) === String(a.id))
+  if (req) selectRequirement(req)
+}
+function selectRequirementRow(row: PdsListRow) {
+  previewRow.value = row
+}
+function goRequirementPreview() {
+  const row = previewRow.value
+  if (!row) return
+  previewRow.value = null
+  const req = requirements.value.find((item) => String(item.id) === row.id)
+  if (req) selectRequirement(req)
+}
+watch(requirementTree, async (tree) => {
+  if (!tree) return
+  await nextTick()
+  tree.collapseAll()
 })
 const scopedPriorityCounts = computed(() => {
   const counts = { 'ALL': scopedRequirements.value.length, '高': 0, '中': 0, '低': 0 }
@@ -97,7 +212,7 @@ const filteredRequirements = computed(() => {
     || a.name.localeCompare(b.name, 'zh-CN'))
 })
 const pagedRequirements = computed(() => filteredRequirements.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
-watch([priorityFilter, directionFilter, domainFilter, query], () => { page.value = 1 })
+watch([priorityFilter, directionFilter, domainFilter, query, searchConditions], () => { page.value = 1 })
 
 const selectedRequirement = computed(() => requirements.value.find((req) => String(req.id) === selectedId.value) || null)
 const selectedCapabilityRefs = computed(() => selectedRequirement.value
@@ -135,6 +250,7 @@ function clearFilters() {
   directionFilter.value = ''
   domainFilter.value = ''
   query.value = ''
+  searchConditions.value = []
   page.value = 1
 }
 
@@ -173,11 +289,12 @@ watch(() => props.baseline, () => {
 }, { immediate: true })
 watch(() => props.refreshKey, () => { void loadWorkspace(true) })
 onBeforeUnmount(() => { ticket += 1; request?.abort() })
+defineExpose({ exportRequirements })
 </script>
 
 <template>
-  <div class="requirement-model">
-    <ModelBar :metrics="requirementMetrics" :readonly="historical">
+  <div class="requirement-model" :class="{ 'is-embedded': embedded }">
+    <ModelBar v-if="!embedded" :metrics="requirementMetrics" :readonly="historical">
       <template #actions>
         <RouterLink v-if="canEdit" class="button primary" :to="newRequirementLink"><Plus :size="14" aria-hidden="true" />新建高阶需求</RouterLink>
         <button v-else type="button" class="button primary" disabled><Plus :size="14" aria-hidden="true" />新建高阶需求</button>
@@ -196,9 +313,29 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
     <section v-else-if="!requirements.length && !error" class="panel rp-empty"><p>暂无高阶需求数据</p></section>
 
     <template v-else-if="requirements.length">
+      <div class="requirement-dir-shell" :class="{ 'is-directory': embedded }">
+      <DirectoryTree
+        v-if="embedded"
+        ref="requirementTree"
+        class="requirement-dir-tree"
+        title="高阶需求目录"
+        :rows="requirementDirRows"
+        :total="requirements.length"
+        :selected-id="selectedId"
+        :meta="requirementDirMeta"
+        :editor="false"
+        :context-menu="false"
+        :readonly="requirementDirExpandOnly"
+        :expand-only="requirementDirExpandOnly"
+        hint="点击节点查看详情 · 分组行点击展开或折叠下级需求"
+        empty-text="暂无高阶需求目录数据。"
+        search-placeholder="查找高阶需求名称或编码"
+        @select="selectRequirementDirNode"
+      />
+      <main class="requirement-dir-main">
       <template v-if="selectedRequirement">
         <div class="rp-backrow">
-          <button type="button" class="rp-back" @click="backToList"><ArrowLeft :size="14" aria-hidden="true" />返回需求列表</button>
+          <button type="button" class="rp-back" @click="backToList"><ArrowLeft :size="14" aria-hidden="true" />返回列表</button>
         </div>
         <article class="panel rp-detail">
           <header class="rp-detail-head">
@@ -253,8 +390,9 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
       <template v-else>
         <section class="panel rp-list" aria-label="高阶需求列表">
           <header class="rp-list-head">
-            <div><h2>需求清单</h2><span>{{ filteredRequirements.length }} 项高阶需求</span></div>
+            <div><h2>{{ embedded ? '高阶需求清单' : '需求清单' }}</h2><span>{{ filteredRequirements.length }} 项高阶需求</span></div>
           </header>
+          <ModelSearchWindow v-if="embedded" v-model="query" v-model:conditions="searchConditions" :fields="requirementSearchFields" placeholder="日常检索：需求编号、名称、痛点、描述、目标、领域或部门" />
           <div class="rp-toolbar">
             <div class="segmented rp-priority-filter" role="group" aria-label="按优先级筛选">
               <button type="button" :aria-pressed="priorityFilter === 'ALL'" @click="priorityFilter = 'ALL'">全部 <b>{{ scopedPriorityCounts.ALL }}</b></button>
@@ -262,11 +400,18 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
               <button type="button" :aria-pressed="priorityFilter === '中'" @click="priorityFilter = '中'"><i class="rp-dot is-mid" aria-hidden="true"></i>中 <b>{{ scopedPriorityCounts['中'] }}</b></button>
               <button type="button" :aria-pressed="priorityFilter === '低'" @click="priorityFilter = '低'"><i class="rp-dot is-low" aria-hidden="true"></i>低 <b>{{ scopedPriorityCounts['低'] }}</b></button>
             </div>
-            <label class="rp-select"><span>数智方向</span><select v-model="directionFilter" aria-label="按数智方向筛选"><option value="">全部方向（{{ requirements.length }}）</option><option v-for="option in directionOptions" :key="option.name" :value="option.name">{{ option.name }}（{{ option.count }}）</option></select></label>
-            <label class="rp-select"><span>业务领域</span><select v-model="domainFilter" aria-label="按业务领域筛选"><option value="">全部领域</option><option v-for="option in domainOptions" :key="option.name" :value="option.name">{{ option.name }}（{{ option.count }}）</option></select></label>
-            <label class="rp-search"><Search :size="14" aria-hidden="true" /><input v-model="query" type="search" placeholder="搜索需求、痛点、目标、能力或提出部门" aria-label="搜索高阶需求" /><button v-if="query" type="button" aria-label="清空搜索" @click="query = ''"><X :size="12" aria-hidden="true" /></button></label>
+            <label class="rp-select"><span>数智方向</span><ModelSelect v-model="directionFilter" :options="requirementDirectionFilterOptions" aria-label="按数智方向筛选" /></label>
+            <label class="rp-select"><span>业务领域</span><ModelSelect v-model="domainFilter" :options="requirementDomainFilterOptions" aria-label="按业务领域筛选" /></label>
+            <label v-if="!embedded" class="rp-search"><Search :size="14" aria-hidden="true" /><input v-model="query" type="search" placeholder="搜索需求、痛点、目标、能力或提出部门" aria-label="搜索高阶需求" /><button v-if="query" type="button" aria-label="清空搜索" @click="query = ''"><X :size="12" aria-hidden="true" /></button></label>
           </div>
-          <div v-if="pagedRequirements.length" class="rp-grid">
+          <ModelPdsList
+            v-if="embedded"
+            :rows="requirementListRows"
+            level-label="优先级"
+            empty-text="未找到匹配的高阶需求"
+            @select="selectRequirementRow"
+          />
+          <div v-else-if="pagedRequirements.length" class="rp-grid">
             <button v-for="req in pagedRequirements" :key="req.id" type="button" class="rp-card" :class="`is-${priorityClass(req.priority)}`" @click="selectRequirement(req)">
               <span class="rp-card-top">
                 <span class="rp-priority" :class="priorityClass(req.priority)">{{ req.priority || '未分级' }}优先级</span>
@@ -286,12 +431,22 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
           <div v-if="filteredRequirements.length > pageSize" class="rp-pagination"><Pagination v-model:page="page" v-model:page-size="pageSize" :total="filteredRequirements.length" :sizes="[12, 24, 36, 48]" /></div>
         </section>
       </template>
+      </main>
+      </div>
     </template>
+    <ModelRowPreview v-if="previewRow" :row="previewRow" @close="previewRow = null" @go="goRequirementPreview" />
   </div>
 </template>
 
 <style scoped>
 .requirement-model { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.requirement-dir-shell { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.requirement-dir-shell.is-directory { grid-template-columns: clamp(260px, 23%, 340px) minmax(0, 1fr); gap: 14px; align-items: start; }
+.requirement-dir-main { display: grid; gap: 10px; min-width: 0; }
+.requirement-dir-tree { position: sticky; top: 72px; max-height: calc(100dvh - 84px); min-height: 0; }
+.requirement-model.is-embedded .rp-list,
+.requirement-model.is-embedded .rp-detail,
+.requirement-model.is-embedded .rp-backrow { animation: model-switch-in 0.2s cubic-bezier(0.2, 0.75, 0.25, 1) both; }
 .rp-load-error { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .rp-loading { padding: 25px 20px; }
 .rp-loading-title { display: flex; align-items: center; gap: 8px; color: #71849a; font-size: 13px; }
@@ -320,8 +475,8 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
 .rp-dot.is-mid { background: #c29647; }
 .rp-dot.is-low { background: #8ca0b5; }
 .rp-select { display: inline-flex; align-items: center; gap: 5px; flex: none; color: #7a8da1; font-size: 11.5px; white-space: nowrap; }
-.rp-select select { width: auto; max-width: 150px; height: 30px; padding: 0 6px; border: 1px solid #dde6ef; border-radius: 8px; background: #fff; color: #405b75; font: inherit; font-size: 11px; }
-.rp-select select:focus { outline: 2px solid rgba(75, 123, 181, 0.22); outline-offset: 1px; }
+.rp-select :deep(.model-select-trigger) { width: auto; min-width: 108px; max-width: 150px; height: 30px; padding: 0 24px 0 7px; border: 1px solid #dde6ef; border-radius: 8px; background: #fff; color: #405b75; font: inherit; font-size: 11px; }
+.rp-select :deep(.model-select-trigger):focus-visible { outline: 2px solid rgba(75, 123, 181, 0.22); outline-offset: 1px; }
 .rp-search { display: flex; align-items: center; gap: 5px; flex: 1 1 190px; max-width: 310px; min-height: 30px; padding: 0 8px; border: 1px solid #dde6ef; border-radius: 8px; background: #fff; }
 .rp-search:focus-within { border-color: #adc3da; box-shadow: 0 0 0 2px rgba(75, 123, 181, 0.1); }
 .rp-search > svg { flex: none; color: #8d9aa9; }

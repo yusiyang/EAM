@@ -435,3 +435,88 @@ td .link { font-size: 14px; font-weight: 500; }
   .graph-area { border-right: 0; border-bottom: 1px solid var(--line); }
   .graph, .graph-area { height: 440px; }
 }
+
+/* ---------- 统一的基础清单（编号 / 名称 / PDS） ---------- */
+.model-detail-back {
+  display: flex;
+  align-items: center;
+  min-height: 30px;
+}
+.model-detail-back > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: #607b96;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.model-detail-back > button:hover { color: #9c3d2c; }
+.model-filter-select {
+  height: 32px;
+  min-width: 118px;
+  max-width: 220px;
+  padding: 0 26px 0 9px;
+  border: 1px solid #d9e2ec;
+  border-radius: 7px;
+  background: #fff;
+  color: #364d63;
+  font: inherit;
+  font-size: 12px;
+}
+.model-filter-select:focus-visible { outline: 2px solid rgba(79, 123, 181, 0.35); outline-offset: 1px; }
+.simple-list-scroll { max-height: calc(100dvh - 280px); min-height: 260px; overflow: auto; }
+
+/* 目录选中后进入详情、取消选择回列表、列表行进入缓冲小窗等切换统一动效。 */
+@keyframes model-switch-in {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: none; }
+}
+.cp-main > .cp-backrow,
+.cp-main > .cp-detail,
+.cp-main > .cp-list,
+.market-main > .model-detail-back,
+.market-main > .detail-panel,
+.market-main > .list-panel,
+.product-main > .model-detail-back,
+.product-main > .detail-panel,
+.product-main > .list-panel,
+.bo-main-state > *,
+.em-main > *,
+.pm-overview-main > .panel,
+.pm-overview-main > .model-search-window,
+.pm-workbench > * {
+  animation: model-switch-in 0.2s cubic-bezier(0.2, 0.75, 0.25, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .cp-main > *,
+  .market-main > *,
+  .product-main > *,
+  .bo-main-state > *,
+  .em-main > *,
+  .pm-overview-main > *,
+  .pm-workbench > * {
+    animation: none !important;
+  }
+}
+
+/* 统一六个模型页面切换的感知时长：进入内容统一 0.2s，外层 out-in 不再额外叠加等待。 */
+.pm-view-enter-active,
+.pm-view-leave-active,
+.bo-swap-enter-active,
+.bo-swap-leave-active {
+  transition: none !important;
+}
+.pm-panel-enter-active,
+.pm-panel-leave-active {
+  transition: opacity 0.1s cubic-bezier(0.2, 0.75, 0.25, 1), transform 0.1s cubic-bezier(0.2, 0.75, 0.25, 1) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pm-panel-enter-active,
+  .pm-panel-leave-active {
+    transition: none !important;
+  }
+}

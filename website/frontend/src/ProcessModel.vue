@@ -41,6 +41,11 @@ import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import BpmnEditor from './BpmnEditor.vue'
 import FieldEditor from './FieldEditor.vue'
 import ModelBar from './ModelBar.vue'
+import ModelPdsList, { type PdsListRow } from './ModelPdsList.vue'
+import ModelSearchWindow from './ModelSearchWindow.vue'
+import ModelSelect from './ModelSelect.vue'
+import ModelRowPreview from './ModelRowPreview.vue'
+import { PDS_SEARCH_FIELDS, matchesModelSearch, type SearchCondition } from './modelSearch'
 import ProcessFlowViewer from './ProcessFlowViewer.vue'
 import SourceImagePreview from './SourceImagePreview.vue'
 import SourceSupplementDialog from './SourceSupplementDialog.vue'
@@ -339,8 +344,8 @@ function setView(next: 'swimlane' | 'list') {
   syncQuery({ scenario: scenarioParam.value, process: processParam.value || undefined, view: next })
 }
 
-function onSwitchScenario(event: Event) {
-  const topic = (event.target as HTMLSelectElement).value
+function onSwitchScenario(value: string | number | boolean) {
+  const topic = String(value ?? '')
   if (!topic || topic === scenarioParam.value) return
   previewOpen.value = false
   locateError.value = ''
@@ -790,6 +795,10 @@ const totals = computed(() => {
   return { ...base, coveredActivities: Math.min(base.activities ?? covered, covered), diagrams }
 })
 const streamList = computed(() => detail.value?.valueStreams || [])
+const listStreamFilterOptions = computed(() => [
+  { value: '', label: '全部价值流' },
+  ...streamList.value.map((stream) => ({ value: String(stream.id), label: stream.name })),
+])
 const activityList = computed(() => detail.value?.activities || [])
 const taskList = computed(() => detail.value?.tasks || [])
 const roleList = computed(() => detail.value?.roles || [])
@@ -1439,8 +1448,13 @@ const filteredActivityTasks = computed(() => {
 /* ---------- 流程总览 ---------- */
 type OverviewFilter = 'all' | 'covered' | 'complete' | 'missing'
 const overviewQuery = ref('')
+const searchConditions = ref<SearchCondition[]>([])
+const previewRow = ref<PdsListRow | null>(null)
 const overviewFilter = ref<OverviewFilter>('all')
+const overviewTypeFilter = ref('')
 const overviewSort = ref<'order' | 'name' | 'scale'>('order')
+const overviewDomainId = ref('')
+const overviewTree = ref<InstanceType<typeof DirectoryTree> | null>(null)
 const groupSwitching = ref(false)
 let groupSwitchTimer: number | null = null
 
@@ -1502,20 +1516,74 @@ const filterOptions = computed<{ key: OverviewFilter; label: string; count: numb
     { key: 'missing', label: '待补源图', count: list.filter((item) => (item.missingDiagramActivities ?? 0) > 0).length },
   ]
 })
+const overviewTypeOptions = computed(() => [...new Set(domainRecords.value
+  .map((domain) => domain.domainLevelName).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN')))
+const overviewTypeFilterOptions = computed(() => [
+  { value: '', label: '全部领域类型' },
+  ...overviewTypeOptions.value.map((name) => ({ value: name, label: name })),
+])
+const overviewSortOptions = [
+  { value: 'order', label: '按领域序号' },
+  { value: 'name', label: '按领域名称' },
+  { value: 'scale', label: '按模型规模' },
+]
+const scenarioSelectOptions = computed(() => {
+  const options = scenarios.value.map((item) => ({
+    value: item.topic,
+    label: `${item.order ? `${item.order} · ` : ''}${item.topic}`,
+  }))
+  if (scenarioParam.value && !scenarios.value.some((item) => item.topic === scenarioParam.value)) {
+    options.unshift({ value: scenarioParam.value, label: scenarioParam.value })
+  }
+  return options
+})
+
+function overviewDirectoryAsset(item: ProcessScenarioSummary): Asset {
+  const domain = domainOf(item.topic)
+  return {
+    id: `process-domain:${item.topic}`, code: domain?.code || '', name: item.topic, domain: 'BUSINESS', type: 'DOMAIN',
+    status: 'ACTIVE', version: 0, orgId: '',
+    attributes: {
+      domainLevelName: domain?.domainLevelName || '', serviceClass: domain?.serviceClass || '', synthetic: true,
+    },
+  }
+}
+const overviewDirRows = computed<DirRow[]>(() => [...scenarios.value]
+  .sort((a, b) => {
+    if (a.order && b.order) {
+      const compared = compareOrderNo(a.order, b.order)
+      if (compared) return compared
+    }
+    return a.topic.localeCompare(b.topic, 'zh-CN')
+  })
+  .map((item, index) => ({ a: overviewDirectoryAsset(item), depth: 0, count: 0, end: index + 1 })))
+function overviewDirMeta(a: Asset): DirMeta {
+  const item = scenarios.value.find((scenario) => `process-domain:${scenario.topic}` === String(a.id))
+  const domain = item ? domainOf(item.topic) : undefined
+  return { tag: domain?.domainLevelName || '领域', code: domain?.code || a.code }
+}
+function selectOverviewDomain(a: Asset) {
+  enterScenario(a.name)
+}
+function clearOverviewFilter() {
+  overviewDomainId.value = ''
+  overviewQuery.value = ''
+  searchConditions.value = []
+  overviewFilter.value = 'all'
+  overviewTypeFilter.value = ''
+  overviewTree.value?.clearSearch()
+}
+const allOverviewListState = computed(() => !overviewDomainId.value && !overviewQuery.value.trim()
+  && !overviewTypeFilter.value
+  && (historicalView.value || legacyMode.value || overviewFilter.value === 'all'))
 
 const filteredScenarios = computed<ProcessScenarioSummary[]>(() => {
   const needle = overviewQuery.value.trim().toLowerCase()
   const filter = historicalView.value || legacyMode.value ? 'all' : overviewFilter.value
   const list = scenarios.value.filter((item) => {
-    if (needle) {
-      const domain = domainOf(item.topic)
-      const hay = [
-        item.topic, item.order, domain?.code, domain?.domainLevelName, domain?.serviceClass, domain?.purpose,
-        domain?.definition, domain?.scope, domain?.scopeInclude, domain?.scopeExclude, domain?.capabilityText,
-        domain?.executiveRole, domain?.systems, domain?.departments,
-      ].join(' ').toLowerCase()
-      if (!hay.includes(needle)) return false
-    }
+    if (overviewDomainId.value && overviewDomainId.value !== `process-domain:${item.topic}`) return false
+    if (overviewTypeFilter.value && domainOf(item.topic)?.domainLevelName !== overviewTypeFilter.value) return false
+    if (!matchesModelSearch(overviewSearchValues(item), overviewQuery.value, searchConditions.value)) return false
     if (filter === 'covered') return (item.coveredActivities ?? 0) > 0
     if (filter === 'complete') return item.activities > 0 && (item.missingDiagramActivities ?? 0) === 0
     if (filter === 'missing') return (item.missingDiagramActivities ?? 0) > 0
@@ -1556,14 +1624,32 @@ const filteredScenarios = computed<ProcessScenarioSummary[]>(() => {
   }
   return sorted
 })
+const overviewListRows = computed<PdsListRow[]>(() => filteredScenarios.value.map((item) => {
+  const domain = domainOf(item.topic)
+  return {
+    id: item.topic, code: domain?.code || item.order || '', name: item.topic, level: '领域',
+    purpose: domain?.purpose || '', definition: domain?.definition || '', scope: domain?.scope || '',
+  }
+}))
+function overviewSearchValues(item: ProcessScenarioSummary) {
+  const domain = domainOf(item.topic)
+  return {
+    ...(domain || {}), code: domain?.code || item.order || '', name: item.topic, levelLabel: '领域', topic: item.topic,
+  }
+}
+function selectOverviewRow(row: PdsListRow) {
+  previewRow.value = row
+}
+function goOverviewPreview() {
+  const row = previewRow.value
+  if (!row) return
+  previewRow.value = null
+  enterScenario(row.id)
+}
 
 const hasActiveOverviewFilter = computed(() => Boolean(overviewQuery.value.trim())
+  || Boolean(overviewDomainId.value)
   || (!historicalView.value && !legacyMode.value && overviewFilter.value !== 'all'))
-
-function clearOverviewFilter() {
-  overviewQuery.value = ''
-  overviewFilter.value = 'all'
-}
 
 watch([historicalView, legacyMode], ([historical, legacy]) => {
   if (historical || legacy) overviewFilter.value = 'all'
@@ -2218,11 +2304,25 @@ async function openRetireDomain(domain?: DomainRecord) {
             <button type="button" class="link" @click="loadDomainRecords(true)">重试</button>
           </p>
 
+          <div class="pm-overview-body">
+            <DirectoryTree
+              ref="overviewTree"
+              class="pm-overview-tree"
+              title="领域流程目录"
+              :rows="overviewDirRows"
+              :total="scenarios.length"
+              :selected-id="overviewDomainId"
+              :meta="overviewDirMeta"
+              hint="点击领域筛选右侧流程 · 取消选中查看全部领域"
+              empty-text="当前基线暂无领域流程。"
+              search-placeholder="查找领域或编码"
+              :context-menu="false"
+              @select="selectOverviewDomain"
+            />
+            <div class="pm-overview-main">
+          <ModelSearchWindow v-model="overviewQuery" v-model:conditions="searchConditions" :fields="PDS_SEARCH_FIELDS" placeholder="日常检索：领域名称、编号、PDS或职责" />
           <div class="panel pm-toolbar">
-            <label class="search pm-overview-search">
-              <Search :size="15" />
-              <input v-model="overviewQuery" type="search" placeholder="搜索领域名称、编码、定义、职责或部门" aria-label="搜索领域" />
-            </label>
+            <ModelSelect v-model="overviewTypeFilter" class="model-filter-select" :options="overviewTypeFilterOptions" aria-label="按领域类型筛选" />
             <div class="pm-filter-chips" role="group" aria-label="按源图覆盖筛选领域">
               <button
                 v-for="option in filterOptions"
@@ -2238,11 +2338,7 @@ async function openRetireDomain(domain?: DomainRecord) {
             </div>
             <label class="pm-sort">
               <span>排序</span>
-              <select v-model="overviewSort" aria-label="领域排序方式">
-                <option value="order">按领域序号</option>
-                <option value="name">按领域名称</option>
-                <option value="scale">按模型规模</option>
-              </select>
+              <ModelSelect v-model="overviewSort" :options="overviewSortOptions" aria-label="领域排序方式" />
             </label>
             <button v-if="hasActiveOverviewFilter" type="button" class="link pm-clear-filter" @click="clearOverviewFilter">清除筛选</button>
             <span v-if="summaryBusy" class="pm-updating" role="status"><Loader2 class="spin" :size="13" />正在刷新…</span>
@@ -2265,58 +2361,9 @@ async function openRetireDomain(domain?: DomainRecord) {
             <Loader2 class="spin" :size="18" />
             <span>正在切换分组…</span>
           </div>
-          <TransitionGroup v-else-if="filteredScenarios.length" name="pm-card" tag="div" class="pm-grid">
-            <button
-              v-for="(item, index) in filteredScenarios"
-              :key="item.topic"
-              type="button"
-              class="pm-card"
-              :style="{ '--i': Math.min(index, 12) }"
-              :aria-label="`进入领域 ${item.topic}`"
-              @click="enterScenario(item.topic)"
-            >
-              <div class="pm-card-top">
-                <span class="pm-order" :title="item.order ? `目录序号 ${item.order}` : '该领域在当前基线无来源目录序号'">{{ item.order || '—' }}</span>
-                <span class="pm-card-title">{{ item.topic }}</span>
-                <span v-if="domainOf(item.topic)?.domainLevelName" class="pm-domain-kind">{{ domainOf(item.topic)?.domainLevelName }}</span>
-                <span v-if="!historicalView && coverageKnown(item)" class="pm-quality" :class="qualityInfo(item).tone">{{ qualityInfo(item).label }}</span>
-                <span v-else-if="historicalView" class="pm-quality is-muted">历史只读</span>
-                <span v-else class="pm-quality is-muted">覆盖待统计</span>
-              </div>
-              <p v-if="domainOf(item.topic)?.purpose" class="pm-card-purpose">{{ domainOf(item.topic)?.purpose }}</p>
-              <div class="pm-card-metrics">
-                <span><b>{{ item.valueStreams }}</b>价值流</span>
-                <span><b>{{ item.activities }}</b>活动</span>
-                <span><b>{{ item.tasks }}</b>任务</span>
-                <span><b>{{ item.roles }}</b>角色</span>
-              </div>
-              <div v-if="!historicalView && item.activities > 0 && coverageKnown(item)" class="pm-card-cover">
-                <div class="pm-cover-head">
-                  <span>源泳道图覆盖</span>
-                  <b>{{ item.coveredActivities ?? 0 }} / {{ item.activities }} 个活动 · {{ coveragePercent(item) }}%</b>
-                </div>
-                <div class="pm-cover-track" role="img" :aria-label="`源泳道图覆盖率 ${coveragePercent(item)}%`">
-                  <i :style="{ width: `${coveragePercent(item)}%` }"></i>
-                </div>
-                <div class="pm-cover-foot">
-                  <span>{{ item.diagrams ?? 0 }} 张源图</span>
-                  <span v-if="(item.missingDiagramActivities ?? 0) > 0" class="pm-cover-missing">缺源图 {{ item.missingDiagramActivities }} 个活动</span>
-                  <span v-else class="pm-cover-ok">全部活动有源图</span>
-                  <span
-                    v-if="!historicalView && topicWarningCount(item.topic)"
-                    class="pm-card-warn"
-                :title="`源泳道图有 ${topicWarningCount(item.topic)} 张存在待处理校验提示，进入领域后可在目录与活动详情查看、忽略或修改`"
-                  >
-                    <TriangleAlert :size="12" aria-hidden="true" />{{ topicWarningCount(item.topic) }} 张源图待确认
-                  </span>
-                </div>
-              </div>
-              <div v-else class="pm-card-cover is-hist">
-                <span>{{ historicalView ? '历史基线不包含源图覆盖统计' : legacyMode ? '兼容模式：进入领域后加载并统计源泳道图覆盖' : '该领域暂无活动，无法统计源图覆盖' }}</span>
-              </div>
-                <span class="pm-card-go">进入领域工作台 <ChevronRight :size="15" /></span>
-            </button>
-          </TransitionGroup>
+          <div v-else-if="filteredScenarios.length" class="panel process-pds-list">
+            <ModelPdsList :rows="overviewListRows" @select="selectOverviewRow" empty-text="当前条件下没有领域流程。" />
+          </div>
 
           <div v-else class="panel pm-empty">
             <Search :size="24" />
@@ -2324,6 +2371,8 @@ async function openRetireDomain(domain?: DomainRecord) {
             <p v-if="scenarios.length">可调整搜索关键字或清除筛选条件后重试。</p>
             <p v-else>请先在导入中心发布包含流程模型数据的基线。</p>
             <button v-if="hasActiveOverviewFilter" type="button" class="button" @click="clearOverviewFilter">清除筛选</button>
+          </div>
+            </div>
           </div>
         </template>
 
@@ -2339,7 +2388,7 @@ async function openRetireDomain(domain?: DomainRecord) {
       <div v-else key="workbench" class="pm-workbench">
         <div class="panel pm-wb-head">
           <button type="button" class="button pm-back" @click="backToOverview">
-            <ArrowLeft :size="15" />流程总览
+            <ArrowLeft :size="15" />返回列表
           </button>
           <div class="pm-wb-title">
             <span class="pm-order pm-order-lg">{{ scenarioOrder || '—' }}</span>
@@ -2354,12 +2403,7 @@ async function openRetireDomain(domain?: DomainRecord) {
           </div>
           <label class="pm-scenario-switch">
               <span>切换领域</span>
-              <select :value="scenarioParam" aria-label="切换领域" :disabled="!scenarios.length || summaryBusy" @change="onSwitchScenario">
-              <option v-if="!scenarios.some((item) => item.topic === scenarioParam)" :value="scenarioParam">{{ scenarioParam }}</option>
-              <option v-for="item in scenarios" :key="item.topic" :value="item.topic">
-                {{ item.order ? `${item.order} · ` : '' }}{{ item.topic }}
-              </option>
-            </select>
+              <ModelSelect :model-value="scenarioParam" :options="scenarioSelectOptions" aria-label="切换领域" :disabled="!scenarios.length || summaryBusy" @change="onSwitchScenario" />
           </label>
             <div class="segmented pm-view-tabs" role="group" aria-label="领域视图切换">
             <button type="button" :aria-pressed="viewParam === 'swimlane'" @click="setView('swimlane')">
@@ -2512,10 +2556,7 @@ async function openRetireDomain(domain?: DomainRecord) {
               </div>
               <label class="pm-stream-filter">
                 <span>价值流</span>
-                <select v-model="listStream" aria-label="按价值流筛选">
-                  <option value="">全部价值流</option>
-                  <option v-for="stream in streamList" :key="stream.id" :value="String(stream.id)">{{ stream.name }}</option>
-                </select>
+                <ModelSelect v-model="listStream" :options="listStreamFilterOptions" aria-label="按价值流筛选" />
               </label>
               <button v-if="hasListFilter" type="button" class="link" @click="clearListFilter">清除筛选</button>
               <div class="pm-list-export">
@@ -3265,6 +3306,7 @@ async function openRetireDomain(domain?: DomainRecord) {
       :relations="false"
       tools-only
     />
+    <ModelRowPreview v-if="previewRow" :row="previewRow" @close="previewRow = null" @go="goOverviewPreview" />
   </div>
 </template>
 
@@ -3283,6 +3325,30 @@ async function openRetireDomain(domain?: DomainRecord) {
   gap: 12px;
   min-width: 0;
   align-content: start;
+}
+.pm-overview-body {
+  display: grid;
+  grid-template-columns: clamp(260px, 23%, 340px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+  min-width: 0;
+}
+.pm-overview-tree {
+  position: sticky;
+  top: 72px;
+  max-height: calc(100dvh - 96px);
+  min-height: 0;
+}
+.pm-overview-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  align-content: start;
+  min-width: 0;
+}
+@media (max-width: 960px) {
+  .pm-overview-body { grid-template-columns: minmax(0, 1fr); }
+  .pm-overview-tree { position: static; max-height: 360px; }
 }
 
 .pm-banner {
@@ -3407,7 +3473,7 @@ async function openRetireDomain(domain?: DomainRecord) {
 
 .pm-layout-skeleton {
   display: grid;
-  grid-template-columns: clamp(300px, 28%, 400px) minmax(0, 1fr);
+  grid-template-columns: clamp(260px, 23%, 340px) minmax(0, 1fr);
   gap: 14px;
   align-items: start;
 }
@@ -3691,11 +3757,11 @@ async function openRetireDomain(domain?: DomainRecord) {
   white-space: nowrap;
 }
 
-.pm-sort select,
-.pm-scenario-switch select,
-.pm-stream-filter select {
+.pm-sort :deep(.model-select-trigger),
+.pm-scenario-switch :deep(.model-select-trigger),
+.pm-stream-filter :deep(.model-select-trigger) {
   height: 32px;
-  padding: 0 8px;
+  padding: 0 26px 0 8px;
   border: 1px solid #d9dee6;
   border-radius: 7px;
   background: #fff;
@@ -3703,11 +3769,11 @@ async function openRetireDomain(domain?: DomainRecord) {
   font-size: 12.5px;
 }
 
-.pm-scenario-switch select {
+.pm-scenario-switch :deep(.model-select-trigger) {
   max-width: 230px;
 }
 
-.pm-stream-filter select {
+.pm-stream-filter :deep(.model-select-trigger) {
   max-width: 230px;
 }
 

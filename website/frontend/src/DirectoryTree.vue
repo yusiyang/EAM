@@ -48,6 +48,7 @@ const props = withDefaults(
     canDrag?: (a: Asset) => boolean
     readonly?: (a: Asset) => boolean
     contextMenu?: boolean
+    expandOnly?: (a: Asset) => boolean
   }>(),
   {
     rows: () => [],
@@ -60,6 +61,7 @@ const props = withDefaults(
     addLabel: '新增下级',
     virtualThreshold: 80,
     contextMenu: true,
+    expandOnly: undefined,
   },
 )
 
@@ -425,7 +427,15 @@ onMounted(() => {
     if (props.selectedId) scrollToKey(props.selectedId, reduced() ? 'auto' : 'smooth')
   })
 })
-defineExpose({ reveal, collapseAll })
+function clearSearch() { query.value = '' }
+function activateRow(a: Asset) {
+  if (props.expandOnly?.(a)) {
+    toggle(a)
+    return
+  }
+  emit('select', a)
+}
+defineExpose({ reveal, collapseAll, clearSearch })
 
 /* ---------- 高亮与样式辅助 ---------- */
 function highlight(value: unknown): string[] {
@@ -696,7 +706,7 @@ function onDropTop() {
             :tabindex="item.kind === 'row' ? (tabStopKey === rowKey(item.row.a) ? 0 : -1) : undefined"
             :data-id="item.kind === 'row' ? item.row.a.id : undefined"
             :draggable="item.kind === 'row' && canDrag(item.row.a) ? 'true' : undefined"
-            @click="item.kind === 'row' && emit('select', item.row.a)"
+            @click="item.kind === 'row' && activateRow(item.row.a)"
             @keydown="item.kind === 'row' && onRowKeydown($event)"
             @keydown.shift.f10.prevent="item.kind === 'row' && context($event, item.row.a, item.row.count)"
             @contextmenu.prevent="item.kind === 'row' && context($event, item.row.a, item.row.count)"
@@ -725,7 +735,7 @@ function onDropTop() {
                 class="link node"
                 tabindex="-1"
                 :title="[item.row.a.name, metaOf(item.row.a).code || item.row.a.code].filter(Boolean).join(' · ')"
-                @click.stop="emit('select', item.row.a)"
+                @click.stop="activateRow(item.row.a)"
               >
                 <span class="node-name">
                   <template v-for="(part, i) in highlight(item.row.a.name)" :key="i"
@@ -891,7 +901,13 @@ function onDropTop() {
 }
 .dir-search {
   flex: none;
-  display: block;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+.dir-search > svg {
+  top: 50%;
+  transform: translateY(-50%);
 }
 .dir-search input,
 .dir-search input:not([type='checkbox']):not([type='radio']) {

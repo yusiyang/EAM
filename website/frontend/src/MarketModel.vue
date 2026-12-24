@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
+  ArrowLeft,
   ChevronDown,
   ChevronUp,
   Expand,
@@ -59,6 +60,11 @@ import FieldEditor from './FieldEditor.vue'
 import MarketCpcSvg from './MarketCpcSvg.vue'
 import MarketDetail from './MarketDetail.vue'
 import ModelBar from './ModelBar.vue'
+import ModelPdsList, { type PdsListRow } from './ModelPdsList.vue'
+import ModelSelect from './ModelSelect.vue'
+import ModelSearchWindow from './ModelSearchWindow.vue'
+import ModelRowPreview from './ModelRowPreview.vue'
+import { PDS_SEARCH_FIELDS, matchesModelSearch, type SearchCondition } from './modelSearch'
 import Operations from './Operations.vue'
 import Pagination from './Pagination.vue'
 import RecordData from './RecordData.vue'
@@ -68,6 +74,7 @@ const props = defineProps<{
   types: string[]
   editor: boolean
   historical: boolean
+  marketCategory?: string
 }>()
 const route = useRoute()
 const router = useRouter()
@@ -80,6 +87,10 @@ type ViewKey = 'tree' | 'cpc'
 const view = ref<ViewKey>('tree')
 const MARKET_CPC_KEY = '市场'
 const filter = ref('')
+const searchConditions = ref<SearchCondition[]>([])
+const previewRow = ref<PdsListRow | null>(null)
+const marketClassFilter = ref('')
+const marketLevelFilter = ref('')
 const sort = ref('code')
 const reverse = ref(false)
 const page = ref(1)
@@ -93,6 +104,7 @@ let flashTimer: ReturnType<typeof setTimeout> | undefined
 /* ---------- 数据模型 ---------- */
 const all = computed(() => props.graph.nodes.filter((a) => props.types.includes(a.type)))
 const classOf = (a: Asset) => (markets.includes(String(a.attributes.marketClass)) ? String(a.attributes.marketClass) : '未分类')
+const activeCategory = computed(() => (markets.includes(String(props.marketCategory || '')) ? String(props.marketCategory) : ''))
 const tabs = computed(() => (all.value.some((a) => !markets.includes(String(a.attributes.marketClass))) ? [...markets, '未分类'] : markets))
 const marketOverview = computed(() =>
   tabs.value.map((m) => ({
@@ -101,7 +113,7 @@ const marketOverview = computed(() =>
   })),
 )
 const marketMetrics = computed(() => marketOverview.value.map((item) => ({ value: item.count, label: item.label })))
-const scope = computed(() => all.value)
+const scope = computed(() => (activeCategory.value ? all.value.filter((a) => classOf(a) === activeCategory.value) : all.value))
 const scopeSet = computed(() => new Set(scope.value))
 
 function parentOf(a: Asset): Asset | undefined {
@@ -150,6 +162,19 @@ const depthMap = computed(() => {
   return map
 })
 const effectiveLevel = (a: Asset) => parseMarketLevel(a.attributes.marketLevel) ?? depthMap.value.get(a) ?? 0
+const marketLevelOptions = computed(() => [...new Set(scope.value.map((a) => effectiveLevel(a)))].sort((a, b) => a - b))
+const marketClassFilterOptions = computed(() => [
+  { value: '', label: '全部市场分类' },
+  ...tabs.value.map((name) => ({ value: name, label: name })),
+])
+const marketLevelFilterOptions = computed(() => [
+  { value: '', label: '全部层级' },
+  ...marketLevelOptions.value.map((level) => ({ value: String(level), label: `L${level} · ${marketLevelName(level)}` })),
+])
+const cpcRootOptions = computed(() => [
+  ...(!activeCategory.value ? [{ value: '', label: '全部分类' }] : []),
+  ...roots.value.map((root) => ({ value: String(root.id), label: root.name })),
+])
 
 function chainOf(a?: Asset): Asset[] {
   const chain: Asset[] = []
@@ -239,6 +264,9 @@ function isSelected(a: Asset) {
 
 function selectNode(a: Asset, opts: { reveal?: boolean; openAside?: boolean; center?: boolean } = {}) {
   selected.value = a
+  if (String(route.query.asset || '') !== String(a.id)) {
+    void router.replace({ query: { ...route.query, asset: String(a.id) } })
+  }
   if (view.value === 'tree') {
     page.value = 1
     return
@@ -263,13 +291,23 @@ function selectRoot() {
 }
 function clearSelection() {
   selected.value = undefined
+  filter.value = ''
+  searchConditions.value = []
+  marketClassFilter.value = ''
+  marketLevelFilter.value = ''
   page.value = 1
+  dirTree.value?.clearSearch()
+  if (typeof route.query.asset === 'string') {
+    const next = { ...route.query }
+    delete next.asset
+    void router.replace({ query: next })
+  }
 }
 
 function reloadSelected() {
   const current = selected.value
   const fresh = current ? all.value.find((a) => sameId(a.id, current.id)) : undefined
-  selected.value = fresh || defaultSelection()
+  selected.value = fresh
   if (editing.value) {
     const target = editing.value
     editing.value = all.value.find((a) => sameId(a.id, target.id)) || target
@@ -296,14 +334,36 @@ const list = computed(() => {
   const set = listScoped.value && selected.value ? subtree(selected.value) : null
   const val = (a: Asset) => String(a[sort.value] ?? a.attributes[sort.value] ?? '')
   return scope.value
-    .filter((a) => (!set || set.has(a)) && matches([a.name, a.code, a.attributes], filter.value))
+    .filter((a) => (!set || set.has(a)) && matchesModelSearch(marketSearchValues(a), filter.value, searchConditions.value)
+      && (!marketClassFilter.value || classOf(a) === marketClassFilter.value)
+      && (!marketLevelFilter.value || String(effectiveLevel(a)) === marketLevelFilter.value))
     .sort((a, b) => val(a).localeCompare(val(b), 'zh', { numeric: true }) * (reverse.value ? -1 : 1))
 })
 const pageRows = computed(() => list.value.slice((page.value - 1) * size.value, page.value * size.value))
+function marketSearchValues(a: Asset) {
+  const values: Record<string, unknown> = { ...a.attributes, code: a.code, name: a.name }
+  values.levelLabel = `L${effectiveLevel(a)} ${marketLevelName(effectiveLevel(a))}`
+  return values
+}
+const marketListRows = computed<PdsListRow[]>(() => pageRows.value.map((a) => ({
+  id: String(a.id), code: a.code, name: a.name, level: `L${effectiveLevel(a)}`,
+  purpose: text(a.attributes.purpose), definition: text(a.attributes.definition),
+  scope: text(a.attributes.scope),
+})))
+function selectMarketRow(row: PdsListRow) {
+  previewRow.value = row
+}
+function goMarketPreview() {
+  const row = previewRow.value
+  if (!row) return
+  previewRow.value = null
+  const asset = all.value.find((a) => String(a.id) === row.id)
+  if (asset) selectNode(asset)
+}
 const exportRows = computed(() =>
   checked.value.length ? scope.value.filter((a) => checked.value.includes(a.code)) : list.value,
 )
-watch([filter, sort, selected], () => {
+watch([filter, sort, selected, marketClassFilter, marketLevelFilter, searchConditions], () => {
   page.value = 1
 })
 
@@ -655,14 +715,24 @@ const cpcRoot = computed(() => {
     if (!parent) return current
     current = parent
   }
-  return roots.value[0]
+  return activeCategory.value ? roots.value[0] : undefined
 })
-const cpcScope = computed(() => (cpcRoot.value ? [...subtree(cpcRoot.value)] : []))
+const cpcScope = computed(() => (cpcRoot.value ? [...subtree(cpcRoot.value)] : scope.value))
 const cpcRootKey = computed(() => (cpcRoot.value ? String(cpcRoot.value.id) : ''))
-function selectCpcRoot(event: Event) {
-  const target = event.target as HTMLSelectElement
-  const root = roots.value.find((item) => String(item.id) === target.value)
-  if (!root || !cpcRoot.value || sameId(cpcRoot.value.id, root.id)) return
+function selectCpcRoot(value: string | number | boolean) {
+  const targetValue = String(value ?? '')
+  if (!targetValue) {
+    selected.value = undefined
+    cpcError.value = ''
+    void nextTick(() => {
+      if (cpcFull.value) fsFit()
+      else if (view.value === 'cpc' && cpcAuto.value) applyFit()
+      if (cpcAsideOpen.value) scrollAsideTop()
+    })
+    return
+  }
+  const root = roots.value.find((item) => String(item.id) === targetValue)
+  if (!root || (cpcRoot.value && sameId(cpcRoot.value.id, root.id))) return
   selected.value = root
   cpcError.value = ''
   void nextTick(() => {
@@ -1596,6 +1666,31 @@ function onWindowResize() {
     if (cpcFull.value && fsAuto.value) applyFsFit()
   })
 }
+watch(() => props.marketCategory, async () => {
+  selected.value = undefined
+  checked.value = []
+  filter.value = ''
+  searchConditions.value = []
+  marketClassFilter.value = ''
+  marketLevelFilter.value = ''
+  cpcQuery.value = ''
+  cpcError.value = ''
+  page.value = 1
+  if (typeof route.query.asset === 'string') {
+    const next = { ...route.query }
+    delete next.asset
+    void router.replace({ query: next })
+  }
+  if (view.value === 'tree') {
+    dirTree.value?.clearSearch()
+    await nextTick()
+    dirTree.value?.collapseAll()
+  } else {
+    await nextTick()
+    if (cpcAuto.value) applyFit()
+    if (cpcFull.value && fsAuto.value) applyFsFit()
+  }
+})
 onMounted(() => {
   window.addEventListener('resize', onWindowResize)
   void nextTick(() => dirTree.value?.collapseAll())
@@ -1615,7 +1710,7 @@ onBeforeUnmount(() => {
 watch(
   () => route.query.asset,
   (raw) => {
-    if (!raw) return
+    if (!raw) { selected.value = undefined; return }
     const target = all.value.find((a) => String(a.id) === String(raw))
     if (!target) return
     selected.value = target
@@ -1632,8 +1727,6 @@ watch(
   { immediate: true },
 )
 
-/* ---------- 初始化 ---------- */
-if (!selected.value) selected.value = defaultSelection()
 </script>
 
 <template>
@@ -1745,7 +1838,10 @@ if (!selected.value) selected.value = defaultSelection()
       </DirectoryTree>
 
       <div class="market-main">
-        <section class="panel detail-panel">
+        <div v-if="selected" class="model-detail-back">
+          <button type="button" @click="clearSelection"><ArrowLeft :size="14" aria-hidden="true" />返回列表</button>
+        </div>
+        <section v-if="selected" class="panel detail-panel">
           <MarketDetail
             v-if="selected"
             :key="selected.id"
@@ -1776,91 +1872,28 @@ if (!selected.value) selected.value = defaultSelection()
           </div>
         </section>
 
-        <section class="panel list-panel" aria-label="分类清单">
+        <section v-else class="panel list-panel market-list-panel" aria-label="分类清单">
           <div class="list-panel-head">
             <div class="list-head">
               <h4>分类清单</h4>
-              <span class="list-head-sub">当前范围分类节点 · 支持筛选与排序</span>
+              <span class="list-head-sub">{{ list.length }} 项</span>
             </div>
           </div>
-          <div class="filter list-filter">
-            <label class="search list-search">
-              <Search :size="15" aria-hidden="true" />
-              <input v-model="filter" type="search" placeholder="筛选名称、编码、属性" aria-label="筛选分类表格" />
-            </label>
+          <ModelSearchWindow v-model="filter" v-model:conditions="searchConditions" :fields="PDS_SEARCH_FIELDS" placeholder="日常检索：市场分类编号、名称或PDS" />
+          <div class="filter list-filter market-list-filters">
+            <ModelSelect v-if="!activeCategory" v-model="marketClassFilter" class="model-filter-select" :options="marketClassFilterOptions" aria-label="按市场分类筛选" />
+            <ModelSelect v-model="marketLevelFilter" class="model-filter-select" :options="marketLevelFilterOptions" aria-label="按市场层级筛选" />
             <span class="list-count">{{ list.length }} 项</span>
-            <span v-if="listScoped && selected" class="list-scope">
-              {{ listScopeLabel }}
-              <button type="button" class="link" @click="clearSelection">查看全部</button>
-            </span>
           </div>
-          <div class="table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>操作</th>
-                  <th v-for="col in sortColumns" :key="col.key">
-                    <button type="button" class="link" @click="toggleSort(col.key)">
-                      {{ col.label }}{{ sort === col.key ? (reverse ? ' ↓' : ' ↑') : '' }}
-                    </button>
-                  </th>
-                </tr>
-              </thead>
-              <TransitionGroup name="row-in" tag="tbody">
-                <tr
-                  v-for="a in pageRows"
-                  :key="a.id"
-                  :data-row="a.id"
-                  class="clickable-row"
-                  :class="{ selected: isSelected(a), 'is-flash': flashKey === String(a.id), 'is-editing': editingInline(a) }"
-                  @click="onRowClick(a)"
-                >
-                  <td @click.stop>
-                    <div class="ops">
-                      <input v-model="checked" type="checkbox" :value="a.code" :aria-label="'选择' + a.name" />
-                      <template v-if="editingInline(a)">
-                        <button type="button" class="link" :disabled="busy" @click="save">存草稿</button>
-                        <button type="button" class="link" @click="cancelInline">取消</button>
-                      </template>
-                      <button v-else-if="editor" type="button" class="link" @click="openInline(a)">编辑</button>
-                      <button v-else type="button" class="link" @click="openDrawer(a)">详情</button>
-                    </div>
-                  </td>
-                  <td class="cell-code">{{ a.code }}</td>
-                  <td>
-                    <input v-if="editingInline(a)" v-model="name" class="cell-input" aria-label="名称" @click.stop />
-                    <button v-else type="button" class="link row-name" @click.stop="openDrawer(a)">{{ a.name }}</button>
-                  </td>
-                  <td v-for="c in tableColumns" :key="c.key">
-                    <template v-if="editingInline(a) && editableColumn(c.key)">
-                      <select v-if="c.options" v-model="form[c.key]" :aria-label="c.label" @click.stop>
-                        <option v-for="v in c.options" :key="v">{{ v }}</option>
-                      </select>
-                      <input
-                        v-else-if="c.kind === 'boolean'"
-                        type="checkbox"
-                        v-model="form[c.key]"
-                        :aria-label="c.label"
-                        @click.stop
-                      />
-                      <input v-else v-model="form[c.key]" :aria-label="c.label" @click.stop />
-                    </template>
-                    <template v-else>{{ text(a.attributes[c.key]) }}</template>
-                  </td>
-                </tr>
-              </TransitionGroup>
-            </table>
+          <div class="simple-list-scroll">
+            <ModelPdsList :rows="marketListRows" empty-text="当前条件下没有分类节点。" @select="selectMarketRow" />
           </div>
-          <div v-if="!list.length" class="list-empty">当前条件下没有分类节点。</div>
           <Pagination
             :page="page"
             :page-size="size"
             :total="list.length"
             @update:page="page = $event"
-            @update:page-size="
-              size = $event;
-              page = 1
-            "
+            @update:page-size="size = $event; page = 1"
           />
         </section>
       </div>
@@ -1873,9 +1906,7 @@ if (!selected.value) selected.value = defaultSelection()
           <template v-if="cpcDrawable">
             <label class="cpc-root-select">
               <span>分类</span>
-              <select :value="cpcRootKey" aria-label="选择 CPC 根分类" @change="selectCpcRoot">
-                <option v-for="root in roots" :key="root.id" :value="String(root.id)">{{ root.name }}</option>
-              </select>
+              <ModelSelect :model-value="cpcRootKey" :options="cpcRootOptions" aria-label="选择 CPC 根分类" @change="selectCpcRoot" />
             </label>
             <label class="search cpc-search">
               <Search :size="15" aria-hidden="true" />
@@ -2224,9 +2255,7 @@ if (!selected.value) selected.value = defaultSelection()
           <span class="cpc-spacer"></span>
           <label class="cpc-root-select is-full">
             <span>分类</span>
-            <select :value="cpcRootKey" aria-label="选择 CPC 根分类" @change="selectCpcRoot">
-              <option v-for="root in roots" :key="root.id" :value="String(root.id)">{{ root.name }}</option>
-            </select>
+            <ModelSelect :model-value="cpcRootKey" :options="cpcRootOptions" aria-label="选择 CPC 根分类" @change="selectCpcRoot" />
           </label>
           <div class="cpc-zoom" role="group" aria-label="缩放控制" title="缩放画布（支持鼠标滚轮与触摸板双指捏合）">
             <button type="button" class="cz-btn" title="缩小" aria-label="缩小" @click="fsZoomBy(-0.1)">
@@ -2335,6 +2364,7 @@ if (!selected.value) selected.value = defaultSelection()
     <el-dialog v-model="templates" title="选择已发布模板" width="min(960px,95vw)">
       <BusinessLibrary v-if="templates" :graph="graph" :editor="editor" :scenario="false" :picker="types" />
     </el-dialog>
+    <ModelRowPreview v-if="previewRow" :row="previewRow" @close="previewRow = null" @go="goMarketPreview" />
   </div>
 </template>
 
@@ -2351,7 +2381,7 @@ if (!selected.value) selected.value = defaultSelection()
 /* ---------- 树形目录 ---------- */
 .market-layout {
   display: grid;
-  grid-template-columns: clamp(300px, 28%, 400px) minmax(0, 1fr);
+  grid-template-columns: clamp(260px, 23%, 340px) minmax(0, 1fr);
   gap: 14px;
   align-items: start;
   min-width: 0;
@@ -2550,7 +2580,7 @@ if (!selected.value) selected.value = defaultSelection()
   font-size: 12px;
   white-space: nowrap;
 }
-.cpc-root-select select {
+.cpc-root-select :deep(.model-select-trigger) {
   height: 30px;
   min-width: 82px;
   padding: 0 24px 0 8px;
@@ -2561,7 +2591,7 @@ if (!selected.value) selected.value = defaultSelection()
   font-size: 12px;
   cursor: pointer;
 }
-.cpc-root-select select:focus-visible {
+.cpc-root-select :deep(.model-select-trigger):focus-visible {
   outline: 2px solid rgba(79, 123, 181, 0.35);
   outline-offset: 1px;
 }

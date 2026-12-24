@@ -6,6 +6,11 @@ import { api, download, errorText, type Asset, type GraphData } from './api'
 import BusinessMap from './BusinessMap.vue'
 import EntityErSource from './EntityErSource.vue'
 import ModelBar from './ModelBar.vue'
+import ModelPdsList, { type PdsListRow } from './ModelPdsList.vue'
+import ModelSelect from './ModelSelect.vue'
+import ModelSearchWindow from './ModelSearchWindow.vue'
+import ModelRowPreview from './ModelRowPreview.vue'
+import { PDS_SEARCH_FIELDS, matchesModelSearch, type SearchCondition } from './modelSearch'
 import Pagination from './Pagination.vue'
 import { saveJson } from './businessModel'
 import { label } from './ui'
@@ -48,6 +53,10 @@ const detailError = ref('')
 const relationsLoading = ref(false)
 const relationsError = ref('')
 const query = ref('')
+const searchConditions = ref<SearchCondition[]>([])
+const previewRow = ref<PdsListRow | null>(null)
+const entityObjectFilter = ref('')
+const entityCoreFilter = ref('')
 const page = ref(1)
 const pageSize = ref(24)
 const selectedId = ref('')
@@ -146,25 +155,64 @@ function entitySubjectColor(entity: Asset | null | undefined): string {
 }
 
 const normalizedQuery = computed(() => query.value.trim().toLowerCase())
+const entityObjectOptions = computed(() => [...new Set(entities.value
+  .map((entity) => attr(entity, 'businessObject') || UNASSIGNED_OBJECT))]
+  .sort((a, b) => String(a).localeCompare(String(b), 'zh-CN')))
+const entityObjectFilterOptions = computed(() => [
+  { value: '', label: '全部业务对象' },
+  ...entityObjectOptions.value.map((name) => ({ value: name, label: name })),
+])
+const entityCoreFilterOptions = [
+  { value: '', label: '全部实体' },
+  { value: 'core', label: '核心实体' },
+  { value: 'normal', label: '非核心实体' },
+]
+const fieldFilteredEntities = computed(() => entities.value.filter((entity) =>
+  (!entityObjectFilter.value || (attr(entity, 'businessObject') || UNASSIGNED_OBJECT) === entityObjectFilter.value)
+  && (!entityCoreFilter.value
+    || (entityCoreFilter.value === 'core' ? isCoreEntity(entity) : !isCoreEntity(entity)))))
 const searchResults = computed(() => {
   const keyword = normalizedQuery.value
   if (!keyword) return []
-  return entities.value.filter((entity) =>
+  return fieldFilteredEntities.value.filter((entity) =>
     [entity.name, entity.code, attr(entity, 'businessObject')].some((value) => String(value || '').toLowerCase().includes(keyword)),
   ).sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh-CN') || String(a.code).localeCompare(String(b.code)))
 })
 const searchResultsShown = computed(() => searchResults.value.slice(0, 60))
 
+function entitySearchValues(entity: Asset) {
+  return {
+    ...entity.attributes, code: entity.code, name: entity.name, purpose: entityPurpose(entity),
+    definition: attr(entity, 'definition') || attr(entity, 'description') || '', scope: attr(entity, 'scope') || '', levelLabel: '实体',
+  }
+}
+const searchedEntities = computed(() => fieldFilteredEntities.value.filter((entity) =>
+  matchesModelSearch(entitySearchValues(entity), query.value, searchConditions.value)))
 const sortedEntities = computed(() =>
-  [...(normalizedQuery.value ? searchResults.value : entities.value)]
+  [...searchedEntities.value]
     .sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh-CN') || String(a.code).localeCompare(String(b.code))),
 )
 const pagedEntities = computed(() =>
   sortedEntities.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value),
 )
+const entityListRows = computed<PdsListRow[]>(() => pagedEntities.value.map((entity) => ({
+  id: String(entity.id), code: entity.code, name: entity.name, level: '实体', purpose: entityPurpose(entity),
+  definition: attr(entity, 'definition') || attr(entity, 'description') || '',
+  scope: attr(entity, 'scope') || '',
+})))
+function selectEntityRow(row: PdsListRow) {
+  previewRow.value = row
+}
+function goEntityPreview() {
+  const row = previewRow.value
+  if (!row) return
+  previewRow.value = null
+  const entity = entities.value.find((item) => String(item.id) === row.id)
+  if (entity) selectEntity(entity)
+}
 const coreCount = computed(() => entities.value.filter(isCoreEntity).length)
 
-watch([normalizedQuery, pageSize], () => { page.value = 1 })
+watch([normalizedQuery, pageSize, entityObjectFilter, entityCoreFilter, searchConditions], () => { page.value = 1 })
 watch(() => sortedEntities.value.length, (total) => {
   if (page.value > Math.max(1, Math.ceil(total / pageSize.value))) page.value = Math.max(1, Math.ceil(total / pageSize.value))
 })
@@ -310,7 +358,16 @@ function backToList() {
 
 function showAllEntities() {
   clearQuery()
-  if (props.view === 'ledger') backToList()
+  searchConditions.value = []
+  entityObjectFilter.value = ''
+  entityCoreFilter.value = ''
+  if (props.view === 'ledger') {
+    backToList()
+  } else {
+    const next: Record<string, any> = { ...route.query, view: 'ledger' }
+    delete next.asset
+    void router.replace({ query: next })
+  }
 }
 
 function goRelations() {
@@ -659,11 +716,6 @@ onBeforeUnmount(() => {
             <p v-if="!searchResults.length" class="em-side-empty">未找到匹配的实体</p>
           </template>
           <template v-else>
-            <button type="button" class="em-dir-root" :class="{ 'is-active': !selectedEntity }" @click="showAllEntities">
-              <Layers3 :size="15" aria-hidden="true" />
-              <span>全部实体</span>
-              <b>{{ entities.length }}</b>
-            </button>
             <div v-for="subject in subjectGroups" :key="subject.name" class="em-dir-subject-group">
               <button
                 type="button"
@@ -796,8 +848,8 @@ onBeforeUnmount(() => {
 
         <template v-else-if="selectedEntity">
           <div class="em-backrow">
-            <button type="button" class="em-back" @click="backToList">
-              <ArrowLeft :size="14" aria-hidden="true" />返回实体列表
+            <button type="button" class="em-back" @click="showAllEntities">
+              <ArrowLeft :size="14" aria-hidden="true" />返回列表
             </button>
           </div>
           <article class="em-detail panel">
@@ -879,21 +931,15 @@ onBeforeUnmount(() => {
                 <button type="button" aria-label="清空搜索" @click="clearQuery"><X :size="12" aria-hidden="true" /></button>
               </span>
             </header>
-            <div v-if="pagedEntities.length" class="em-grid">
-              <button v-for="entity in pagedEntities" :key="entity.id" type="button" class="em-card" @click="selectEntity(entity)">
-                <span class="em-card-top">
-                  <span class="em-object-chip" :style="{ '--em-dot': entitySubjectColor(entity) }"><i></i>{{ entityGroup(entity)?.name || UNASSIGNED_OBJECT }}</span>
-                  <span v-if="isCoreEntity(entity)" class="em-card-core">核心</span>
-                </span>
-                <strong>{{ entity.name }}</strong>
-                <p>{{ entityPurpose(entity) }}</p>
-                <span class="em-card-foot">
-                  <code>{{ entity.code }}</code>
-                  <span class="em-card-link">查看 →</span>
-                </span>
-              </button>
+            <ModelSearchWindow v-model="query" v-model:conditions="searchConditions" :fields="PDS_SEARCH_FIELDS" placeholder="日常检索：实体编号、名称、PDS或业务对象" />
+            <div class="filter em-list-filters">
+              <ModelSelect v-model="entityObjectFilter" class="model-filter-select" :options="entityObjectFilterOptions" aria-label="按业务对象筛选" />
+              <ModelSelect v-model="entityCoreFilter" class="model-filter-select" :options="entityCoreFilterOptions" aria-label="按核心实体筛选" />
+              <span class="em-list-count">{{ sortedEntities.length }} 个实体</span>
             </div>
-            <p v-else class="em-empty">未找到匹配的实体</p>
+            <div class="simple-list-scroll">
+              <ModelPdsList :rows="entityListRows" empty-text="未找到匹配的实体" @select="selectEntityRow" />
+            </div>
             <div v-if="sortedEntities.length > pageSize" class="em-pagination">
               <Pagination v-model:page="page" v-model:page-size="pageSize" :total="sortedEntities.length" :sizes="[12, 24, 36, 48]" />
             </div>
@@ -912,6 +958,7 @@ onBeforeUnmount(() => {
       :relations="true"
       tools-only
     />
+    <ModelRowPreview v-if="previewRow" :row="previewRow" @close="previewRow = null" @go="goEntityPreview" />
   </div>
 </template>
 
@@ -934,7 +981,7 @@ onBeforeUnmount(() => {
 .em-loading-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .em-loading-grid i { display: block; height: 108px; border-radius: 10px; background: linear-gradient(90deg, #eef2f7 25%, #f8fafc 37%, #eef2f7 63%); background-size: 400% 100%; animation: em-shimmer 1.5s ease infinite; }
 .em-load-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.em-layout { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 14px; align-items: start; min-width: 0; }
+.em-layout { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 14px; align-items: start; min-width: 0; }
 .em-side { display: flex; flex-direction: column; position: sticky; top: 72px; max-height: calc(100vh - 86px); overflow: hidden; min-width: 0; }
 .em-side-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 3px 8px; padding: 13px 14px 8px; }
 .em-side-head strong { font-size: 13.5px; color: #27394d; }

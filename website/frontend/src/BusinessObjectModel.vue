@@ -4,6 +4,11 @@ import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Download, Layers3, Li
 import { ApiError, api, errorText, loadGraph, type Asset, type Edge, type GraphData } from './api'
 import BusinessMap from './BusinessMap.vue'
 import ModelBar from './ModelBar.vue'
+import ModelPdsList, { type PdsListRow } from './ModelPdsList.vue'
+import ModelSelect from './ModelSelect.vue'
+import ModelSearchWindow from './ModelSearchWindow.vue'
+import ModelRowPreview from './ModelRowPreview.vue'
+import { PDS_SEARCH_FIELDS, matchesModelSearch, type SearchCondition, type SearchField } from './modelSearch'
 import Pagination from './Pagination.vue'
 import { saveJson } from './businessModel'
 import {
@@ -56,6 +61,11 @@ const activeTopic = ref('')
 const expandedTopics = ref<string[]>([])
 const selectedId = ref('')
 const query = ref('')
+const listQuery = ref('')
+const searchConditions = ref<SearchCondition[]>([])
+const previewRow = ref<PdsListRow | null>(null)
+const boTopicFilter = ref('')
+const boActionFilter = ref('')
 const treemapMetric = ref<TreemapMetric>('objects')
 const topicPage = ref(1)
 const topicPageSize = ref(24)
@@ -103,6 +113,43 @@ const topics = computed(() => atlas.value.topics)
 const topicByName = computed(() => new Map(topics.value.map((topic) => [topic.name, topic])))
 const activeTopicData = computed(() => topicByName.value.get(activeTopic.value) || null)
 const selectedObject = computed(() => objects.value.find((object) => String(object.id) === selectedId.value) || null)
+const allObjectsSorted = computed(() => [...objects.value]
+  .sort((a, b) => entityCountOf(atlas.value, b.id) - entityCountOf(atlas.value, a.id)
+    || String(a.name).localeCompare(String(b.name), 'zh-CN')))
+const boTopicFilterOptions = computed(() => topics.value.map((topic) => topic.name).sort((a, b) => a.localeCompare(b, 'zh-CN')))
+const boActionOptions = computed(() => [...new Set(objects.value.map((object) => objectAction(object)).filter(Boolean))]
+  .sort((a, b) => a.localeCompare(b, 'zh-CN')))
+const boTopicFilterSelectOptions = computed(() => [
+  { value: '', label: '全部主题' },
+  ...boTopicFilterOptions.value.map((name) => ({ value: name, label: name })),
+])
+const boActionFilterSelectOptions = computed(() => [
+  { value: '', label: '全部操作标记' },
+  ...boActionOptions.value.map((name) => ({ value: name, label: name })),
+])
+const boSearchFields: SearchField[] = [
+  ...PDS_SEARCH_FIELDS,
+  { key: 'subject', label: '主题' },
+  { key: 'action', label: '操作标记' },
+]
+function objectSearchValues(object: Asset) {
+  return {
+    ...object.attributes, code: object.code, name: object.name, levelLabel: '对象',
+    subject: objectSubject(object), action: objectAction(object),
+  }
+}
+const filteredAllObjects = computed(() => allObjectsSorted.value.filter((object) =>
+  (!boTopicFilter.value || objectSubject(object) === boTopicFilter.value)
+  && (!boActionFilter.value || objectAction(object) === boActionFilter.value)
+  && matchesModelSearch(objectSearchValues(object), listQuery.value, searchConditions.value)))
+const pagedAllObjects = computed(() => {
+  const start = (topicPage.value - 1) * topicPageSize.value
+  return filteredAllObjects.value.slice(start, start + topicPageSize.value)
+})
+const allObjectListRows = computed<PdsListRow[]>(() => pagedAllObjects.value.map((object) => ({
+  id: String(object.id), code: object.code, name: object.name, level: '对象',
+  purpose: attr(object, 'purpose'), definition: attr(object, 'definition'), scope: attr(object, 'scope'),
+})))
 const selectedTopicName = computed(() => (selectedObject.value ? objectSubject(selectedObject.value) : ''))
 const selectedEntities = computed(() => {
   const object = selectedObject.value
@@ -116,11 +163,28 @@ const pagedSelectedEntities = computed(() => {
   const start = (entityPage.value - 1) * entityPageSize.value
   return selectedEntitiesByName.value.slice(start, start + entityPageSize.value)
 })
+const filteredTopicObjects = computed(() => (activeTopicData.value?.objectsByName || [])
+  .filter((object) => (!boActionFilter.value || objectAction(object) === boActionFilter.value)
+    && matchesModelSearch(objectSearchValues(object), listQuery.value, searchConditions.value)))
 const pagedTopicObjects = computed(() => {
-  const list = activeTopicData.value?.objectsByName || []
+  const list = filteredTopicObjects.value
   const start = (topicPage.value - 1) * topicPageSize.value
   return list.slice(start, start + topicPageSize.value)
 })
+const topicObjectListRows = computed<PdsListRow[]>(() => pagedTopicObjects.value.map((object) => ({
+  id: String(object.id), code: object.code, name: object.name, level: '对象',
+  purpose: attr(object, 'purpose'), definition: attr(object, 'definition'), scope: attr(object, 'scope'),
+})))
+function selectObjectRow(row: PdsListRow) {
+  previewRow.value = row
+}
+function goObjectPreview() {
+  const row = previewRow.value
+  if (!row) return
+  previewRow.value = null
+  const object = objects.value.find((item) => String(item.id) === row.id)
+  if (object) openObject(object)
+}
 const topicPreviewData = computed(() => topicByName.value.get(topicPreviewName.value) || null)
 const topicPreviewTopObjects = computed(() => {
   const topic = topicPreviewData.value
@@ -251,6 +315,10 @@ function openAll() {
   activeTopic.value = ''
   selectedId.value = ''
   query.value = ''
+  listQuery.value = ''
+  searchConditions.value = []
+  boTopicFilter.value = ''
+  boActionFilter.value = ''
   topicPage.value = 1
   topicPreviewOpen.value = false
 }
@@ -259,6 +327,9 @@ function openTopic(name: string) {
   activeTopic.value = name
   selectedId.value = ''
   query.value = ''
+  listQuery.value = ''
+  searchConditions.value = []
+  boActionFilter.value = ''
   topicPage.value = 1
   topicPreviewOpen.value = false
   expandTopic(name)
@@ -285,12 +356,8 @@ function collapseAllTopics() {
 }
 
 function onDirectoryTopicClick(name: string) {
-  if (activeTopic.value === name) {
-    if (isTopicExpanded(name)) collapseTopic(name)
-    else expandTopic(name)
-    return
-  }
-  openTopic(name)
+  if (isTopicExpanded(name)) collapseTopic(name)
+  else expandTopic(name)
 }
 
 function openTopicPreview(name: string) {
@@ -523,6 +590,7 @@ function retryLoad() {
 
 watch(selectedId, () => { entityPage.value = 1 })
 watch(activeTopic, () => { topicPage.value = 1 })
+watch([boTopicFilter, boActionFilter, listQuery, searchConditions], () => { topicPage.value = 1 })
 
 onMounted(() => { void loadAtlas() })
 onBeforeUnmount(() => {
@@ -637,11 +705,6 @@ watch(
             <p v-if="!searchResults.length" class="bo-side-empty">未找到匹配的业务对象</p>
           </template>
           <template v-else>
-            <button type="button" class="bo-dir-all" :class="{ 'is-active': !activeTopic && !selectedObject }" @click="openAll">
-              <Layers3 :size="15" aria-hidden="true" />
-              <span>全部主题</span>
-              <b>{{ objects.length }}</b>
-            </button>
             <div v-for="topic in topics" :key="topic.name" class="bo-dir-group">
               <button
                 type="button"
@@ -682,7 +745,7 @@ watch(
         <template v-if="selectedObject">
           <div class="bo-backrow">
             <button type="button" class="bo-back" @click="backFromDetail">
-              <ArrowLeft :size="14" aria-hidden="true" />{{ activeTopic ? `返回「${activeTopic}」` : '返回主题全景' }}
+            <ArrowLeft :size="14" aria-hidden="true" />返回列表
             </button>
           </div>
           <article class="bo-detail panel" :style="topicStyle(selectedTopicName)">
@@ -784,7 +847,7 @@ watch(
         <!-- 主题下的对象清单 -->
         <template v-else-if="activeTopicData">
           <div class="bo-backrow">
-            <button type="button" class="bo-back" @click="openAll"><ArrowLeft :size="14" aria-hidden="true" />返回主题全景</button>
+            <button type="button" class="bo-back" @click="openAll"><ArrowLeft :size="14" aria-hidden="true" />返回全量列表</button>
           </div>
           <header class="bo-topic-hero" :style="topicStyle(activeTopicData.name)">
             <div class="bo-topic-hero-main">
@@ -796,122 +859,52 @@ watch(
               <div><b>{{ entitiesReady ? topicAverage(activeTopicData) : '…' }}</b><span>平均每个对象</span></div>
             </div>
           </header>
-          <section class="bo-topic-list panel" aria-label="主题下的业务对象">
-            <Transition name="bo-page" mode="out-in">
-              <div :key="`${activeTopicData.name}:${topicPage}:${topicPageSize}`" class="bo-object-grid">
-                <button
-                  v-for="object in pagedTopicObjects"
-                  :key="object.id"
-                  type="button"
-                  class="bo-object-card"
-                  :style="topicStyle(activeTopicData.name)"
-                  @click="openObject(object)"
-                >
-                  <span class="bo-obj-card-top">
-                    <span class="bo-action-badge" :class="actionClass(objectAction(object))">{{ objectAction(object) }}</span>
-                  </span>
-                  <h3>{{ object.name }}</h3>
-                  <p>{{ attr(object, 'purpose') || '源清单未填写目的' }}</p>
-                  <span class="bo-obj-card-foot">
-                    <span class="bo-obj-entities"><Layers3 :size="13" aria-hidden="true" />{{ entitiesReady ? `${entityCountOf(atlas, object.id)} 个关联实体` : '实体关联加载中…' }}</span>
-                    <span class="bo-obj-link">查看 →</span>
-                  </span>
-                </button>
-              </div>
-            </Transition>
-            <div v-if="activeTopicData.objects.length > topicPageSize" class="bo-pagination">
+          <section class="panel bo-pds-panel" aria-label="主题下的业务对象">
+            <ModelSearchWindow v-model="listQuery" v-model:conditions="searchConditions" :fields="boSearchFields" placeholder="日常检索：业务对象编号、名称、PDS、主题或操作标记" />
+            <div class="filter bo-list-filters">
+              <ModelSelect v-model="boActionFilter" class="model-filter-select" :options="boActionFilterSelectOptions" aria-label="按操作标记筛选" />
+              <span class="list-count">{{ filteredTopicObjects.length }} 个业务对象</span>
+            </div>
+            <div class="simple-list-scroll">
+              <ModelPdsList :rows="topicObjectListRows" empty-text="当前条件下没有业务对象。" @select="selectObjectRow" />
+            </div>
+            <div v-if="filteredTopicObjects.length > topicPageSize" class="bo-pagination">
               <Pagination
                 v-model:page="topicPage"
                 v-model:page-size="topicPageSize"
-                :total="activeTopicData.objects.length"
+                :total="filteredTopicObjects.length"
                 :sizes="[12, 24, 36, 48]"
               />
             </div>
           </section>
         </template>
 
-        <!-- 主题全景 -->
+        <!-- 业务对象全量列表 -->
         <template v-else>
-          <section class="bo-card bo-bento-card" aria-labelledby="bo-treemap-title">
-            <header class="bo-card-head">
+          <section class="panel bo-pds-panel bo-all-list" aria-label="业务对象全量列表">
+            <header class="bo-list-head">
               <div>
-                <h3 id="bo-treemap-title">主题版图</h3>
-              </div>
-              <div class="segmented bo-metric-switch" role="group" aria-label="主题版图数据口径">
-                <button type="button" :aria-pressed="treemapMetric === 'objects'" @click="treemapMetric = 'objects'">按对象数</button>
-                <button
-                  type="button"
-                  :aria-pressed="treemapMetric === 'entities'"
-                  :disabled="!entitiesReady"
-                  :title="entitiesReady ? '切换为按关联实体数显示' : '实体关联数据加载中'"
-                  @click="treemapMetric = 'entities'"
-                >按实体数</button>
+                <h2>业务对象清单</h2>
+                <span>{{ filteredAllObjects.length }} 个业务对象</span>
               </div>
             </header>
-            <div class="bo-topic-map" role="group" aria-label="业务对象主题版图">
-                <button
-                  v-for="item in topicBento"
-                  :key="item.topic.name"
-                  type="button"
-                  class="bo-tm-cell"
-                  :class="item.tier"
-                  :style="bentoStyle(item)"
-                  :title="bentoTitle(item.topic)"
-                  @click="requestTopic(item.topic.name)"
-                >
-                  <span class="bo-tm-name">{{ item.topic.name }}</span>
-                  <Transition name="bo-metric-text" mode="out-in">
-                    <span :key="`${treemapMetric}-${entitiesReady}`" class="bo-tm-metric">
-                      <span class="bo-tm-count"><b>{{ bentoPrimaryCount(item.topic) }}</b><span>{{ bentoPrimaryUnit() }}</span></span>
-                      <span class="bo-tm-sub">{{ entitiesReady ? bentoSecondary(item.topic) : '实体关联加载中…' }}</span>
-                    </span>
-                  </Transition>
-                  <span class="bo-tm-arrow">进入主题 →</span>
-                </button>
+            <ModelSearchWindow v-model="listQuery" v-model:conditions="searchConditions" :fields="boSearchFields" placeholder="日常检索：业务对象编号、名称、PDS、主题或操作标记" />
+            <div class="filter bo-list-filters">
+              <ModelSelect v-model="boTopicFilter" class="model-filter-select" :options="boTopicFilterSelectOptions" aria-label="按主题筛选" />
+              <ModelSelect v-model="boActionFilter" class="model-filter-select" :options="boActionFilterSelectOptions" aria-label="按操作标记筛选" />
+            </div>
+            <div class="simple-list-scroll">
+              <ModelPdsList :rows="allObjectListRows" empty-text="当前条件下没有业务对象。" @select="selectObjectRow" />
+            </div>
+            <div v-if="filteredAllObjects.length > topicPageSize" class="bo-pagination">
+              <Pagination
+                v-model:page="topicPage"
+                v-model:page-size="topicPageSize"
+                :total="filteredAllObjects.length"
+                :sizes="[12, 24, 36, 48]"
+              />
             </div>
           </section>
-
-          <div class="bo-overview-cols">
-            <section class="bo-card bo-rank-card" aria-labelledby="bo-rank-title">
-              <header class="bo-card-head">
-                <div>
-                  <h3 id="bo-rank-title">实体关联 Top 10</h3>
-                </div>
-              </header>
-              <div v-if="!entitiesReady" class="bo-rank-loading" role="status" aria-live="polite">
-                <div v-for="n in 6" :key="n" class="bo-rank-skeleton-row" aria-hidden="true"><i></i><span></span><em></em><b></b></div>
-                <p>{{ entityError ? `实体关联加载失败：${entityError}` : '实体关联加载中…' }}
-                  <button v-if="entityError" type="button" class="link" @click="retryLoad">重试</button>
-                </p>
-              </div>
-              <div v-else class="bo-rank-list">
-                <button v-for="(object, index) in topObjects" :key="object.id" type="button" class="bo-rank-item" @click="openObject(object)">
-                  <span class="bo-rank-index" :class="{ 'is-top': index < 3 }">{{ index + 1 }}</span>
-                  <span class="bo-rank-info">
-                    <span class="bo-rank-name">{{ object.name }}</span>
-                    <span class="bo-rank-topic" :style="topicStyle(objectSubject(object))">{{ objectSubject(object) }}</span>
-                  </span>
-                  <span class="bo-rank-bar" aria-hidden="true"><i :style="{ width: barWidth(object), background: toneOf(objectSubject(object)).main }"></i></span>
-                  <b class="bo-rank-count">{{ entityCountOf(atlas, object.id) }}</b>
-                </button>
-              </div>
-            </section>
-
-            <section class="bo-card bo-action-card" aria-labelledby="bo-action-title">
-              <header class="bo-card-head">
-                <div>
-                  <h3 id="bo-action-title">操作标记</h3>
-                </div>
-              </header>
-              <div class="bo-action-grid">
-                <div v-for="item in activeActions" :key="item.name" class="bo-action-stat" :class="actionClass(item.name)">
-                  <strong>{{ item.count }}</strong>
-                  <span>{{ item.name }}</span>
-                  <small>{{ actionPercent(item.count) }}</small>
-                </div>
-              </div>
-            </section>
-          </div>
         </template>
           </div>
         </Transition>
@@ -927,6 +920,7 @@ watch(
         :relations="false"
         tools-only
       />
+      <ModelRowPreview v-if="previewRow" :row="previewRow" @close="previewRow = null" @go="goObjectPreview" />
     </template>
 
     <el-drawer
@@ -1023,7 +1017,7 @@ watch(
 .bo-source-note svg { flex: none; }
 .bo-history-tag { padding: 1px 7px; border-radius: 999px; background: #fff7e6; color: #9a6a1c; font-size: 11px; }
 
-.bo-layout { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 14px; align-items: start; min-width: 0; }
+.bo-layout { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 14px; align-items: start; min-width: 0; }
 .bo-side { position: sticky; top: 72px; max-height: calc(100vh - 86px); overflow: hidden; min-width: 0; }
 .bo-side-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 3px 8px; padding: 13px 14px 8px; }
 .bo-side-head strong { font-size: 13.5px; color: #27394d; }
@@ -1161,6 +1155,25 @@ watch(
 .bo-topic-stats b { color: #263a50; font-size: 22px; line-height: 1.3; font-variant-numeric: tabular-nums; }
 .bo-topic-stats span { color: #8290a1; font-size: 10.5px; }
 .bo-topic-list { padding: 12px 14px 5px; background: #fff; }
+.bo-all-list { padding-top: 0; }
+.bo-list-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 2px 12px;
+  border-bottom: 1px solid #edf1f5;
+}
+.bo-list-head > div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.bo-list-head h2 { margin: 0; color: #243448; font-size: 18px; line-height: 1.4; }
+.bo-list-head span { color: #8593a5; font-size: 11.5px; }
+.bo-pds-panel { overflow: hidden; }
+.bo-list-filters { padding: 10px 12px; gap: 8px; }
+.bo-list-filters .list-count { margin-left: auto; color: #8593a5; font-size: 12px; font-variant-numeric: tabular-nums; }
 .bo-topic-list .bo-object-grid { padding: 2px; }
 .bo-object-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; min-width: 0; }
 .bo-object-card { display: flex; flex-direction: column; align-items: flex-start; gap: 7px; min-width: 0; padding: 12px 13px 11px; border: 1px solid #e2e9f1; border-radius: 9px; background: #fff; font: inherit; text-align: left; cursor: pointer; transition: border-color 0.18s ease, box-shadow 0.2s ease, transform 0.2s cubic-bezier(0.22, 0.61, 0.36, 1); }
