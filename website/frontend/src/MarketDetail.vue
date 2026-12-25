@@ -132,7 +132,6 @@ function copyCode() {
         <div class="d-card-head">
           <span class="d-ico ico-purpose"><Target :size="13" aria-hidden="true" /></span>
           <span class="d-label">业务目的</span>
-          <span class="d-en">PURPOSE</span>
         </div>
         <p class="d-text">{{ purpose }}</p>
       </article>
@@ -141,7 +140,6 @@ function copyCode() {
           <div class="d-card-head">
             <span class="d-ico ico-def"><BookOpen :size="13" aria-hidden="true" /></span>
             <span class="d-label">业务定义</span>
-            <span class="d-en">DEFINITION</span>
           </div>
           <p class="d-text">{{ definition }}</p>
         </article>
@@ -149,7 +147,6 @@ function copyCode() {
           <div class="d-card-head">
             <span class="d-ico ico-scope"><ShieldCheck :size="13" aria-hidden="true" /></span>
             <span class="d-label">适用范围</span>
-            <span class="d-en">SCOPE</span>
           </div>
           <p class="d-text">{{ scopeText }}</p>
         </article>
@@ -159,7 +156,6 @@ function copyCode() {
     <section class="d-block">
       <div class="d-block-head">
         <h4>分类关系</h4>
-        <span class="d-block-sub">上下级层级 · 支持点击跳转</span>
       </div>
       <div class="rel-label">上级分类</div>
       <button v-if="parent" type="button" class="rel-parent" @click="emit('select', parent)">
@@ -168,7 +164,6 @@ function copyCode() {
           <span class="rp-name">{{ parent.name }}</span>
           <span class="rp-meta">{{ parent.code }} · L{{ parentLevel }} {{ marketLevelName(parentLevel) }}</span>
         </span>
-        <span class="rp-go">查看 ›</span>
       </button>
       <div v-else class="rel-none">顶层根节点，无上级分类</div>
       <div class="rel-label rel-label-gap">直接下级 <span class="cnt">{{ children.length }}</span></div>
@@ -184,9 +179,6 @@ function copyCode() {
       <div v-else class="rel-none">末级分类，暂无下级节点</div>
     </section>
 
-    <p class="d-note">
-      口径说明：业务目的、业务定义、适用范围均取自市场模型资产属性原始值（purpose / definition / scope），未作改写；上级与下级关系依据资产「上级分类编码 / 上级分类名称」及隶属关系（PART_OF）解析；客户、渠道、合作方三类维度复用同一套展示逻辑。
-    </p>
   </article>
 </template>
 

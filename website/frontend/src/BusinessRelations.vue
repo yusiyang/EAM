@@ -172,7 +172,6 @@ function exportDiagram(pdf: boolean) {
       <ErEditor v-model="model" :readonly="!editor" />
     </details>
   </section>
-  <p v-else class="muted">从目录选择业务对象或实体，查看并维护关联。</p>
 </template>
 <style scoped>
 fieldset {

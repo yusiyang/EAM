@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, ChevronDown, ChevronRight, Download, Layers3, ListTree, Network, Pencil, Plus, Printer, Search, Trash2, Upload, X } from 'lucide-vue-next'
 import { api, download, errorText, type Asset, type GraphData } from './api'
 import BusinessMap from './BusinessMap.vue'
+import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import EntityErSource from './EntityErSource.vue'
 import ModelBar from './ModelBar.vue'
 import ModelPdsList, { type PdsListRow } from './ModelPdsList.vue'
@@ -14,7 +15,10 @@ import { PDS_SEARCH_FIELDS, matchesModelSearch, type SearchCondition } from './m
 import Pagination from './Pagination.vue'
 import { saveJson } from './businessModel'
 import { label } from './ui'
-import { fetchEntityRelations, fetchEntityWorkspace, type EntityObjectRef, type EntityRelationEdge, type EntityWorkspace } from './entityModel'
+import {
+  clearEntityModelCache, fetchEntityDomainDirectory, fetchEntityRelations, fetchEntityWorkspace,
+  type EntityDomainDirectory, type EntityObjectRef, type EntityRelationEdge, type EntityWorkspace,
+} from './entityModel'
 
 const props = withDefaults(defineProps<{
   view?: 'ledger' | 'relations'
@@ -33,6 +37,8 @@ const route = useRoute()
 const router = useRouter()
 const UNASSIGNED_OBJECT = '未归属业务对象'
 const UNASSIGNED_SUBJECT = '未归属'
+const UNASSIGNED_DOMAIN_KEY = '__unassigned_entity_domain__'
+type EntityDirectoryMode = 'data' | 'business'
 const SUBJECT_COLORS: Record<string, string> = {
   事件: '#b4612c', 资源项: '#287c6d', 业务方向: '#37679f', 协议: '#7057a6', 参与人: '#a44f6b',
   产品: '#9b761f', 账户: '#267b96', 介质: '#5d6d82', 渠道: '#906237',
@@ -62,7 +68,14 @@ const pageSize = ref(24)
 const selectedId = ref('')
 const expandedSubjects = ref<string[]>([])
 const expandedObjects = ref<string[]>([])
+const directoryMode = ref<EntityDirectoryMode>('data')
+const expandedDomains = ref<string[]>([])
+const selectedDirectoryLeafId = ref('')
+const domainDirectory = shallowRef<EntityDomainDirectory | null>(null)
+const domainDirectoryBusy = ref(false)
+const domainDirectoryError = ref('')
 const toolsRef = ref<InstanceType<typeof BusinessMap> | null>(null)
+const entityTree = ref<InstanceType<typeof DirectoryTree> | null>(null)
 const diagram = ref<SVGSVGElement | null>(null)
 
 let loadSequence = 0
@@ -71,6 +84,8 @@ let loadAbort: AbortController | undefined
 let relationAbort: AbortController | undefined
 let detailSequence = 0
 let detailAbort: AbortController | undefined
+let domainDirectorySequence = 0
+let domainDirectoryAbort: AbortController | undefined
 const CACHE_TTL = 60_000
 let workspaceCache: { key: string; data: EntityWorkspace; savedAt: number } | null = null
 let relationCache: { key: string; data: EntityRelationEdge[]; savedAt: number } | null = null
@@ -145,6 +160,189 @@ const subjectGroups = computed(() => {
   })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-CN'))
 })
 
+interface DomainEntityGroup {
+  key: string
+  name: string
+  level: string
+  entities: Asset[]
+  count: number
+  coreCount: number
+}
+
+function entityDomainNames(entity: Asset | null | undefined): string[] {
+  if (!entity) return []
+  return domainDirectory.value?.byEntityName[entity.name] || []
+}
+
+const domainEntityGroups = computed<DomainEntityGroup[]>(() => {
+  const data = domainDirectory.value
+  if (!data) return []
+  const byDomain = new Map<string, Asset[]>()
+  for (const domain of data.domains) byDomain.set(domain.name, [])
+  const unlinked: Asset[] = []
+  for (const entity of entities.value) {
+    const domains = data.byEntityName[entity.name] || []
+    let linked = false
+    for (const name of domains) {
+      const list = byDomain.get(name)
+      if (!list) continue
+      list.push(entity)
+      linked = true
+    }
+    if (!linked) unlinked.push(entity)
+  }
+  const sorted = (list: Asset[]) => [...list].sort((a, b) =>
+    String(a.name).localeCompare(String(b.name), 'zh-CN') || String(a.code).localeCompare(String(b.code)))
+  const groups = data.domains
+    .map((domain) => {
+      const list = sorted(byDomain.get(domain.name) || [])
+      return {
+        key: domain.name,
+        name: domain.name,
+        level: domain.domainLevelName || '',
+        entities: list,
+        count: list.length,
+        coreCount: list.filter(isCoreEntity).length,
+      }
+    })
+    .filter((group) => group.count > 0)
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-CN'))
+  if (unlinked.length) {
+    const list = sorted(unlinked)
+    groups.push({
+      key: UNASSIGNED_DOMAIN_KEY,
+      name: '未归属业务领域',
+      level: '',
+      entities: list,
+      count: list.length,
+      coreCount: list.filter(isCoreEntity).length,
+    })
+  }
+  return groups
+})
+
+function entityDirectorySyntheticAsset(
+  id: string,
+  name: string,
+  kind: 'subject' | 'object' | 'domain',
+  count: number,
+  extra: Record<string, unknown> = {},
+): Asset {
+  return {
+    id, code: '', name, domain: 'BUSINESS', type: 'ENTITY_DIRECTORY', status: 'ACTIVE',
+    version: 0, orgId: '', attributes: { synthetic: true, directoryKind: kind, directoryCount: count, ...extra },
+  }
+}
+
+const entityDirRows = computed<DirRow[]>(() => {
+  const rows: DirRow[] = []
+  if (directoryMode.value === 'business') {
+    for (const group of domainEntityGroups.value) {
+      const start = rows.length
+      rows.push({
+        a: entityDirectorySyntheticAsset(
+          `em-dir:domain:${group.key}`, group.name, 'domain', group.count, { directoryLevel: group.level },
+        ),
+        depth: 0,
+        count: group.entities.length,
+        end: 0,
+      })
+      for (const entity of group.entities) {
+        rows.push({
+          a: {
+            ...entity,
+            id: `em-dir:entity:${group.key}:${entity.id}`,
+            attributes: {
+              ...entity.attributes,
+              directoryEntityId: String(entity.id),
+              directoryDomainKey: group.key,
+            },
+          },
+          depth: 1,
+          count: 0,
+          end: 0,
+        })
+      }
+      rows[start].end = rows.length
+    }
+    return rows
+  }
+  for (const subject of subjectGroups.value) {
+    const start = rows.length
+    rows.push({
+      a: entityDirectorySyntheticAsset(
+        `em-dir:subject:${subject.name}`, subject.name, 'subject', subject.count,
+        { directoryCount2: subject.groups.length },
+      ),
+      depth: 0,
+      count: subject.groups.length,
+      end: 0,
+    })
+    for (const group of subject.groups) {
+      const objectStart = rows.length
+      rows.push({
+        a: entityDirectorySyntheticAsset(
+          `em-dir:object:${subject.name}:${group.key}`, group.name, 'object', group.entities.length,
+        ),
+        depth: 1,
+        count: group.entities.length,
+        end: 0,
+      })
+      for (const entity of group.entities) rows.push({ a: entity, depth: 2, count: 0, end: 0 })
+      rows[objectStart].end = rows.length
+    }
+    rows[start].end = rows.length
+  }
+  return rows
+})
+
+function entityDirectoryAssetKind(asset: Asset): string {
+  return String(asset.attributes?.directoryKind || '')
+}
+
+function entityDirectoryMeta(asset: Asset): DirMeta {
+  const kind = entityDirectoryAssetKind(asset)
+  if (kind === 'subject') return { extra: `${asset.attributes?.directoryCount || 0} 个实体 · ${asset.attributes?.directoryCount2 || 0} 个业务对象` }
+  if (kind === 'object') return { extra: `${asset.attributes?.directoryCount || 0} 个实体` }
+  if (kind === 'domain') return { extra: `${asset.attributes?.directoryCount || 0} 个实体` }
+  const originalId = String(asset.attributes?.directoryEntityId || asset.id)
+  const entity = entityById.value.get(originalId) || asset
+  return {
+    tag: isCoreEntity(entity) ? '核心实体' : undefined,
+    code: asset.code || entity.code,
+  }
+}
+
+function entityDirectorySearchText(asset: Asset): string {
+  if (entityDirectoryAssetKind(asset)) return asset.name
+  const originalId = String(asset.attributes?.directoryEntityId || asset.id)
+  const entity = entityById.value.get(originalId) || asset
+  const values = [entity.name, entity.code, attr(entity, 'businessObject')]
+  if (directoryMode.value === 'business') values.push(...entityDomainNames(entity))
+  return values.filter(Boolean).join(' ')
+}
+
+function entityDirectoryExpandOnly(asset: Asset): boolean {
+  return Boolean(entityDirectoryAssetKind(asset))
+}
+
+const entityDirectorySelectedId = computed(() => {
+  if (directoryMode.value !== 'business' || !selectedId.value) return selectedId.value
+  if (selectedDirectoryLeafId.value) return selectedDirectoryLeafId.value
+  const leaf = entityDirRows.value.find((row) => row.a.attributes?.directoryEntityId === selectedId.value)
+  return leaf ? String(leaf.a.id) : selectedId.value
+})
+
+function onEntityDirectorySelect(asset: Asset) {
+  const originalId = String(asset.attributes?.directoryEntityId || asset.id)
+  const entity = entityById.value.get(originalId)
+  if (!entity) return
+  selectedDirectoryLeafId.value = asset.attributes?.directoryEntityId ? String(asset.id) : ''
+  selectedId.value = originalId
+  const nextQuery = { ...route.query, asset: originalId }
+  void router.replace({ query: nextQuery })
+}
+
 const groupByKey = computed(() => new Map(objectGroups.value.map((group) => [group.key, group])))
 function entityGroup(entity: Asset | null | undefined): ObjectGroup | undefined {
   if (!entity) return undefined
@@ -155,6 +353,12 @@ function entitySubjectColor(entity: Asset | null | undefined): string {
 }
 
 const normalizedQuery = computed(() => query.value.trim().toLowerCase())
+const directorySearchPlaceholder = computed(() => directoryMode.value === 'business'
+  ? '搜实体或领域'
+  : '搜实体或对象')
+const listSearchPlaceholder = computed(() => directoryMode.value === 'business'
+  ? '搜编号、名称或领域'
+  : '搜编号、名称或对象')
 const entityObjectOptions = computed(() => [...new Set(entities.value
   .map((entity) => attr(entity, 'businessObject') || UNASSIGNED_OBJECT))]
   .sort((a, b) => String(a).localeCompare(String(b), 'zh-CN')))
@@ -174,9 +378,11 @@ const fieldFilteredEntities = computed(() => entities.value.filter((entity) =>
 const searchResults = computed(() => {
   const keyword = normalizedQuery.value
   if (!keyword) return []
-  return fieldFilteredEntities.value.filter((entity) =>
-    [entity.name, entity.code, attr(entity, 'businessObject')].some((value) => String(value || '').toLowerCase().includes(keyword)),
-  ).sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh-CN') || String(a.code).localeCompare(String(b.code)))
+  return fieldFilteredEntities.value.filter((entity) => {
+    const values = [entity.name, entity.code, attr(entity, 'businessObject')]
+    if (directoryMode.value === 'business') values.push(...entityDomainNames(entity))
+    return values.some((value) => String(value || '').toLowerCase().includes(keyword))
+  }).sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh-CN') || String(a.code).localeCompare(String(b.code)))
 })
 const searchResultsShown = computed(() => searchResults.value.slice(0, 60))
 
@@ -184,6 +390,7 @@ function entitySearchValues(entity: Asset) {
   return {
     ...entity.attributes, code: entity.code, name: entity.name, purpose: entityPurpose(entity),
     definition: attr(entity, 'definition') || attr(entity, 'description') || '', scope: attr(entity, 'scope') || '', levelLabel: '实体',
+    entityDomains: directoryMode.value === 'business' ? entityDomainNames(entity).join(' ') : '',
   }
 }
 const searchedEntities = computed(() => fieldFilteredEntities.value.filter((entity) =>
@@ -231,19 +438,48 @@ function toggleObject(key: string) {
   if (isObjectExpanded(key)) expandedObjects.value = expandedObjects.value.filter((item) => item !== key)
   else expandedObjects.value = [...expandedObjects.value, key]
 }
+function isDomainExpanded(key: string): boolean {
+  return expandedDomains.value.includes(key)
+}
+function toggleDomain(key: string) {
+  if (isDomainExpanded(key)) expandedDomains.value = expandedDomains.value.filter((item) => item !== key)
+  else expandedDomains.value = [...expandedDomains.value, key]
+}
 function expandAll() {
+  if (directoryMode.value === 'business') {
+    expandedDomains.value = domainEntityGroups.value.map((group) => group.key)
+    return
+  }
   expandedSubjects.value = subjectGroups.value.map((group) => group.name)
   expandedObjects.value = objectGroups.value.map((group) => group.key)
 }
 function collapseAll() {
+  if (directoryMode.value === 'business') {
+    expandedDomains.value = []
+    return
+  }
   expandedSubjects.value = []
   expandedObjects.value = []
 }
+const hasExpandableDirectory = computed(() => directoryMode.value === 'business'
+  ? domainEntityGroups.value.some((group) => group.entities.length > 0)
+  : subjectGroups.value.some((group) => group.groups.length > 0)
+    || objectGroups.value.some((group) => group.entities.length > 0))
+const hasCollapsedDirectory = computed(() => directoryMode.value === 'business'
+  ? domainEntityGroups.value.some((group) => group.entities.length > 0 && !expandedDomains.value.includes(group.key))
+  : subjectGroups.value.some((group) => group.groups.length > 0 && !expandedSubjects.value.includes(group.name))
+    || objectGroups.value.some((group) => group.entities.length > 0 && !expandedObjects.value.includes(group.key)))
+const allDirectoryToggleLabel = computed(() => (hasCollapsedDirectory.value ? '全部展开' : '全部折叠'))
+function toggleAllDirectory() {
+  if (hasCollapsedDirectory.value) expandAll()
+  else collapseAll()
+}
 function expandPath(entity: Asset) {
-  const group = entityGroup(entity)
-  if (!group) return
-  if (!expandedSubjects.value.includes(group.subject)) expandedSubjects.value = [...expandedSubjects.value, group.subject]
-  if (!expandedObjects.value.includes(group.key)) expandedObjects.value = [...expandedObjects.value, group.key]
+  if (directoryMode.value === 'business' && !domainDirectory.value) return
+  const target = directoryMode.value === 'business'
+    ? entityDirRows.value.find((row) => row.a.attributes?.directoryEntityId === String(entity.id))?.a || entity
+    : entity
+  void nextTick(() => entityTree.value?.reveal(target))
 }
 function clearQuery() {
   query.value = ''
@@ -251,6 +487,10 @@ function clearQuery() {
 }
 
 const selectedEntity = computed(() => entityById.value.get(selectedId.value) || null)
+const entityMainStateKey = computed(() => {
+  if (props.view === 'relations') return selectedEntity.value ? `relations:${selectedEntity.value.id}` : 'relations-empty'
+  return selectedEntity.value ? `ledger-detail:${selectedEntity.value.id}` : 'ledger-list'
+})
 const selectedDetail = computed(() => details.value[selectedId.value] || null)
 const selectedRecord = computed(() => selectedDetail.value || selectedEntity.value)
 const selectedGroup = computed(() => entityGroup(selectedEntity.value))
@@ -336,6 +576,7 @@ function cacheKey(): string {
 }
 
 function selectEntity(entity: Asset) {
+  selectedDirectoryLeafId.value = ''
   selectedId.value = String(entity.id)
   expandPath(entity)
   const nextQuery = { ...route.query, asset: String(entity.id) }
@@ -460,7 +701,7 @@ async function loadWorkspace(force = false) {
   loading.value = true
   error.value = ''
   try {
-    const data = await fetchEntityWorkspace(controller.signal, props.baseline)
+    const data = await fetchEntityWorkspace(controller.signal, props.baseline, force)
     if (sequence !== loadSequence) return
     applyWorkspace(data)
     workspaceCache = { key, data, savedAt: Date.now() }
@@ -492,7 +733,7 @@ async function loadRelations(force = false) {
   relationsLoading.value = true
   relationsError.value = ''
   try {
-    const list = await fetchEntityRelations(controller.signal, props.baseline)
+    const list = await fetchEntityRelations(controller.signal, props.baseline, force)
     if (sequence !== relationSequence) return
     relations.value = list
     relationCache = { key, data: list, savedAt: Date.now() }
@@ -504,9 +745,41 @@ async function loadRelations(force = false) {
   }
 }
 
+async function loadDomainDirectory(force = false) {
+  const sequence = ++domainDirectorySequence
+  domainDirectoryAbort?.abort()
+  const controller = new AbortController()
+  domainDirectoryAbort = controller
+  domainDirectoryBusy.value = true
+  domainDirectoryError.value = ''
+  try {
+    const data = await fetchEntityDomainDirectory(controller.signal, props.baseline, force)
+    if (sequence !== domainDirectorySequence) return
+    domainDirectory.value = data
+  } catch (failure) {
+    if (sequence !== domainDirectorySequence || controller.signal.aborted) return
+    domainDirectoryError.value = errorText(failure)
+  } finally {
+    if (sequence === domainDirectorySequence) domainDirectoryBusy.value = false
+  }
+}
+
+function setDirectoryMode(mode: EntityDirectoryMode) {
+  if (directoryMode.value === mode) return
+  directoryMode.value = mode
+  selectedDirectoryLeafId.value = ''
+  if (mode === 'business') {
+    if (!domainDirectory.value && !domainDirectoryBusy.value) void loadDomainDirectory()
+  }
+  if (selectedEntity.value) expandPath(selectedEntity.value)
+}
+
 function retryLoad() {
   workspaceCache = null
   relationCache = null
+  clearEntityModelCache()
+  domainDirectory.value = null
+  void loadDomainDirectory(true)
   void loadWorkspace(true)
 }
 
@@ -522,6 +795,7 @@ async function runTools(action: (tools: InstanceType<typeof BusinessMap>) => voi
   if (!canEdit.value) return
   workspaceCache = null
   relationCache = null
+  clearEntityModelCache()
   const tools = await waitForTools()
   if (tools) action(tools)
 }
@@ -611,9 +885,33 @@ function exportDiagram(pdf: boolean) {
 watch(() => props.baseline, () => {
   expandedSubjects.value = []
   expandedObjects.value = []
+  expandedDomains.value = []
+  domainDirectory.value = null
+  domainDirectoryError.value = ''
+  domainDirectoryBusy.value = false
+  domainDirectoryAbort?.abort()
+  void loadDomainDirectory()
   void loadWorkspace(true)
 })
-watch(() => props.refreshKey, () => { void loadWorkspace(true) })
+watch(() => props.refreshKey, () => {
+  domainDirectory.value = null
+  domainDirectoryError.value = ''
+  domainDirectoryAbort?.abort()
+  domainDirectoryBusy.value = false
+  void loadDomainDirectory(true)
+  void loadWorkspace(true)
+})
+watch(entityTree, async (tree) => {
+  if (!tree) return
+  await nextTick()
+  tree.collapseAll()
+})
+watch(domainDirectory, async (data) => {
+  if (!data || directoryMode.value !== 'business') return
+  await nextTick()
+  entityTree.value?.collapseAll()
+  if (selectedEntity.value) expandPath(selectedEntity.value)
+})
 watch(() => props.view, (view) => {
   if (view === 'relations') {
     if (!selectedEntity.value) autoSelectRelationEntity()
@@ -639,14 +937,18 @@ watch(
 onMounted(() => {
   void loadWorkspace(false)
   void loadRelations(false)
+  // 后台预取领域映射，切到业务逻辑构造时无需等待整批 ER 图纸。
+  void loadDomainDirectory(false)
 })
 onBeforeUnmount(() => {
   loadSequence += 1
   relationSequence += 1
   detailSequence += 1
+  domainDirectorySequence += 1
   loadAbort?.abort()
   relationAbort?.abort()
   detailAbort?.abort()
+  domainDirectoryAbort?.abort()
 })
 </script>
 
@@ -680,90 +982,44 @@ onBeforeUnmount(() => {
       <button type="button" class="link" @click="retryLoad">重试</button>
     </div>
     <div v-else class="em-layout">
-      <aside class="em-side panel" aria-label="实体目录">
-        <header class="em-side-head">
-          <div>
-            <strong>实体目录</strong>
-            <span class="em-side-total">{{ entities.length }} 个实体</span>
-          </div>
-          <div class="em-side-tools">
-            <button type="button" class="link" @click="expandAll">全部展开</button>
-            <button type="button" class="link" @click="collapseAll">全部折叠</button>
-          </div>
-        </header>
-        <label class="em-search">
-          <Search :size="15" aria-hidden="true" />
-          <input v-model="query" type="search" placeholder="搜索实体名称、编码或业务对象" aria-label="搜索实体" @keydown.esc="clearQuery" />
-          <button v-if="query" type="button" aria-label="清空搜索" @click="clearQuery"><X :size="13" aria-hidden="true" /></button>
-        </label>
-        <div class="em-side-scroll">
-          <template v-if="normalizedQuery">
-            <div class="em-side-caption"><span>搜索结果</span><b>{{ searchResults.length }}</b></div>
-            <button
-              v-for="entity in searchResultsShown"
-              :key="entity.id"
-              type="button"
-              class="em-search-item"
-              :class="{ 'is-selected': selectedId === String(entity.id) }"
-              @click="selectEntity(entity)"
-            >
-              <span class="em-search-name">{{ entity.name }}<span v-if="isCoreEntity(entity)" class="em-core-dot">核心</span></span>
-              <small>{{ attr(entity, 'businessObject') || UNASSIGNED_OBJECT }} · {{ entity.code }}</small>
-            </button>
-            <p v-if="searchResults.length > searchResultsShown.length" class="em-side-empty">
-              共匹配 {{ searchResults.length }} 条，仅显示前 {{ searchResultsShown.length }} 条
-            </p>
-            <p v-if="!searchResults.length" class="em-side-empty">未找到匹配的实体</p>
-          </template>
-          <template v-else>
-            <div v-for="subject in subjectGroups" :key="subject.name" class="em-dir-subject-group">
-              <button
-                type="button"
-                class="em-dir-subject"
-                :aria-expanded="isSubjectExpanded(subject.name)"
-                @click="toggleSubject(subject.name)"
-              >
-                <ChevronDown v-if="isSubjectExpanded(subject.name)" :size="13" aria-hidden="true" />
-                <ChevronRight v-else :size="13" aria-hidden="true" />
-                <span class="em-dir-dot" :style="{ background: subjectColor(subject.name) }" aria-hidden="true"></span>
-                <span class="em-dir-subject-name">{{ subject.name }}</span>
-                <b>{{ subject.count }}</b>
-              </button>
-              <div v-if="isSubjectExpanded(subject.name)" class="em-dir-sub-body">
-                <div v-for="group in subject.groups" :key="group.key" class="em-dir-object-group">
-                  <button
-                    type="button"
-                    class="em-dir-object"
-                    :class="{ 'is-active': selectedGroup?.key === group.key }"
-                    :aria-expanded="isObjectExpanded(group.key)"
-                    @click="toggleObject(group.key)"
-                  >
-                    <ChevronDown v-if="isObjectExpanded(group.key)" :size="12" aria-hidden="true" />
-                    <ChevronRight v-else :size="12" aria-hidden="true" />
-                    <span class="em-dir-object-name">{{ group.name }}</span>
-                    <b>{{ group.entities.length }}</b>
-                  </button>
-                  <div v-if="isObjectExpanded(group.key)" class="em-dir-children">
-                    <button
-                      v-for="entity in group.entities"
-                      :key="entity.id"
-                      type="button"
-                      class="em-dir-entity"
-                      :class="{ 'is-selected': selectedId === String(entity.id) }"
-                      @click="selectEntity(entity)"
-                    >
-                      <span class="em-dir-entity-name">{{ entity.name }}</span>
-                      <span v-if="isCoreEntity(entity)" class="em-core-dot">核心</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
+      <DirectoryTree
+        ref="entityTree"
+        class="em-tree-panel"
+        title="实体目录"
+        :rows="entityDirRows"
+        :total="entities.length"
+        :selected-id="entityDirectorySelectedId"
+        :meta="entityDirectoryMeta"
+        :search-text="entityDirectorySearchText"
+        :expand-only="entityDirectoryExpandOnly"
+        :swap-key="`${directoryMode}:${domainDirectory ? 'ready' : 'loading'}:${baseline || 'current'}`"
+        :context-menu="false"
+        :search-placeholder="directorySearchPlaceholder"
+        :empty-text="directoryMode === 'business' ? (domainDirectoryBusy ? '' : '当前暂无领域关联实体。') : '当前暂无实体数据。'"
+        @select="onEntityDirectorySelect"
+      >
+        <template #after-head>
+          <div class="em-directory-mode-wrap">
+            <div class="segmented em-directory-modes" role="group" aria-label="实体目录构建方式">
+              <button type="button" :aria-pressed="directoryMode === 'data'" @click="setDirectoryMode('data')">数据逻辑</button>
+              <button type="button" :aria-pressed="directoryMode === 'business'" @click="setDirectoryMode('business')">业务逻辑</button>
             </div>
-          </template>
-        </div>
-      </aside>
+          </div>
+        </template>
+        <template #notice>
+          <div v-if="directoryMode === 'business' && domainDirectoryBusy" class="em-dir-domain-state" role="status">
+            <span class="em-spinner" aria-hidden="true"></span>正在构建业务领域目录…
+          </div>
+          <div v-else-if="directoryMode === 'business' && domainDirectoryError" class="em-dir-domain-state is-error" role="alert">
+            <span>业务领域目录加载失败：{{ domainDirectoryError }}</span>
+            <button type="button" class="link" @click="loadDomainDirectory(true)">重试</button>
+          </div>
+        </template>
+      </DirectoryTree>
 
       <main class="em-main">
+        <Transition name="model-view-swap" mode="out-in">
+          <div :key="entityMainStateKey" class="em-main-state">
         <section v-if="view === 'relations'" class="em-rel-panel panel" aria-label="实体关系画布">
           <template v-if="selectedEntity">
             <header class="em-rel-head">
@@ -843,7 +1099,7 @@ onBeforeUnmount(() => {
             </template>
             <p v-else class="em-empty">暂无直接关系</p>
           </template>
-          <p v-else class="em-empty">从左侧目录选择实体查看关系</p>
+          <p v-else class="em-empty">未选择实体</p>
         </section>
 
         <template v-else-if="selectedEntity">
@@ -931,7 +1187,7 @@ onBeforeUnmount(() => {
                 <button type="button" aria-label="清空搜索" @click="clearQuery"><X :size="12" aria-hidden="true" /></button>
               </span>
             </header>
-            <ModelSearchWindow v-model="query" v-model:conditions="searchConditions" :fields="PDS_SEARCH_FIELDS" placeholder="日常检索：实体编号、名称、PDS或业务对象" />
+            <ModelSearchWindow v-model="query" v-model:conditions="searchConditions" :fields="PDS_SEARCH_FIELDS" :placeholder="listSearchPlaceholder" />
             <div class="filter em-list-filters">
               <ModelSelect v-model="entityObjectFilter" class="model-filter-select" :options="entityObjectFilterOptions" aria-label="按业务对象筛选" />
               <ModelSelect v-model="entityCoreFilter" class="model-filter-select" :options="entityCoreFilterOptions" aria-label="按核心实体筛选" />
@@ -945,6 +1201,8 @@ onBeforeUnmount(() => {
             </div>
           </section>
         </template>
+          </div>
+        </Transition>
       </main>
     </div>
 
@@ -987,8 +1245,17 @@ onBeforeUnmount(() => {
 .em-side-head strong { font-size: 13.5px; color: #27394d; }
 .em-side-total { margin-left: 7px; color: #8997a8; font-size: 11.5px; }
 .em-side-tools { display: inline-flex; align-items: center; gap: 8px; }
-.em-side-tools .link { padding: 0; color: #8c6c49; font-size: 11px; white-space: nowrap; }
-.em-side-tools .link:hover { color: var(--action); }
+.em-side-tools .link { display: inline-flex; align-items: center; justify-content: center; min-height: 26px; padding: 0 5px; border-radius: 5px; color: #8c6c49; font-size: 12px; white-space: nowrap; }
+.em-side-tools .link:hover { color: var(--action); background: #fbf6ef; }
+.em-tree-panel { position: sticky; top: 72px; max-height: calc(100dvh - 86px); min-height: 0; }
+.em-directory-mode-wrap { flex: 0 0 100%; padding: 5px 12px 2px; box-sizing: border-box; }
+.em-directory-modes { display: flex; width: 100%; }
+.em-directory-modes button { flex: 1 1 50%; min-width: 0; justify-content: center; padding: 6px 8px; font-size: 11.5px; white-space: nowrap; }
+.em-dir-subject.is-domain .em-dir-dot { background: #b56e50; }
+.em-dir-subject.is-domain.is-unassigned .em-dir-dot { background: #9aa7b5; }
+.em-dir-domain-state { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 8px 4px; color: #7f8fa2; font-size: 12px; line-height: 1.65; }
+.em-dir-domain-state.is-error { color: #9b4d45; }
+.em-dir-domain-state .em-spinner { width: 13px; height: 13px; border-width: 1.5px; }
 .em-search { display: flex; align-items: center; gap: 6px; margin: 0 10px 8px; padding: 0 8px; border: 1px solid #dce4ed; border-radius: 8px; background: #fff; transition: border-color 0.18s ease, box-shadow 0.18s ease; }
 .em-search:focus-within { border-color: #adc3da; box-shadow: 0 0 0 2px rgba(75, 123, 181, 0.1); }
 .em-search > svg { flex: none; color: #8d9aab; }
@@ -1033,6 +1300,7 @@ onBeforeUnmount(() => {
 .em-search-name { display: flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; }
 .em-search-item small { color: #8c99a9; font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .em-main { display: block; min-width: 0; }
+.em-main-state { display: block; min-width: 0; }
 .em-list { padding: 0; overflow: hidden; }
 .em-list-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 13px 15px 11px; border-bottom: 1px solid #edf1f6; }
 .em-list-head > div { display: flex; align-items: baseline; gap: 7px; }

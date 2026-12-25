@@ -129,7 +129,7 @@ const markIndex = computed(() => {
   return map
 })
 const visibleMarks = computed(() => [...markIndex.value.values()].reduce((sum, list) => sum + list.length, 0))
-const emptyHint = computed(() => !allowed.value.length ? '请至少选择一种操作类型（C / R / U / D）。' : '当前筛选范围内没有 CRUD 标记，可调整业务领域、活动、操作类型或搜索条件。')
+const emptyHint = computed(() => !allowed.value.length ? '请至少选择一种操作类型（C / R / U / D）。' : '当前筛选范围内没有 CRUD 标记。')
 const opsOf = (entityId: string, taskKey: string) => markIndex.value.get(`${entityId}\u0000${taskKey}`) ?? []
 const opSummary = (list: string[]) => list.map(op => `${op} ${opMeta[op]?.name ?? ''}`).join('、')
 const hoverCol = ref(''), hoverRow = ref('')

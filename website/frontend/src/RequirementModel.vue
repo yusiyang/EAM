@@ -215,6 +215,7 @@ const pagedRequirements = computed(() => filteredRequirements.value.slice((page.
 watch([priorityFilter, directionFilter, domainFilter, query, searchConditions], () => { page.value = 1 })
 
 const selectedRequirement = computed(() => requirements.value.find((req) => String(req.id) === selectedId.value) || null)
+const requirementMainStateKey = computed(() => (selectedRequirement.value ? `detail:${selectedRequirement.value.id}` : 'list'))
 const selectedCapabilityRefs = computed(() => selectedRequirement.value
   ? splitNames(selectedRequirement.value.relatedCapabilities).map((name) => ({ name, cap: capabilityByName.value.get(name) }))
   : [])
@@ -327,12 +328,13 @@ defineExpose({ exportRequirements })
         :context-menu="false"
         :readonly="requirementDirExpandOnly"
         :expand-only="requirementDirExpandOnly"
-        hint="点击节点查看详情 · 分组行点击展开或折叠下级需求"
         empty-text="暂无高阶需求目录数据。"
         search-placeholder="查找高阶需求名称或编码"
         @select="selectRequirementDirNode"
       />
       <main class="requirement-dir-main">
+      <Transition name="model-view-swap" mode="out-in">
+        <div :key="requirementMainStateKey" class="requirement-dir-main-state">
       <template v-if="selectedRequirement">
         <div class="rp-backrow">
           <button type="button" class="rp-back" @click="backToList"><ArrowLeft :size="14" aria-hidden="true" />返回列表</button>
@@ -371,7 +373,7 @@ defineExpose({ exportRequirements })
             </section>
           </div>
           <section class="rp-capabilities">
-            <header class="rp-section-head"><h3>关联业务能力 <small>{{ selectedCapabilityRefs.length }} 项</small></h3><span>点击进入能力详情</span></header>
+            <header class="rp-section-head"><h3>关联业务能力 <small>{{ selectedCapabilityRefs.length }} 项</small></h3></header>
             <div v-if="selectedCapabilityRefs.length" class="rp-cap-list">
               <template v-for="item in selectedCapabilityRefs" :key="item.name">
                 <RouterLink v-if="item.cap" class="rp-cap" :to="{ path: '/business', query: { tab: 'capability', asset: item.cap.id } }">
@@ -423,7 +425,6 @@ defineExpose({ exportRequirements })
               <span class="rp-card-domain">{{ req.domain || '未归领域' }}</span>
               <span class="rp-card-foot">
                 <span class="rp-related">关联能力 {{ relatedCapabilityCount(req) }} 项</span>
-                <span class="rp-card-link">查看 →</span>
               </span>
             </button>
           </div>
@@ -431,6 +432,8 @@ defineExpose({ exportRequirements })
           <div v-if="filteredRequirements.length > pageSize" class="rp-pagination"><Pagination v-model:page="page" v-model:page-size="pageSize" :total="filteredRequirements.length" :sizes="[12, 24, 36, 48]" /></div>
         </section>
       </template>
+        </div>
+      </Transition>
       </main>
       </div>
     </template>
@@ -443,10 +446,8 @@ defineExpose({ exportRequirements })
 .requirement-dir-shell { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); min-width: 0; }
 .requirement-dir-shell.is-directory { grid-template-columns: clamp(260px, 23%, 340px) minmax(0, 1fr); gap: 14px; align-items: start; }
 .requirement-dir-main { display: grid; gap: 10px; min-width: 0; }
+.requirement-dir-main-state { display: grid; gap: 10px; min-width: 0; }
 .requirement-dir-tree { position: sticky; top: 72px; max-height: calc(100dvh - 84px); min-height: 0; }
-.requirement-model.is-embedded .rp-list,
-.requirement-model.is-embedded .rp-detail,
-.requirement-model.is-embedded .rp-backrow { animation: model-switch-in 0.2s cubic-bezier(0.2, 0.75, 0.25, 1) both; }
 .rp-load-error { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .rp-loading { padding: 25px 20px; }
 .rp-loading-title { display: flex; align-items: center; gap: 8px; color: #71849a; font-size: 13px; }

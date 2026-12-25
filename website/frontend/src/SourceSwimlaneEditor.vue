@@ -645,7 +645,7 @@ watch([lanes, nodes, edges], () => emit('change', flow.value), { deep: true })
     </div>
     <div v-if="connectFromId" class="swe-connect-banner" role="status">
       <GitBranch :size="14" aria-hidden="true" />
-      <span>正在从「{{ nodeName(connectFromId) }}」连线：点击画布中的目标节点完成</span>
+      <span>正在从「{{ nodeName(connectFromId) }}」连线</span>
       <button type="button" class="link" @click="cancelConnect">取消连线（Esc）</button>
     </div>
     <p v-if="editorMessage" class="swe-message" role="status">{{ editorMessage }}</p>
@@ -796,7 +796,7 @@ watch([lanes, nodes, edges], () => emit('change', flow.value), { deep: true })
               <span>{{ node.name.trim() || kindOption(node.type).defaultName }}</span>
               <small>{{ index + 1 }}</small>
             </button>
-            <p v-if="!nodes.length" class="swe-empty">暂无节点。可从上方工具栏添加任务、判断、起点或终点；也可先载入结构泳道图作为底稿。</p>
+            <p v-if="!nodes.length" class="swe-empty">暂无节点。</p>
             <template v-if="edges.length">
               <div class="swe-subhead">连线（{{ edges.length }}）</div>
               <button
@@ -862,7 +862,6 @@ watch([lanes, nodes, edges], () => emit('change', flow.value), { deep: true })
             <button type="button" class="button swe-danger" @click="deleteSelection"><Trash2 :size="13" />删除连线</button>
           </div>
         </div>
-        <p class="swe-tip">滚轮缩放画布；在空白处按住拖动可平移画布。选中节点后可在属性面板「向左插入新节点」，或直接把节点拖到其他节点左侧，后续节点会自动右移让位。选中节点后点「连线」，再点画布中的目标节点即可创建连线；选中节点或连线可按 Delete 删除。拖动节点可调整所属泳道和顺序；“载入结构泳道图”会重置当前绘制内容。</p>
       </aside>
     </div>
   </div>

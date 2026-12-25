@@ -158,11 +158,6 @@ function attrText(a: Asset, key: string): string {
 const treeDirTitle = computed(() =>
   kind === 'CAPABILITY' ? '能力目录' : kind === 'BUSINESS_OBJECT' ? '业务对象目录' : kind === 'ENTITY' ? '实体目录' : '目录',
 )
-const treeDirHint = computed(() =>
-  props.editor && !props.historical
-    ? '拖拽调整上级 · 拖到顶部移至顶层 · 右键查看操作'
-    : '点击节点查看右侧详情 · 方向键浏览目录 · 右键查看操作',
-)
 const dirSelectedId = computed(() => {
   const a = active.value || selected.value
   return a ? String(a.id) : ''
@@ -803,7 +798,6 @@ defineExpose({
       :meta="dirMeta"
       :can-add="canAdd"
       :can-drag="treeCanDrag"
-      :hint="treeDirHint"
       :add-label="'新增下级' + label(kind)"
       :empty-text="'当前暂无' + label(kind) + '目录数据。'"
       search-placeholder="查找名称或编码"

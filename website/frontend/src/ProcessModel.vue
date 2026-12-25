@@ -13,6 +13,7 @@ import {
   FileJson,
   FileSpreadsheet,
   Info,
+  LayoutGrid,
   Layers,
   List,
   ListTree,
@@ -30,14 +31,17 @@ import {
   X,
 } from 'lucide-vue-next'
 import { ApiError, api, download, errorText, sameId, segment, type Asset, type Data } from './api'
-import { draft } from './businessModel'
+import { businessTarget, draft } from './businessModel'
 import {
   fetchDomainWorkspace,
   fetchDomainWorkspaceFallback,
   type DomainRecord,
 } from './domainModel'
 import BusinessMap from './BusinessMap.vue'
+import { businessComponentByName } from './businessComponents'
 import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
+import DomainContextDiagram from './DomainContextDiagram.vue'
+import DomainValueStreamDiagram from './DomainValueStreamDiagram.vue'
 import BpmnEditor from './BpmnEditor.vue'
 import FieldEditor from './FieldEditor.vue'
 import ModelBar from './ModelBar.vue'
@@ -127,6 +131,8 @@ const scenarioParam = computed(() => {
 const processParam = computed(() => (typeof route.query.process === 'string' ? route.query.process : ''))
 const viewParam = computed<'swimlane' | 'list'>(() => (route.query.view === 'list' ? 'list' : 'swimlane'))
 const inWorkbench = computed(() => Boolean(scenarioParam.value))
+type DomainPage = 'summary' | 'directory' | 'context' | 'value-stream'
+const domainPage = ref<DomainPage>('summary')
 
 function queryString(): string {
   return props.baseline ? `?baselineId=${encodeURIComponent(props.baseline)}` : ''
@@ -143,6 +149,11 @@ const detailCache = new Map<string, ProcessScenarioDetail>()
 const diagramCache = new Map<string, ProcessDiagram[]>()
 const fullCache = new Map<string, Asset>()
 const domainCache = new Map<string, DomainRecord[]>()
+type DomainContextAssets = { capabilities: Asset[]; stakeholders: Asset[]; events: Asset[] }
+const contextCache = new Map<string, DomainContextAssets>()
+const contextAssets = ref<DomainContextAssets | null>(null)
+const contextBusy = ref(false)
+const contextError = ref('')
 const legacyKeys = new Set<string>()
 
 const summary = ref<ProcessScenariosPayload | null>(null)
@@ -155,7 +166,6 @@ const legacyMode = ref(false)
 const domainRecords = ref<DomainRecord[]>([])
 const domainRecordsBusy = ref(false)
 const domainRecordsError = ref('')
-const domainInfoOpen = ref(false)
 const toolsRef = ref<InstanceType<typeof BusinessMap> | null>(null)
 const domainToolBusy = ref(false)
 const domainToolError = ref('')
@@ -176,6 +186,7 @@ let diagramAbort: AbortController | undefined
 let fullAbort: AbortController | undefined
 let locateAbort: AbortController | undefined
 let domainAbort: AbortController | undefined
+let contextAbort: AbortController | undefined
 
 const domainByName = computed(() => new Map(domainRecords.value.map((domain) => [domain.name, domain])))
 function domainOf(topic: string | null | undefined): DomainRecord | undefined {
@@ -211,6 +222,58 @@ async function loadDomainRecords(force = false) {
     if (domainAbort === controller) domainRecordsError.value = errorText(failure)
   } finally {
     if (domainAbort === controller) domainRecordsBusy.value = false
+  }
+}
+
+async function loadContextAssets(force = false) {
+  const baseKey = cacheKey.value
+  if (!force && contextCache.has(baseKey)) {
+    contextAssets.value = contextCache.get(baseKey)!
+    contextBusy.value = false
+    contextError.value = ''
+    return
+  }
+  contextAbort?.abort()
+  const controller = new AbortController()
+  contextAbort = controller
+  contextBusy.value = true
+  contextError.value = ''
+  if (!contextCache.has(baseKey)) contextAssets.value = null
+  try {
+    const baseline = props.baseline ? `&baselineId=${encodeURIComponent(props.baseline)}` : ''
+    const fetchPage = (type: string, page: number) => api<{ items: Asset[]; total: number }>(
+      `/modeling/assets?domain=BUSINESS&types=${encodeURIComponent(type)}&page=${page}&pageSize=200${baseline}`,
+      { signal: controller.signal, timeout: 60000 },
+    )
+    const [capabilityFirst, stakeholderFirst, eventFirst] = await Promise.all([
+      fetchPage('CAPABILITY', 1),
+      fetchPage('STAKEHOLDER', 1),
+      fetchPage('BUSINESS_EVENT', 1),
+    ])
+    const remaining = async (type: string, first: { items: Asset[]; total: number }) => {
+      const pages = Math.max(0, Math.ceil(first.total / 200) - 1)
+      if (!pages) return []
+      const results = await Promise.all(Array.from({ length: pages }, (_, index) => fetchPage(type, index + 2)))
+      return results.flatMap((result) => result.items || [])
+    }
+    const [capabilityRest, stakeholderRest, eventRest] = await Promise.all([
+      remaining('CAPABILITY', capabilityFirst),
+      remaining('STAKEHOLDER', stakeholderFirst),
+      remaining('BUSINESS_EVENT', eventFirst),
+    ])
+    if (controller.signal.aborted) return
+    const data: DomainContextAssets = {
+      capabilities: [...(capabilityFirst.items || []), ...capabilityRest].filter((item) => item.type === 'CAPABILITY'),
+      stakeholders: [...(stakeholderFirst.items || []), ...stakeholderRest].filter((item) => item.type === 'STAKEHOLDER'),
+      events: [...(eventFirst.items || []), ...eventRest].filter((item) => item.type === 'BUSINESS_EVENT'),
+    }
+    contextCache.set(baseKey, data)
+    if (cacheKey.value === baseKey) contextAssets.value = data
+  } catch (failure) {
+    if (controller.signal.aborted || isAbort(failure)) return
+    if (contextAbort === controller) contextError.value = errorText(failure)
+  } finally {
+    if (contextAbort === controller) contextBusy.value = false
   }
 }
 
@@ -330,6 +393,7 @@ function enterScenario(topic: string) {
   if (!topic) return
   previewOpen.value = false
   locateError.value = ''
+  domainPage.value = 'summary'
   syncQuery({ scenario: topic, view: viewParam.value })
 }
 
@@ -490,6 +554,7 @@ function retryFull(asset: Asset | null) {
 watch(() => props.baseline, (value, previous) => {
   summaryAbort?.abort()
   detailAbort?.abort()
+  contextAbort?.abort()
   resetTransientState()
   summaryBusy.value = false
   detailBusy.value = false
@@ -497,6 +562,9 @@ watch(() => props.baseline, (value, previous) => {
   detailError.value = ''
   detail.value = null
   summary.value = summaryCache.get(value || '') || null
+  contextAssets.value = contextCache.get(value || '') || null
+  contextBusy.value = false
+  contextError.value = ''
   legacyMode.value = legacyKeys.has(value || '')
   if (previous !== undefined) {
     pendingRoleId.value = ''
@@ -504,6 +572,11 @@ watch(() => props.baseline, (value, previous) => {
   }
   void loadSummary(false)
   void loadDomainRecords(false)
+}, { immediate: true })
+
+watch([scenarioParam, domainPage, () => props.baseline], ([topic, page]) => {
+  if (!topic || page !== 'context' || contextBusy.value) return
+  void loadContextAssets()
 }, { immediate: true })
 
 watch(scenarioParam, (topic, previous) => {
@@ -531,6 +604,11 @@ watch(() => props.refreshKey, (value, previous) => {
   const baseKey = cacheKey.value
   summaryCache.delete(baseKey)
   domainCache.delete(baseKey)
+  contextCache.delete(baseKey)
+  contextAssets.value = null
+  contextAbort?.abort()
+  contextBusy.value = false
+  contextError.value = ''
   legacyKeys.delete(baseKey)
   clearLegacyProcessCache(baseKey)
   const prefix = `${baseKey}|`
@@ -544,6 +622,7 @@ watch(() => props.refreshKey, (value, previous) => {
   void loadSummary(true)
   void loadDomainRecords(true)
   if (scenarioParam.value) void loadScenario(scenarioParam.value, true)
+  if (scenarioParam.value && domainPage.value === 'context') void loadContextAssets(true)
 })
 
 onBeforeUnmount(() => {
@@ -553,6 +632,7 @@ onBeforeUnmount(() => {
   fullAbort?.abort()
   locateAbort?.abort()
   domainAbort?.abort()
+  contextAbort?.abort()
   if (groupSwitchTimer != null) window.clearTimeout(groupSwitchTimer)
 })
 
@@ -832,6 +912,13 @@ const activitiesByStream = computed(() => {
 
 const scenarioTitle = computed(() => detail.value?.topic || scenarioParam.value)
 const currentDomain = computed(() => domainOf(scenarioTitle.value))
+const contextDomainName = computed(() => currentDomain.value?.name || scenarioTitle.value)
+function inContextDomain(asset: Asset): boolean {
+  return String(asset.attributes?.domainName ?? '').trim() === contextDomainName.value
+}
+const contextCapabilities = computed(() => (contextAssets.value?.capabilities || []).filter(inContextDomain))
+const contextStakeholders = computed(() => (contextAssets.value?.stakeholders || []).filter(inContextDomain))
+const contextEvents = computed(() => (contextAssets.value?.events || []).filter(inContextDomain))
 const splitDomainValues = (value?: string) => Array.from(new Set(String(value || '')
   .split(/[、；;，,\n]+/).map((part) => part.trim()).filter(Boolean)))
 const currentDomainRoles = computed(() => splitDomainValues(currentDomain.value?.executiveRole))
@@ -1370,9 +1457,9 @@ const structuralNotice = computed(() => {
   if (!selectedActivity.value) return ''
   const count = selectedActivityTasks.value.length
   if (historicalView.value) {
-    return '历史基线只读视图：源资料泳道图不随基线版本化，以下由当前基线内的 L4 任务按「参与角色」拆分泳道、按「顺序号」排列自动生成结构泳道图。'
+    return `历史基线只读 · 结构泳道图由当前基线内 ${count} 个 L4 任务按角色与顺序号生成。`
   }
-  return `该活动暂无源资料泳道图，以下由 ${count} 个 L4 任务按「参与角色」拆分泳道、按「顺序号」排列自动生成结构泳道图（降级视图）。`
+  return `暂无源资料泳道图 · 以下结构泳道图由 ${count} 个 L4 任务按角色与顺序号生成（降级视图）。`
 })
 
 const bpmnModel = computed<Data>(() => {
@@ -1392,10 +1479,15 @@ const L4_PRIMARY = [
   'entities', 'businessComponent', 'customers', 'products', 'channels', 'partners', 'scopeInclude', 'scopeExclude',
 ]
 const ROLE_PRIMARY = ['purpose', 'definition', 'scope']
+const STAKEHOLDER_PRIMARY = ['relationType', 'purpose', 'definition', 'scope']
+const BUSINESS_EVENT_PRIMARY = ['eventType', 'externalStakeholder', 'trigger', 'purpose', 'definition', 'scope']
 
 function primaryKeysFor(asset: Asset | null | undefined): string[] {
   if (!asset) return []
   if (asset.type === 'BUSINESS_ROLE') return ROLE_PRIMARY
+  if (asset.type === 'STAKEHOLDER') return STAKEHOLDER_PRIMARY
+  if (asset.type === 'BUSINESS_EVENT') return BUSINESS_EVENT_PRIMARY
+  if (asset.type === 'BUSINESS_COMPONENT') return ['category', 'group', 'description']
   const level = levelOf(asset)
   if (level === 'L2') return L2_PRIMARY
   if (level === 'L4') return L4_PRIMARY
@@ -1454,6 +1546,9 @@ const overviewFilter = ref<OverviewFilter>('all')
 const overviewTypeFilter = ref('')
 const overviewSort = ref<'order' | 'name' | 'scale'>('order')
 const overviewDomainId = ref('')
+const overviewView = ref<'directory' | 'blocks'>('directory')
+const blockPreviewTopic = ref('')
+const blockPreviewOpen = ref(false)
 const overviewTree = ref<InstanceType<typeof DirectoryTree> | null>(null)
 const groupSwitching = ref(false)
 let groupSwitchTimer: number | null = null
@@ -1548,22 +1643,63 @@ function overviewDirectoryAsset(item: ProcessScenarioSummary): Asset {
     },
   }
 }
-const overviewDirRows = computed<DirRow[]>(() => [...scenarios.value]
-  .sort((a, b) => {
+function overviewDomainLevelName(domain?: DomainRecord): string {
+  return String(domain?.domainLevelName ?? '').trim() || '未分类'
+}
+const overviewDomainLevelOrder = computed(() => {
+  const order = new Map<string, number>()
+  for (const domain of domainRecords.value) {
+    const level = overviewDomainLevelName(domain)
+    if (!order.has(level)) order.set(level, order.size)
+  }
+  return order
+})
+function overviewLevelAsset(level: string, count: number): Asset {
+  return {
+    id: `process-domain-level:${level}`,
+    code: '', name: level, domain: 'BUSINESS', type: 'DOMAIN_LEVEL',
+    status: 'READ_ONLY', version: 0, orgId: '',
+    attributes: { domainLevel: true, domainCount: count, synthetic: true },
+  }
+}
+const overviewDirRows = computed<DirRow[]>(() => {
+  const sorted = [...scenarios.value].sort((a, b) => {
     if (a.order && b.order) {
       const compared = compareOrderNo(a.order, b.order)
       if (compared) return compared
     }
     return a.topic.localeCompare(b.topic, 'zh-CN')
   })
-  .map((item, index) => ({ a: overviewDirectoryAsset(item), depth: 0, count: 0, end: index + 1 })))
+  const grouped = new Map<string, ProcessScenarioSummary[]>()
+  for (const item of sorted) {
+    const level = overviewDomainLevelName(domainOf(item.topic))
+    if (!grouped.has(level)) grouped.set(level, [])
+    grouped.get(level)!.push(item)
+  }
+  const order = overviewDomainLevelOrder.value
+  const groups = [...grouped.entries()].sort((a, b) =>
+    (order.get(a[0]) ?? Number.MAX_SAFE_INTEGER) - (order.get(b[0]) ?? Number.MAX_SAFE_INTEGER)
+    || a[0].localeCompare(b[0], 'zh-CN'))
+  const rows: DirRow[] = []
+  for (const [level, items] of groups) {
+    const end = rows.length + items.length + 1
+    rows.push({ a: overviewLevelAsset(level, items.length), depth: 0, count: items.length, end })
+    for (const item of items) rows.push({ a: overviewDirectoryAsset(item), depth: 1, count: 0, end: 0 })
+  }
+  return rows
+})
 function overviewDirMeta(a: Asset): DirMeta {
+  if (a.attributes?.domainLevel) return { extra: `${a.attributes.domainCount || 0} 个领域` }
   const item = scenarios.value.find((scenario) => `process-domain:${scenario.topic}` === String(a.id))
   const domain = item ? domainOf(item.topic) : undefined
-  return { tag: domain?.domainLevelName || '领域', code: domain?.code || a.code }
+  return { code: domain?.code || a.code }
 }
 function selectOverviewDomain(a: Asset) {
+  if (a.attributes?.domainLevel) return
   enterScenario(a.name)
+}
+function overviewDirExpandOnly(a: Asset): boolean {
+  return Boolean(a.attributes?.domainLevel)
 }
 function clearOverviewFilter() {
   overviewDomainId.value = ''
@@ -1624,6 +1760,46 @@ const filteredScenarios = computed<ProcessScenarioSummary[]>(() => {
   }
   return sorted
 })
+function serviceClassLabel(domain?: DomainRecord): string {
+  const value = String(domain?.serviceClass ?? '').trim()
+  return !value || value === '/' ? '未分类' : value
+}
+const domainBlocks = computed(() => {
+  const blocks = new Map<string, { label: string; entries: { item: ProcessScenarioSummary; domain?: DomainRecord }[] }>()
+  for (const item of filteredScenarios.value) {
+    const domain = domainOf(item.topic)
+    const label = serviceClassLabel(domain)
+    let block = blocks.get(label)
+    if (!block) {
+      block = { label, entries: [] }
+      blocks.set(label, block)
+    }
+    block.entries.push({ item, domain })
+  }
+  return [...blocks.values()]
+})
+const blockPreview = computed(() => {
+  const topic = blockPreviewTopic.value
+  if (!topic) return null
+  const item = scenarios.value.find((scenario) => scenario.topic === topic)
+  if (!item) return null
+  const domain = domainOf(topic)
+  return { item, domain, blockLabel: serviceClassLabel(domain) }
+})
+const blockPreviewTitle = computed(() => blockPreview.value ? `${blockPreview.value.item.topic} · 领域速览` : '领域速览')
+function openBlockPreview(entry: { item: ProcessScenarioSummary; domain?: DomainRecord }) {
+  blockPreviewTopic.value = entry.item.topic
+  blockPreviewOpen.value = true
+}
+function closeBlockPreview() {
+  blockPreviewOpen.value = false
+}
+function goFromBlockPreview() {
+  const topic = blockPreview.value?.item.topic
+  if (!topic) return
+  blockPreviewOpen.value = false
+  enterScenario(topic)
+}
 const overviewListRows = computed<PdsListRow[]>(() => filteredScenarios.value.map((item) => {
   const domain = domainOf(item.topic)
   return {
@@ -1665,9 +1841,6 @@ function qualityInfo(item: ProcessScenarioSummary): { label: string; tone: strin
 }
 
 /* ---------- 目录树元信息 ---------- */
-const dirHint = computed(() => (historicalView.value
-  ? '历史基线只读：点击节点查看基线内详情 · 右侧展示基于 L4 任务生成的结构泳道图'
-  : '点击节点查看右侧详情 · 源泳道图按需加载 · 点击行尾「⋯」查看属性与关联'))
 
 function dirMeta(asset: Asset): DirMeta {
   const attrs = asset.attributes || {}
@@ -1897,6 +2070,8 @@ interface PreviewAssetState {
   fields: AttrRow[]
   extra: AttrRow[]
   canOpen: boolean
+  detailTarget?: 'process' | 'stakeholder' | 'event' | 'component'
+  previewOrigin?: 'directory' | 'value-stream' | 'context'
 }
 
 interface PreviewNodeState {
@@ -1946,6 +2121,9 @@ const previewTitle = computed(() => {
 function assetLevelLabel(asset: Asset): string {
   if (asset.type === 'BUSINESS_ROLE') return '业务角色'
   if (asset.type === 'DOMAIN') return '业务领域'
+  if (asset.type === 'STAKEHOLDER') return '外部干系人'
+  if (asset.type === 'BUSINESS_EVENT') return '业务事件'
+  if (asset.type === 'BUSINESS_COMPONENT') return '业务组件'
   const level = levelOf(asset)
   if (level === 'L2') return 'L2 价值流'
   if (level === 'L3') return 'L3 活动'
@@ -1973,7 +2151,7 @@ function lineageOfAsset(asset: Asset): { streamName: string; parentName: string 
   return { streamName: '', parentName: '' }
 }
 
-function openAssetPreview(asset: Asset) {
+function openAssetPreview(asset: Asset, origin: 'directory' | 'value-stream' = 'directory') {
   const keys = primaryKeysFor(asset)
   const { primary, extra } = splitAttrs(asset, keys)
   const { streamName, parentName } = lineageOfAsset(asset)
@@ -1990,6 +2168,65 @@ function openAssetPreview(asset: Asset) {
     fields: primary,
     extra,
     canOpen,
+    detailTarget: 'process',
+    previewOrigin: origin,
+  })
+}
+
+function openValueStreamNodePreview(asset: Asset) {
+  openAssetPreview(asset, 'value-stream')
+}
+
+function openContextAssetPreview(asset: Asset) {
+  if (asset.type !== 'STAKEHOLDER' && asset.type !== 'BUSINESS_EVENT') return
+  const keys = primaryKeysFor(asset)
+  const { primary, extra } = splitAttrs(asset, keys)
+  const labels = new Map(assetFields('BUSINESS', asset.type).map((field) => [field.key, field.label]))
+  const relabel = (rows: AttrRow[]) => rows.map((row) => ({ ...row, label: labels.get(row.key) || row.label }))
+  openPreview({
+    kind: 'asset',
+    asset,
+    levelLabel: assetLevelLabel(asset),
+    streamName: '',
+    parentName: '',
+    fields: relabel(primary),
+    extra: relabel(extra),
+    canOpen: true,
+    detailTarget: asset.type === 'STAKEHOLDER' ? 'stakeholder' : 'event',
+    previewOrigin: 'context',
+  })
+}
+
+function openContextComponentPreview(name: string) {
+  const component = businessComponentByName.get(name)
+  if (!component) return
+  const asset: Asset = {
+    id: `business-component:${component.name}`,
+    code: `BC-${String(component.seq).padStart(2, '0')}`,
+    name: component.name,
+    domain: 'BUSINESS',
+    type: 'BUSINESS_COMPONENT',
+    status: 'ACTIVE',
+    version: 1,
+    orgId: '',
+    attributes: { seq: component.seq, category: component.category, group: component.group, description: component.description },
+  }
+  openPreview({
+    kind: 'asset',
+    asset,
+    levelLabel: '业务组件',
+    streamName: '',
+    parentName: '',
+    fields: [
+      { key: 'seq', label: '组件序号', value: String(component.seq) },
+      { key: 'category', label: '一级分类', value: component.category },
+      { key: 'group', label: '二级分组', value: component.group },
+      { key: 'description', label: '组件说明', value: component.description },
+    ],
+    extra: [],
+    canOpen: true,
+    detailTarget: 'component',
+    previewOrigin: 'context',
   })
 }
 
@@ -2110,6 +2347,20 @@ function goFromPreview() {
   }
   if (!state.canOpen) return
   previewOpen.value = false
+  const target = state.detailTarget || 'process'
+  if (target === 'component') {
+    void router.push({ path: '/business', query: { tab: 'capability', dimension: 'component', component: state.asset.name } })
+    return
+  }
+  if (target === 'stakeholder' || target === 'event') {
+    void router.push(businessTarget(state.asset))
+    return
+  }
+  if (state.previewOrigin === 'value-stream') {
+    domainPage.value = 'directory'
+    chooseNode(state.asset, 'swimlane')
+    return
+  }
   chooseNode(state.asset)
 }
 
@@ -2252,11 +2503,11 @@ async function openRetireDomain(domain?: DomainRecord) {
       <div v-if="!inWorkbench" key="overview" class="pm-overview">
         <p v-if="historicalView" class="pm-banner is-readonly">
           <Info :size="14" />
-          <span>历史基线只读视图：以下仅统计基线内流程模型资产；源资料泳道图不随基线版本化，已隐藏覆盖统计与源图入口。</span>
+          <span>历史基线只读：仅统计基线内流程模型资产；源资料泳道图不随基线版本化。</span>
         </p>
         <p v-if="legacyMode && !historicalView" class="pm-banner is-legacy" role="status">
           <Info :size="14" />
-          <span>当前后端尚未提供领域接口，已自动启用兼容模式：通过模型图谱实时聚合领域数据（首次加载约需数秒），源泳道图覆盖在进入领域后按需统计，模型图标记暂不可用；后端升级后刷新页面即可恢复完整模式。</span>
+          <span>兼容模式：领域数据通过模型图谱实时聚合；模型图标记暂不可用。</span>
         </p>
         <p v-if="locateBusy" class="pm-banner is-info" role="status">
           <Loader2 class="spin" :size="14" /><span>正在定位流程资产…</span>
@@ -2292,6 +2543,16 @@ async function openRetireDomain(domain?: DomainRecord) {
 
         <template v-else-if="summary">
           <ModelBar :metrics="overviewMetrics" :readonly="historicalView">
+            <template #controls>
+              <div class="segmented pm-overview-tabs" role="group" aria-label="领域视图切换">
+                <button type="button" :aria-pressed="overviewView === 'directory'" @click="overviewView = 'directory'">
+                  <ListTree :size="14" aria-hidden="true" />领域目录
+                </button>
+                <button type="button" :aria-pressed="overviewView === 'blocks'" @click="overviewView = 'blocks'">
+                  <LayoutGrid :size="14" aria-hidden="true" />领域分块图
+                </button>
+              </div>
+            </template>
             <template #actions>
               <button v-if="canEdit" type="button" class="button primary" @click="openDomainDialog"><Plus :size="14" aria-hidden="true" />新增领域</button>
               <button v-if="canEdit" type="button" class="button" @click="createDomainFromTemplate">从模板新建</button>
@@ -2304,8 +2565,9 @@ async function openRetireDomain(domain?: DomainRecord) {
             <button type="button" class="link" @click="loadDomainRecords(true)">重试</button>
           </p>
 
-          <div class="pm-overview-body">
+          <div class="pm-overview-body" :class="{ 'is-blocks': overviewView === 'blocks' }">
             <DirectoryTree
+              v-if="overviewView === 'directory'"
               ref="overviewTree"
               class="pm-overview-tree"
               title="领域流程目录"
@@ -2313,10 +2575,10 @@ async function openRetireDomain(domain?: DomainRecord) {
               :total="scenarios.length"
               :selected-id="overviewDomainId"
               :meta="overviewDirMeta"
-              hint="点击领域筛选右侧流程 · 取消选中查看全部领域"
               empty-text="当前基线暂无领域流程。"
               search-placeholder="查找领域或编码"
               :context-menu="false"
+              :expand-only="overviewDirExpandOnly"
               @select="selectOverviewDomain"
             />
             <div class="pm-overview-main">
@@ -2350,7 +2612,7 @@ async function openRetireDomain(domain?: DomainRecord) {
           </p>
 
           <div class="pm-result-line" role="status">
-            <span>共显示 <b>{{ filteredScenarios.length }}</b> 个领域<template v-if="hasActiveOverviewFilter">（全部 {{ scenarios.length }} 个）</template></span>
+            <span>共显示 <b>{{ filteredScenarios.length }}</b> 个领域<template v-if="hasActiveOverviewFilter">（全部 {{ scenarios.length }} 个）</template><template v-if="overviewView === 'blocks'"> · <b>{{ domainBlocks.length }}</b> 个分块</template></span>
             <span v-if="!historicalView && !legacyMode" class="pm-legend">
               <i class="pm-dot is-ok"></i>源图完整
               <i class="pm-dot is-warn"></i>待补源图
@@ -2361,15 +2623,42 @@ async function openRetireDomain(domain?: DomainRecord) {
             <Loader2 class="spin" :size="18" />
             <span>正在切换分组…</span>
           </div>
-          <div v-else-if="filteredScenarios.length" class="panel process-pds-list">
-            <ModelPdsList :rows="overviewListRows" @select="selectOverviewRow" empty-text="当前条件下没有领域流程。" />
-          </div>
+          <template v-else-if="filteredScenarios.length">
+            <div v-if="overviewView === 'blocks'" class="db-board" role="list" aria-label="领域分块图">
+              <section
+                v-for="block in domainBlocks"
+                :key="block.label"
+                class="db-block"
+                role="listitem"
+                :aria-label="`${block.label}：${block.entries.length} 个领域`"
+              >
+                <header class="db-block-head">
+                  <h3>{{ block.label }}</h3>
+                  <span class="db-block-count">{{ block.entries.length }}</span>
+                </header>
+                <div class="db-block-nodes">
+                  <button
+                    v-for="entry in block.entries"
+                    :key="entry.item.topic"
+                    type="button"
+                    class="db-node"
+                    :class="{ 'is-active': blockPreviewTopic === entry.item.topic }"
+                    :aria-label="`${entry.item.topic}，查看领域速览`"
+                    aria-haspopup="dialog"
+                    @click="openBlockPreview(entry)"
+                  >{{ entry.item.topic }}</button>
+                </div>
+              </section>
+            </div>
+            <div v-else class="panel process-pds-list">
+              <ModelPdsList :rows="overviewListRows" @select="selectOverviewRow" empty-text="当前条件下没有领域流程。" />
+            </div>
+          </template>
 
           <div v-else class="panel pm-empty">
             <Search :size="24" />
               <h3>{{ scenarios.length ? '没有符合筛选条件的领域' : '当前基线暂无领域' }}</h3>
-            <p v-if="scenarios.length">可调整搜索关键字或清除筛选条件后重试。</p>
-            <p v-else>请先在导入中心发布包含流程模型数据的基线。</p>
+            <p v-if="!scenarios.length">请先在导入中心发布包含流程模型数据的基线。</p>
             <button v-if="hasActiveOverviewFilter" type="button" class="button" @click="clearOverviewFilter">清除筛选</button>
           </div>
             </div>
@@ -2379,7 +2668,6 @@ async function openRetireDomain(domain?: DomainRecord) {
         <div v-else class="panel pm-empty">
           <Layers :size="24" />
             <h3>暂无领域数据</h3>
-            <p>未读取到领域，请刷新后重试。</p>
           <button type="button" class="button" @click="loadSummary(true)"><RefreshCw :size="14" />刷新</button>
         </div>
       </div>
@@ -2405,28 +2693,33 @@ async function openRetireDomain(domain?: DomainRecord) {
               <span>切换领域</span>
               <ModelSelect :model-value="scenarioParam" :options="scenarioSelectOptions" aria-label="切换领域" :disabled="!scenarios.length || summaryBusy" @change="onSwitchScenario" />
           </label>
-            <div class="segmented pm-view-tabs" role="group" aria-label="领域视图切换">
-            <button type="button" :aria-pressed="viewParam === 'swimlane'" @click="setView('swimlane')">
-              <Workflow :size="15" />泳道工作台
+        </div>
+
+        <div class="panel pm-domain-page-bar">
+          <div class="segmented pm-domain-page-tabs" role="group" aria-label="领域详情页">
+            <button type="button" :aria-pressed="domainPage === 'summary'" @click="domainPage = 'summary'">
+              <Info :size="14" aria-hidden="true" />PDS摘要
             </button>
-            <button type="button" :aria-pressed="viewParam === 'list'" @click="setView('list')">
-              <ListTree :size="15" />流程清单
+            <button type="button" :aria-pressed="domainPage === 'directory'" @click="domainPage = 'directory'">
+              <ListTree :size="14" aria-hidden="true" />目录列表
+            </button>
+            <button type="button" :aria-pressed="domainPage === 'context'" @click="domainPage = 'context'">
+              <Network :size="14" aria-hidden="true" />上下文背景图
+            </button>
+            <button type="button" :aria-pressed="domainPage === 'value-stream'" @click="domainPage = 'value-stream'">
+              <Workflow :size="14" aria-hidden="true" />价值流图
             </button>
           </div>
         </div>
 
-        <section v-if="currentDomain" class="panel pm-domain-panel" :aria-label="`领域定义与属性 ${currentDomain.name}`">
+        <section v-if="currentDomain && domainPage === 'summary'" class="panel pm-domain-panel" :aria-label="`PDS摘要 ${currentDomain.name}`">
           <header class="pm-domain-panel-head">
             <div class="pm-domain-panel-title">
               <span class="pm-domain-kind">{{ currentDomain.domainLevelName || '领域' }}</span>
-              <h3>领域定义与属性</h3>
+              <h3>PDS摘要</h3>
               <small>{{ currentDomain.serviceClass || '未分类' }} · {{ currentDomain.code }}</small>
             </div>
             <div class="pm-domain-panel-actions">
-              <button type="button" class="link" :aria-expanded="domainInfoOpen" @click="domainInfoOpen = !domainInfoOpen">
-                {{ domainInfoOpen ? '收起属性' : '查看完整属性' }}
-                <ChevronDown :size="14" aria-hidden="true" :class="{ 'pm-domain-chevron-open': domainInfoOpen }" />
-              </button>
               <button v-if="canEdit" type="button" class="link" :disabled="domainToolBusy" @click="openEditDomain(currentDomain)">
                 <Pencil :size="12" aria-hidden="true" />编辑领域
               </button>
@@ -2438,7 +2731,7 @@ async function openRetireDomain(domain?: DomainRecord) {
             <div><span>目的</span><p>{{ currentDomain.purpose || '—' }}</p></div>
             <div><span>定义</span><p>{{ currentDomain.definition || '—' }}</p></div>
           </div>
-          <div v-if="domainInfoOpen" class="pm-domain-extra">
+          <div class="pm-domain-extra">
             <div class="pm-domain-extra-row">
               <div><span>范围描述</span><p>{{ currentDomain.scope || '—' }}</p></div>
             </div>
@@ -2471,20 +2764,20 @@ async function openRetireDomain(domain?: DomainRecord) {
 
         <p v-if="historicalView" class="pm-banner is-readonly">
           <Info :size="14" />
-          <span>历史基线只读视图：展示基线内价值流 / 活动 / 任务，源资料泳道图不随基线版本化，右侧以结构泳道图呈现。</span>
+          <span>历史基线只读：展示基线内流程资产；源资料泳道图不随基线版本化，右侧为结构泳道图。</span>
         </p>
         <p v-if="legacyMode && !historicalView" class="pm-banner is-legacy" role="status">
           <Info :size="14" />
-          <span>兼容模式：已通过模型图谱实时聚合当前领域，并按活动统计源泳道图；模型图标记暂不可用，后端升级后刷新页面即可恢复。</span>
+          <span>兼容模式：领域数据通过模型图谱实时聚合；模型图标记暂不可用。</span>
         </p>
         <p v-if="locateBusy" class="pm-banner is-info" role="status"><Loader2 class="spin" :size="14" /><span>正在定位流程资产…</span></p>
         <p v-if="locateError" class="inline-error" role="alert">{{ locateError }}</p>
 
-        <section v-if="detail && !detailBusy && viewParam !== 'list' && missingDiagramItems.length" class="panel pm-missing" :class="{ 'is-collapsed': missingListCollapsed }">
+        <section v-if="domainPage === 'directory' && detail && !detailBusy && viewParam !== 'list' && missingDiagramItems.length" class="panel pm-missing" :class="{ 'is-collapsed': missingListCollapsed }">
           <button type="button" class="pm-missing-head" :aria-expanded="!missingListCollapsed" @click="missingListCollapsed = !missingListCollapsed">
             <CircleAlert :size="15" class="pm-missing-icon" />
             <strong class="pm-missing-title">待补源泳道图 <em>{{ missingDiagramItems.length }}</em> 个活动</strong>
-            <span class="pm-missing-sub">分布在 {{ missingStreamCount }} 个价值流 · 点击活动查看并补齐</span>
+            <span class="pm-missing-sub">分布在 {{ missingStreamCount }} 个价值流</span>
             <ChevronDown :size="15" class="pm-missing-caret" />
           </button>
           <div class="pm-missing-fold">
@@ -2504,7 +2797,6 @@ async function openRetireDomain(domain?: DomainRecord) {
                   <small>{{ item.streamName }}</small>
                 </button>
               </div>
-              <p class="pm-missing-note"><RouteIcon :size="12" /> 待补活动当前展示结构泳道图；点击活动后可通过「上传导入」或「直接绘制」补齐源泳道图，保存后即切换为源泳道图并计入覆盖。</p>
             </div>
           </div>
         </section>
@@ -2541,6 +2833,52 @@ async function openRetireDomain(domain?: DomainRecord) {
             <button type="button" class="link" @click="loadScenario(scenarioParam, true)">重试</button>
           </p>
 
+          <template v-if="domainPage === 'context'">
+            <div v-if="contextBusy && !contextAssets" class="panel pm-state pm-context-state" role="status" aria-live="polite">
+              <Loader2 class="spin" :size="22" />
+              <h3>正在读取领域上下文…</h3>
+            </div>
+            <div v-else-if="contextError" class="panel pm-state pm-context-state" role="alert">
+              <CircleAlert :size="24" />
+              <h3>领域上下文背景数据读取失败</h3>
+              <p>{{ contextError }}</p>
+              <div class="pm-state-actions">
+                <button type="button" class="button primary" @click="loadContextAssets(true)"><RefreshCw :size="14" />重新加载</button>
+              </div>
+            </div>
+            <DomainContextDiagram
+              v-else
+              :domain="currentDomain"
+              :domain-name="scenarioTitle"
+              :capabilities="contextCapabilities"
+              :stakeholders="contextStakeholders"
+              :events="contextEvents"
+              @select-asset="openContextAssetPreview"
+              @select-component="openContextComponentPreview"
+            />
+          </template>
+
+          <template v-else-if="domainPage === 'value-stream'">
+            <DomainValueStreamDiagram
+              :domain-name="scenarioTitle"
+              :streams="streamList"
+              :activities="activityList"
+              @select="openValueStreamNodePreview"
+            />
+          </template>
+
+          <template v-else-if="domainPage === 'directory'">
+            <div class="panel pm-dir-toolbar">
+              <div class="segmented pm-view-tabs" role="group" aria-label="目录视图切换">
+                <button type="button" :aria-pressed="viewParam === 'swimlane'" @click="setView('swimlane')">
+                  <Workflow :size="15" aria-hidden="true" />泳道工作台
+                </button>
+                <button type="button" :aria-pressed="viewParam === 'list'" @click="setView('list')">
+                  <ListTree :size="15" aria-hidden="true" />流程清单
+                </button>
+              </div>
+            </div>
+
             <!-- 流程清单 -->
           <section v-if="viewParam === 'list'" class="panel pm-list-panel">
             <div class="pm-list-tools">
@@ -2570,7 +2908,7 @@ async function openRetireDomain(domain?: DomainRecord) {
             </div>
             <div class="pm-list-summary">
               <span>共 {{ allListRows.length }} 条流程清单，当前筛选后 <b>{{ filteredListRows.length }}</b> 条</span>
-              <small>角色（{{ roleList.length }} 个）不归属具体价值流；选定价值流后仅显示该价值流下的活动与任务。</small>
+              <small>角色 {{ roleList.length }} 个 · 不归属具体价值流</small>
             </div>
             <div v-if="allListRows.length" class="pm-list-scroll">
             <div class="pm-list-table" role="table" aria-label="流程清单">
@@ -2609,7 +2947,7 @@ async function openRetireDomain(domain?: DomainRecord) {
             <div v-else class="pm-empty pm-empty-inline">
               <ListTree :size="24" />
               <h3>当前领域暂无流程清单数据</h3>
-              <p>价值流、活动、任务与角色均为空，可能该基线尚未导入该领域的流程模型。</p>
+              <p>价值流、活动、任务与角色均为空。</p>
             </div>
             <div v-if="allListRows.length && !filteredListRows.length" class="pm-empty pm-empty-inline">
               <Search :size="24" />
@@ -2629,7 +2967,6 @@ async function openRetireDomain(domain?: DomainRecord) {
               :editor="false"
               :historical="true"
               :meta="dirMeta"
-              :hint="dirHint"
               empty-text="当前领域暂无流程节点。"
               search-placeholder="查找价值流、活动或任务"
               @select="onTreeSelect"
@@ -2712,11 +3049,11 @@ async function openRetireDomain(domain?: DomainRecord) {
                           </button>
                         </li>
                       </ul>
-                      <p v-else class="pm-muted-note">该价值流下暂无活动。可切换到其他价值流，或在流程清单中查看全部资产。</p>
+                      <p v-else class="pm-muted-note">该价值流下暂无活动。</p>
                     </section>
 
                     <section v-if="roleList.length" class="pm-subpanel">
-                      <div class="pm-sec-head"><h4>领域角色</h4><span class="pm-sec-count">{{ roleList.length }} 个角色 · 点击浅层展开</span></div>
+                      <div class="pm-sec-head"><h4>领域角色</h4><span class="pm-sec-count">{{ roleList.length }} 个角色</span></div>
                       <div class="pm-role-chips">
                         <button
                           v-for="role in roleList"
@@ -2886,10 +3223,6 @@ async function openRetireDomain(domain?: DomainRecord) {
                       </template>
 
                       <template v-else-if="activeActivityTab === 'model'">
-                        <p class="pm-diagram-notice">
-                          <Info :size="14" />
-                          <span>模型图来自流程资产 attributes.flow，只读展示；如需调整请使用「编辑活动」创建草稿。</span>
-                        </p>
                         <p v-if="fullError" class="inline-error" role="alert">
                           模型图加载失败：{{ fullError }}
                           <button type="button" class="link" @click="retryFull(selectedActivity)">重试</button>
@@ -2995,7 +3328,7 @@ async function openRetireDomain(domain?: DomainRecord) {
                     <section class="pm-subpanel">
                       <div class="pm-sec-head">
                         <h4>任务属性</h4>
-                        <span class="pm-sec-count">{{ taskDisplayAsset && fullAsset && sameId(fullAsset.id, selectedTask.id) ? '完整字段' : '概要字段（按需加载）' }}</span>
+                        <span class="pm-sec-count">{{ taskDisplayAsset && fullAsset && sameId(fullAsset.id, selectedTask.id) ? '完整字段' : '概要字段' }}</span>
                       </div>
                       <dl v-if="selectedFields.primary.length" class="pm-def-grid">
                         <div v-for="row in selectedFields.primary" :key="row.key" class="pm-def-row">
@@ -3052,12 +3385,12 @@ async function openRetireDomain(domain?: DomainRecord) {
                 <section v-else key="empty" class="panel pm-empty">
                   <Layers :size="24" />
             <h3>当前领域暂无可展示的流程节点</h3>
-            <p>可切换领域，或在流程总览查看其他领域。</p>
             <button type="button" class="button" @click="backToOverview">返回流程总览</button>
                 </section>
               </Transition>
             </div>
           </div>
+          </template>
         </template>
 
         <div v-else class="panel pm-empty">
@@ -3184,7 +3517,7 @@ async function openRetireDomain(domain?: DomainRecord) {
                 </button>
               </template>
               <template v-else-if="preview.relatedTasks.length">
-                <p class="pp-muted">未找到完全同名的 L4 任务，以下按名称相似度列出可能的关联任务：</p>
+                <p class="pp-muted">未找到完全同名的 L4 任务，以下为名称相似的任务：</p>
                 <div class="pp-related-list">
                   <button v-for="task in preview.relatedTasks" :key="task.id" type="button" class="pp-related-item" @click="goTaskFromPreview(task)">
                     <span>{{ firstText(task.attributes.flowName, task.name) }}</span>
@@ -3192,7 +3525,7 @@ async function openRetireDomain(domain?: DomainRecord) {
                   </button>
                 </div>
               </template>
-              <p v-else class="pp-muted">{{ preview.structural ? '结构泳道图节点未能映射到任务资产。' : '未匹配到同名或近似的 L4 任务，可在所属活动的任务清单中继续查找。' }}</p>
+              <p v-else class="pp-muted">{{ preview.structural ? '结构泳道图节点未能映射到任务资产。' : '未匹配到同名或近似的 L4 任务。' }}</p>
             </section>
 
             <section v-if="preview.annotations.length" class="pp-sec">
@@ -3229,16 +3562,11 @@ async function openRetireDomain(domain?: DomainRecord) {
                 <div v-for="row in preview.extra" :key="row.key"><dt>{{ row.label }}</dt><dd>{{ row.value }}</dd></div>
               </dl>
             </section>
-            <section v-if="preview.asset.type === 'BUSINESS_ROLE'" class="pp-sec">
-              <div class="pp-sec-head"><span class="pp-ico"><Users :size="14" /></span><h4>角色说明</h4></div>
-              <p class="pp-remark">业务角色作为独立资产维护在干系人 / 角色视图中；此处展示其用途、定义与适用范围，便于对照泳道与任务中的参与角色。</p>
-            </section>
           </template>
         </div>
 
         <footer class="pp-foot">
           <p v-if="editError" class="pp-edit-error" role="alert">{{ editError }}</p>
-          <span class="pp-foot-note">浅层展开仅呈现当前上下文，不直接跳转；完整属性、关联与编辑请在内容页继续。</span>
           <div class="pp-foot-actions">
             <button type="button" class="button pp-cancel" @click="closePreview">关闭</button>
             <button v-if="previewEditTarget" type="button" class="button" :disabled="Boolean(editingId)" @click="editFromPreview">
@@ -3246,6 +3574,76 @@ async function openRetireDomain(domain?: DomainRecord) {
             </button>
             <button v-if="previewGoLabel" type="button" class="button primary pp-go" @click="goFromPreview">
               <ListTree :size="14" />{{ previewGoLabel }}
+            </button>
+          </div>
+        </footer>
+      </div>
+    </el-drawer>
+
+    <el-drawer
+      v-model="blockPreviewOpen"
+      :with-header="false"
+      :title="blockPreviewTitle"
+      size="min(540px, 94vw)"
+      class="pp-drawer"
+      modal-class="pp-overlay"
+      body-class="pp-host"
+      @closed="blockPreviewTopic = ''"
+    >
+      <div v-if="blockPreview" :key="blockPreview.item.topic" class="pp dm-preview">
+        <header class="pp-head">
+          <div class="pp-head-top">
+            <nav class="pp-crumbs" aria-label="领域分块路径">
+              <span class="pp-crumb">领域分块图</span>
+              <span class="pp-crumb-sep" aria-hidden="true">›</span>
+              <span class="pp-crumb is-cur">{{ blockPreview.blockLabel }}</span>
+            </nav>
+            <button type="button" class="pp-close" aria-label="关闭领域速览" title="关闭" @click="closeBlockPreview">
+              <X :size="16" aria-hidden="true" />
+            </button>
+          </div>
+          <div class="pp-title-row">
+            <h3 class="pp-title">{{ blockPreview.item.topic }}</h3>
+            <span v-if="blockPreview.domain?.domainLevelName" class="pp-badge">{{ blockPreview.domain.domainLevelName }}</span>
+          </div>
+          <div class="pp-meta">
+            <span v-if="blockPreview.domain?.code">编码 <b class="pp-code">{{ blockPreview.domain.code }}</b></span>
+            <span>产品服务分类 <b>{{ blockPreview.blockLabel }}</b></span>
+          </div>
+        </header>
+
+        <div class="pp-scroll">
+          <section class="pp-sec">
+            <div class="pp-sec-head">
+              <span class="pp-ico"><Network :size="14" aria-hidden="true" /></span>
+              <h4>领域模型</h4>
+            </div>
+            <dl class="db-stats">
+              <div><dt>价值流 L2</dt><dd>{{ blockPreview.item.valueStreams }}</dd></div>
+              <div><dt>活动 L3</dt><dd>{{ blockPreview.item.activities }}</dd></div>
+              <div><dt>任务 L4</dt><dd>{{ blockPreview.item.tasks }}</dd></div>
+              <div><dt>角色</dt><dd>{{ blockPreview.item.roles }}</dd></div>
+            </dl>
+          </section>
+
+          <section class="pp-sec">
+            <div class="pp-sec-head">
+              <span class="pp-ico"><ListTree :size="14" aria-hidden="true" /></span>
+              <h4>业务定义</h4>
+            </div>
+            <dl class="pp-summary">
+              <div><dt>业务目的</dt><dd>{{ blockPreview.domain?.purpose || '—' }}</dd></div>
+              <div><dt>业务定义</dt><dd>{{ blockPreview.domain?.definition || '—' }}</dd></div>
+              <div><dt>适用范围</dt><dd>{{ blockPreview.domain?.scope || '—' }}</dd></div>
+            </dl>
+          </section>
+        </div>
+
+        <footer class="pp-foot">
+          <div class="pp-foot-actions">
+            <button type="button" class="button pp-cancel" @click="closeBlockPreview">关闭</button>
+            <button type="button" class="button primary pp-go" @click="goFromBlockPreview">
+              <ListTree :size="14" aria-hidden="true" />查看领域详情
             </button>
           </div>
         </footer>
@@ -3261,7 +3659,6 @@ async function openRetireDomain(domain?: DomainRecord) {
       :close-on-press-escape="!domainBusy"
     >
       <div class="pm-domain-form">
-        <p class="pm-domain-note">领域用于组织流程模型目录；提交后生成评审草稿，进入建模中心继续完善。</p>
         <label class="field">
           <span>领域编码</span>
           <input v-model="domainCode" type="text" placeholder="如 CLR" :disabled="domainBusy" />
@@ -6063,4 +6460,155 @@ button.pm-crumb:hover {
 @media (max-width: 900px) {
   .pm-domain-meaning, .pm-domain-extra-row.is-two, .pm-domain-extra-row.is-three { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* ---------- 领域目录 / 领域分块图切换 ---------- */
+.pm-overview-tabs { flex: none; }
+.pm-overview-tabs button { white-space: nowrap; }
+.pm-overview-body.is-blocks { grid-template-columns: minmax(0, 1fr); }
+
+/* ---------- 领域分块图 ---------- */
+.db-board {
+  column-width: 250px;
+  column-gap: 12px;
+  padding: 1px 1px 4px;
+}
+.db-block {
+  break-inside: avoid;
+  page-break-inside: avoid;
+  margin: 0 0 12px;
+  overflow: hidden;
+  border: 1px solid #e5e8ee;
+  border-top: 3px solid #b00000;
+  border-radius: 8px;
+  background: #fff;
+}
+.db-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  border-bottom: 1px solid #edf0f4;
+  background: #f7f8fa;
+}
+.db-block-head h3 {
+  margin: 0;
+  min-width: 0;
+  color: #303946;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.db-block-count {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #e9edf2;
+  color: #5e6d80;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.db-block-nodes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: 7px;
+  padding: 10px 11px 12px;
+}
+.db-node {
+  display: block;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 8px;
+  border: 1px solid #e2e7ee;
+  border-radius: 6px;
+  background: #fff;
+  color: #34455a;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  text-align: center;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+}
+.db-node:hover {
+  border-color: #deb0b0;
+  background: #fff6f6;
+  color: #a00000;
+  transform: translateY(-1px);
+}
+.db-node:active { transform: translateY(0); }
+.db-node.is-active {
+  border-color: #b00000;
+  background: #fff0f0;
+  color: #a00000;
+  box-shadow: 0 0 0 2px rgba(176, 0, 0, 0.08);
+}
+.db-node:focus-visible {
+  outline: 2px solid rgba(176, 0, 0, 0.3);
+  outline-offset: 1px;
+  border-color: #c98383;
+  color: #a00000;
+}
+
+/* ---------- 领域节点缓冲抽屉 ---------- */
+.dm-preview { --lc: #a30000; --lc2: #870000; }
+.db-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin: 0;
+}
+.db-stats > div {
+  min-width: 0;
+  padding: 8px 9px;
+  border: 1px solid #e4e9f0;
+  border-radius: 8px;
+  background: #fff;
+}
+.db-stats dt {
+  color: #8997a8;
+  font-size: 10.5px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.db-stats dd {
+  margin: 2px 0 0;
+  color: #30445a;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 480px) {
+  .db-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .db-node { transition: none; }
+  .db-node:hover { transform: none; }
+}
+
+/* ---------- 领域详情四页 ---------- */
+.pm-domain-page-bar {
+  display: flex;
+  align-items: center;
+  padding: 8px 12px;
+}
+.pm-domain-page-tabs { flex-wrap: wrap; }
+.pm-domain-page-tabs button { white-space: nowrap; }
+.pm-dir-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  padding: 8px 12px;
+}
+.pm-context-state { min-height: 220px; }
 </style>

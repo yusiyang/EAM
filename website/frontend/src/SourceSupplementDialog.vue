@@ -415,7 +415,7 @@ watch([tab, title, dataUrl, uploadedFlow, drawFlow], () => {
         </div>
         <div v-else class="ssd-upload-empty">
           <Upload :size="20" aria-hidden="true" />
-          <span>还没有选择源泳道图文件。上传一张已有的泳道图截图即可补齐。</span>
+          <span>还没有选择源泳道图文件。</span>
         </div>
         <p v-if="uploadFlowCheck && uploadFlowCheck.ok" class="ssd-upload-check">
           物理格式校验通过 · 建议提示 {{ uploadFlowCheck.warnings.length }} 条（保存时确认）
@@ -448,7 +448,6 @@ watch([tab, title, dataUrl, uploadedFlow, drawFlow], () => {
             <em>{{ issue.category }}</em><span>{{ issue.message }}</span>
           </li>
         </ul>
-        <p class="ssd-validation-hint">可以「返回修改」继续调整；也可以选择忽略这些建议并保存。</p>
         <div class="ssd-validation-actions">
           <button type="button" class="button" @click="clearPending">返回修改</button>
           <button type="button" class="button primary" @click="acceptWarnings">忽略提示并保存</button>

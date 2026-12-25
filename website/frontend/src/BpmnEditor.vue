@@ -423,7 +423,7 @@ defineExpose({ validate: () => (props.modelValue.flow == null ? '' : validate())
           <datalist v-for="(list, key) in choices" :key="key" :id="marker + key">
             <option v-for="a in list" :key="a.id" :value="a.code">{{ a.name }}</option>
           </datalist> </template
-        ><span v-else class="muted">选择节点查看属性</span>
+        >
       </div>
     </div>
     <template v-if="!readonly">
@@ -446,7 +446,6 @@ defineExpose({ validate: () => (props.modelValue.flow == null ? '' : validate())
         <button type="button" class="button danger" @click="removeNode">删除节点</button>
       </div>
       <div v-if="lanes.length" class="tools">
-        <span class="muted">角色泳道 · 移空后可删除</span>
         <template v-for="l in lanes" :key="l.id">
           <input
             aria-label="泳道角色"

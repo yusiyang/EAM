@@ -339,6 +339,7 @@ function chainOf(a?: Asset): Asset[] {
   return chain
 }
 const selectedKey = computed(() => (selected.value ? String(selected.value.id) : ''))
+const productMainStateKey = computed(() => (selected.value ? `detail:${selected.value.id}` : 'list'))
 const selectedChain = computed(() => chainOf(selected.value))
 
 const columnLabels: Record<string, string> = {
@@ -424,11 +425,6 @@ const dirMeta = (a: Asset): DirMeta => {
 const dirCanAdd = (a: Asset) => canEdit.value && isCategory(a) && tierOf(a) === '产品组'
 const dirCanDrag = (a: Asset) => canEdit.value && a.type === 'PRODUCT'
 const dirReadonly = (a: Asset) => isCategory(a)
-const dirHint = computed(() =>
-  canEdit.value
-    ? '拖拽基础产品调整产品组 · 右键查看操作'
-    : '点击节点查看详情 · 方向键浏览目录 · 右键查看操作',
-)
 
 /* ---------- 条件实例化谱系 ---------- */
 type ViewKey = 'tree' | 'lineage'
@@ -457,36 +453,6 @@ type LineageCard = {
 }
 type LineageGroup = { name: string; cards: LineageCard[] }
 type LineageColumn = { line: string; groups: LineageGroup[]; subColumns: LineageGroup[][]; total: number }
-
-type LineColor = { main: string; soft: string }
-const LINE_COLORS: Record<string, LineColor> = {
-  存款: { main: '#2F6FED', soft: '#EAF1FF' },
-  贷款: { main: '#C00000', soft: '#FDECEC' },
-  中间业务及金融服务: { main: '#0E8A7D', soft: '#E6F6F3' },
-  投资: { main: '#B7791F', soft: '#FBF2E1' },
-  资金与同业: { main: '#6B46C1', soft: '#F1EBFB' },
-}
-// 数据新增未知产品线时按顺序取用，避免新列都落成同一种灰色
-const LINE_PALETTE: LineColor[] = [
-  { main: '#B83280', soft: '#FCE9F3' },
-  { main: '#5B7A12', soft: '#F1F6E4' },
-  { main: '#0284C7', soft: '#E6F3FB' },
-  { main: '#8A5A2B', soft: '#F7EEE4' },
-  { main: '#475569', soft: '#EEF2F6' },
-]
-function baseLineColor(line: string): LineColor | undefined {
-  return LINE_COLORS[canonicalLine(line)]
-}
-function lineVars(line: string): CSSProperties {
-  const c = lineColorMap.value.get(line) || LINE_PALETTE[0]!
-  return {
-    '--lc': c.main,
-    '--lc2': c.main + 'cc',
-    '--ls': c.soft,
-    '--ls-tint': c.soft + '55',
-    '--lc44': c.main + '44',
-  } as CSSProperties
-}
 
 function legacyOf(a: Asset): string[] {
   const raw = String(a.attributes?.legacyProductText || '').trim()
@@ -541,38 +507,22 @@ function lineageCard(a: Asset, byName: Map<string, Asset>): LineageCard {
     depends: dependencyNames(remarks).some((name) => byName.has(name)),
   }
 }
-// 产品组较多时拆为多个子列：每子列不超过 6 组，按估算高度（普通卡 / 条件卡 / 条件数量）连续均衡切分
-const GROUPS_PER_SUBCOL = 6
-function groupWeight(g: LineageGroup) {
-  return 1 + g.cards.reduce((n, c) => n + (c.conditional ? 3 + Math.max(0, c.conditions.length - 2) * 0.6 : 2), 0)
+function lineageCardSummary(card: LineageCard): string {
+  const source = card.conditional ? `条件实例化（${card.conditions.length} 个条件）` : '直接映射'
+  return `${source} → ${card.mapped ? `${card.legacy.length} 项可售` : '待映射'}`
 }
+function lineageCardAria(card: LineageCard): string {
+  const dependency = card.depends ? '，存在跨产品依赖' : ''
+  return `${card.asset.name}，${lineageCardSummary(card)}${dependency}，点击查看实例化速览`
+}
+// 产品组较多时拆为多个子列：每子列不超过 6 组，按原顺序均分。
+const GROUPS_PER_SUBCOL = 6
 function splitGroups(groups: LineageGroup[]): LineageGroup[][] {
   const parts = Math.min(groups.length, Math.max(1, Math.ceil(groups.length / GROUPS_PER_SUBCOL)))
   if (parts === 1) return [groups]
-  const weights = groups.map(groupWeight)
+  const size = Math.ceil(groups.length / parts)
   const result: LineageGroup[][] = []
-  let start = 0
-  let restTotal = weights.reduce((a, b) => a + b, 0)
-  for (let p = 0; p < parts - 1; p++) {
-    const restParts = parts - p - 1
-    const target = restTotal / (restParts + 1)
-    let acc = 0
-    let cut = start + 1
-    let best = Infinity
-    // 为后续子列至少保留 restParts 个产品组
-    for (let i = start; i < groups.length - restParts; i++) {
-      acc += weights[i]!
-      const diff = Math.abs(acc - target)
-      if (diff < best) {
-        best = diff
-        cut = i + 1
-      }
-    }
-    result.push(groups.slice(start, cut))
-    for (let i = start; i < cut; i++) restTotal -= weights[i]!
-    start = cut
-  }
-  result.push(groups.slice(start))
+  for (let start = 0; start < groups.length; start += size) result.push(groups.slice(start, start + size))
   return result
 }
 const lineage = computed<LineageColumn[]>(() => {
@@ -602,61 +552,11 @@ const lineage = computed<LineageColumn[]>(() => {
     })
 })
 const lineageCards = computed(() => lineage.value.flatMap((col) => col.groups.flatMap((g) => g.cards)))
-// 按实际产品线动态分配主题色：已知线（含改名别名线）用品牌色，全新线取调色板中未使用的颜色
-const lineColorMap = computed(() => {
-  const map = new Map<string, LineColor>()
-  const used = new Set<string>()
-  const rest: string[] = []
-  for (const col of lineage.value) {
-    const known = baseLineColor(col.line)
-    if (known && !used.has(known.main)) {
-      map.set(col.line, known)
-      used.add(known.main)
-    } else rest.push(col.line)
-  }
-  rest.forEach((line, i) => {
-    const c = LINE_PALETTE.find((p) => !used.has(p.main)) || LINE_PALETTE[i % LINE_PALETTE.length]!
-    map.set(line, c)
-    used.add(c.main)
-  })
-  return map
-})
-// 轨道数随产品线及其子列数动态变化，每个子列一条最小 196px 的轨道，列宽不足时容器内横向滚动
+// 轨道数随产品线及其子列数动态变化，每个子列一条最小 170px 的轨道，列宽不足时容器内横向滚动
 const lineageGrid = computed(() => {
   const tracks = lineage.value.reduce((n, col) => n + col.subColumns.length, 0)
-  return tracks ? `repeat(${tracks}, minmax(196px, 1fr))` : ''
+  return tracks ? `repeat(${tracks}, minmax(170px, 1fr))` : ''
 })
-function lineStyle(col: LineageColumn): CSSProperties {
-  return { ...lineVars(col.line), gridColumn: `span ${col.subColumns.length}` }
-}
-const lineageStats = computed(() => {
-  const cards = lineageCards.value
-  const cond = cards.filter((c) => c.conditional)
-  const plain = cards.filter((c) => !c.conditional)
-  return {
-    cond: cond.length,
-    condMapped: cond.filter((c) => c.mapped).length,
-    plain: plain.length,
-    plainMapped: plain.filter((c) => c.mapped).length,
-  }
-})
-const ruleCards = computed(() => lineageCards.value.filter((c) => c.conditions.some((tag) => tag.rule)))
-const enumSamples = computed(() => {
-  const names: string[] = []
-  for (const card of lineageCards.value)
-    for (const tag of card.conditions) if (!tag.rule && !names.includes(tag.text)) names.push(tag.text)
-  return names
-})
-const lineageFoot = computed(() => {
-  const kinds: string[] = []
-  if (enumSamples.value.length) {
-    const shown = enumSamples.value.slice(0, 4).join(' / ')
-    kinds.push(`枚举型条件：如 ${shown}${enumSamples.value.length > 4 ? ' 等' : ''}`)
-  }
-  if (ruleCards.value.length) kinds.push('规则型条件：见下方规则带')
-  return `读图：每条产品线 1 : N 展开为基础产品 → 带实例化条件的基础产品按实例化条件生成可售产品${kinds.length ? `（${kinds.join('；')}）` : ''} → 对应客户现状表三级产品（LEGACY_PRODUCT）`
-})
-
 const dependencyEdges = computed<{ a: Asset; b: Asset }[]>(() => {
   const byName = new Map(products.value.map((p) => [p.name, p]))
   const seen = new Set<string>()
@@ -673,63 +573,11 @@ const dependencyEdges = computed<{ a: Asset; b: Asset }[]>(() => {
   }
   return edges
 })
-// 依赖关系可能成链也可能成环/分叉：把全部依赖边拆成若干条通路，通路内相邻节点均为真实依赖，每条边只出现一次
-const dependencyChains = computed<Asset[][]>(() => {
-  const nodes = new Map<string, Asset>()
-  const edges: { a: string; b: string; used: boolean }[] = []
-  for (const { a, b } of dependencyEdges.value) {
-    nodes.set(String(a.id), a)
-    nodes.set(String(b.id), b)
-    edges.push({ a: String(a.id), b: String(b.id), used: false })
-  }
-  const orderKey = (n: Asset) => [
-    lineOrderIndex(productLineOf(n)),
-    groupOrderIndex(productLineOf(n), productGroupOf(n)),
-  ]
-  const byOrder = (x: string, y: string) => {
-    const a = nodes.get(x)!
-    const b = nodes.get(y)!
-    const ao = orderKey(a)
-    const bo = orderKey(b)
-    return ao[0] - bo[0] || ao[1] - bo[1] || compareText(a.code, b.code)
-  }
-  const keys = [...nodes.keys()].sort(byOrder)
-  const degree = (k: string) => edges.filter((e) => e.a === k || e.b === k).length
-  const hasUnused = (k: string) => edges.some((e) => !e.used && (e.a === k || e.b === k))
-  const takeUnused = (k: string) => {
-    const e = edges.find((x) => !x.used && (x.a === k || x.b === k))
-    if (!e) return ''
-    e.used = true
-    return e.a === k ? e.b : e.a
-  }
-  const starts = [...keys.filter((k) => degree(k) === 1), ...keys]
-  const chains: Asset[][] = []
-  for (const start of starts) {
-    while (hasUnused(start)) {
-      const chain: Asset[] = [nodes.get(start)!]
-      const seen = new Set<string>([start])
-      let cur = start
-      for (;;) {
-        const next = takeUnused(cur)
-        if (!next || seen.has(next)) break
-        seen.add(next)
-        chain.push(nodes.get(next)!)
-        cur = next
-      }
-      if (chain.length > 1) chains.push(chain)
-    }
-  }
-  return chains
-})
-const dependencyNotes = computed(() =>
-  lineageCards.value
-    .filter((c) => c.depends)
-    .map((c) => `${c.asset.name}：${text(c.asset.attributes.remarks)}`),
-)
-
-/* ---------- 谱系节点浅层展开 ---------- */
+/* ---------- 谱系节点实例化速览（缓冲页） ---------- */
 const previewOpen = ref(false)
 const previewCard = shallowRef<LineageCard>()
+type LineageScope = { kind: 'line'; line: string } | { kind: 'group'; line: string; group: string }
+const previewScope = shallowRef<LineageScope>()
 const previewSeq = ref(0)
 const cardByName = computed(() => new Map(lineageCards.value.map((c) => [c.asset.name, c])))
 const preview = computed(() => {
@@ -763,19 +611,95 @@ const preview = computed(() => {
     standard: String(attrs.standardCode ?? '').trim(),
   }
 })
-const previewStyle = computed<CSSProperties>(() => lineVars(preview.value?.line || ''))
-const previewTitle = computed(() => (preview.value ? `${preview.value.asset.name} · 浅层展开` : '基础产品浅层展开'))
+const scopePreview = computed(() => {
+  const scope = previewScope.value
+  if (!scope) return null
+  const col = lineage.value.find((item) => item.line === scope.line)
+  if (!col) return null
+  const group = scope.kind === 'group' ? col.groups.find((item) => item.name === scope.group) : undefined
+  if (scope.kind === 'group' && !group) return null
+  const cards = scope.kind === 'line' ? col.groups.flatMap((item) => item.cards) : group!.cards
+  const conditional = cards.filter((card) => card.conditional).length
+  const mapped = cards.filter((card) => card.mapped).length
+  const stats = [
+    ...(scope.kind === 'line' ? [{ label: '产品组', value: `${col.groups.length} 个` }] : []),
+    { label: '基础产品', value: `${cards.length} 项` },
+    { label: '条件实例化', value: `${conditional} 项` },
+    ...(scope.kind === 'line' ? [{ label: '直接映射', value: `${cards.length - conditional} 项` }] : []),
+    { label: '已映射', value: `${mapped} 项` },
+    { label: '待映射', value: `${cards.length - mapped} 项` },
+  ]
+  const children = scope.kind === 'line'
+    ? col.groups.map((item) => ({
+        key: `g:${item.name}`,
+        kind: 'group' as const,
+        name: item.name,
+        meta: `${item.cards.length} 项基础产品`,
+        group: item,
+      }))
+    : group!.cards.map((card) => ({
+        key: `p:${card.asset.id}`,
+        kind: 'product' as const,
+        name: card.asset.name,
+        meta: `${card.conditional ? '条件实例化' : '直接映射'} · ${card.mapped ? `${card.legacy.length} 项可售` : '待映射'}`,
+        card,
+      }))
+  const target = scope.kind === 'line'
+    ? lineCategoryNodes.value.find((node) => node.name === col.line)
+    : groupCategoryNodes.value.find((node) => node.name === scope.group && lineOfCategory(node) === col.line)
+  return {
+    kind: scope.kind,
+    levelLabel: scope.kind === 'line' ? '产品线' : '产品组',
+    name: scope.kind === 'line' ? col.line : scope.group,
+    line: col.line,
+    stats,
+    childrenLabel: scope.kind === 'line' ? '下辖产品组' : '基础产品',
+    children,
+    target,
+    actionLabel: scope.kind === 'line' ? '查看产品线详情' : '查看产品组详情',
+  }
+})
+const previewStyle = computed<CSSProperties>(() => ({
+  '--lc': '#a30000',
+  '--lc2': '#870000',
+  '--ls': '#fdeeee',
+  '--ls-tint': '#fdeeee55',
+  '--lc44': '#a3000044',
+}) as CSSProperties)
+const previewTitle = computed(() => {
+  if (preview.value) return `${preview.value.asset.name} · 实例化速览`
+  if (scopePreview.value) return `${scopePreview.value.name} · ${scopePreview.value.levelLabel}速览`
+  return '实例化速览'
+})
 function openLineagePreview(card: LineageCard) {
+  previewScope.value = undefined
   previewCard.value = card
   previewSeq.value++
   previewOpen.value = true
 }
-function openPreviewByName(name: string) {
-  const target = cardByName.value.get(name)
-  if (target) openLineagePreview(target)
+function openLinePreview(col: LineageColumn) {
+  previewCard.value = undefined
+  previewScope.value = { kind: 'line', line: col.line }
+  previewSeq.value++
+  previewOpen.value = true
+}
+function openGroupPreview(col: LineageColumn, group: LineageGroup) {
+  previewCard.value = undefined
+  previewScope.value = { kind: 'group', line: col.line, group: group.name }
+  previewSeq.value++
+  previewOpen.value = true
+}
+function openScopeChild(child: { kind: 'group' | 'product'; group?: LineageGroup; card?: LineageCard }) {
+  if (child.kind === 'group' && child.group && previewScope.value?.kind === 'line') {
+    previewScope.value = { kind: 'group', line: previewScope.value.line, group: child.group.name }
+    previewSeq.value++
+  } else if (child.card) {
+    openLineagePreview(child.card)
+  }
 }
 function previewRelated(card?: LineageCard) {
   if (!card || card === previewCard.value) return
+  previewScope.value = undefined
   previewCard.value = card
   previewSeq.value++
 }
@@ -784,6 +708,12 @@ function closePreview() {
 }
 async function goFromPreview() {
   const target = previewCard.value?.asset
+  if (!target) return
+  previewOpen.value = false
+  await locateFromLineage(target)
+}
+async function goFromScopePreview() {
+  const target = scopePreview.value?.target
   if (!target) return
   previewOpen.value = false
   await locateFromLineage(target)
@@ -1215,6 +1145,7 @@ onBeforeUnmount(() => {
       草稿已创建，更新未确认，请核对草稿
     </RouterLink>
 
+    <Transition name="model-view-swap" mode="out-in">
     <div v-if="view === 'tree'" class="product-layout">
       <DirectoryTree
         ref="dirTree"
@@ -1229,8 +1160,7 @@ onBeforeUnmount(() => {
         :can-add="dirCanAdd"
         :can-drag="dirCanDrag"
         :readonly="dirReadonly"
-        :hint="dirHint"
-        empty-text="暂无产品目录数据。请先导入产品分类清单。"
+        empty-text="暂无产品目录数据。"
         search-placeholder="查找产品、产品组或编码"
         add-label="新增基础产品"
         @select="selectNode"
@@ -1243,6 +1173,8 @@ onBeforeUnmount(() => {
       />
 
       <div class="product-main">
+        <Transition name="model-view-swap" mode="out-in">
+          <div :key="productMainStateKey" class="product-main-state">
         <div v-if="selected" class="model-detail-back">
           <button type="button" @click="clearSelection"><ArrowLeft :size="14" aria-hidden="true" />返回列表</button>
         </div>
@@ -1278,11 +1210,6 @@ onBeforeUnmount(() => {
           </ProductDetail>
           <div v-else class="detail-empty">
             <b>{{ products.length ? '未选择产品节点' : '暂无产品目录数据' }}</b>
-            <span>{{
-              products.length
-                ? '在左侧产品目录中点击产品线、产品组或基础产品，查看业务目的、定义、范围、层级关系与现状映射。'
-                : '可通过「导入清单」或「从模板新建」维护产品模型。'
-            }}</span>
             <button v-if="products.length" type="button" class="link" @click="selectRoot">选中根节点</button>
           </div>
         </section>
@@ -1311,144 +1238,52 @@ onBeforeUnmount(() => {
             @update:page-size="size = $event; page = 1"
           />
         </section>
+          </div>
+        </Transition>
       </div>
     </div>
 
     <section v-else class="lineage" aria-label="条件实例化谱系">
-      <header class="lg-head">
-        <h3>产品线 → 基础产品（1:N）· 条件实例化谱系</h3>
-        <p>
-          甲方口径：1 条产品线对应 N 项基础产品，基础产品按产品组归并；带条件的基础产品经「实例化条件」生成可售产品（对应客户现状表三级产品
-          LEGACY_PRODUCT），无实例化条件的基础产品直接对应现状产品。
-        </p>
-      </header>
-      <div class="lg-legend" role="note">
-        <div class="lg-lg-item">
-          <i class="lg-bar is-cond" aria-hidden="true"></i>
-          <span
-            ><b>条件实例化 · {{ lineageStats.cond }} 项</b
-            >：卡片左侧色条 +「条件实例化」徽标，配置条件后生成可售产品（{{ lineageStats.condMapped }} 已映射 /
-            {{ lineageStats.cond - lineageStats.condMapped }} 待映射）</span
-          >
-        </div>
-        <div class="lg-lg-item">
-          <i class="lg-bar is-plain" aria-hidden="true"></i>
-          <span
-            ><b>直接映射 · {{ lineageStats.plain }} 项</b
-            >：无侧条 +「直接映射」徽标，未配置实例化条件，直接对应现状产品（{{ lineageStats.plainMapped }} 已映射 /
-            {{ lineageStats.plain - lineageStats.plainMapped }} 待映射）</span
-          >
-        </div>
-        <div v-if="dependencyChains.length" class="lg-lg-item">
-          <span class="lg-dep-tag">依赖</span>
-          <span>跨产品依赖{{ dependencyEdges.length > 1 ? ` · ${dependencyEdges.length} 条` : '' }}</span>
-        </div>
-      </div>
       <div v-if="!lineage.length" class="lg-empty">当前范围内没有基础产品数据。</div>
       <div v-else class="lg-cols" :style="lineageGrid ? { gridTemplateColumns: lineageGrid } : undefined">
         <section
           v-for="col in lineage"
           :key="col.line"
           class="lg-col"
-          :style="lineStyle(col)"
+          :style="{ gridColumn: `span ${col.subColumns.length}` }"
           :aria-label="`${col.line}：${col.total} 项基础产品`"
         >
-          <header class="lg-col-head">
-            <div class="lg-col-top">
-              <b>{{ col.line }}</b>
-              <span class="lg-ratio">1 : {{ col.total }}</span>
-            </div>
-            <div class="lg-col-sub">{{ col.groups.length }} 个产品组 · <b>{{ col.total }}</b> 项基础产品</div>
-          </header>
+          <button type="button" class="lg-line-head" :aria-label="`${col.line}，查看产品线速览`" @click="openLinePreview(col)">{{ col.line }}</button>
           <div class="lg-col-body" :class="{ 'is-split': col.subColumns.length > 1 }">
             <div v-for="(sub, si) in col.subColumns" :key="si" class="lg-subcol">
-              <div v-for="group in sub" :key="group.name" class="lg-group">
-                <div class="lg-group-name">
+              <section v-for="group in sub" :key="group.name" class="lg-group">
+                <button type="button" class="lg-group-head" :aria-label="`${group.name}，查看产品组速览`" @click="openGroupPreview(col, group)">
                   <span>{{ group.name }}</span>
-                  <em>{{ group.cards.length }}</em>
-                </div>
-                <div class="lg-cards">
-                  <button
-                    v-for="card in group.cards"
-                    :key="card.asset.id"
-                    type="button"
-                    class="lg-card"
-                    :class="{ 'is-cond': card.conditional }"
-                    :title="`查看「${card.asset.name}」浅层展开`"
-                    aria-haspopup="dialog"
-                    @click="openLineagePreview(card)"
-                  >
-                    <span class="lg-card-top">
-                      <span class="lg-name">{{ card.asset.name }}</span>
-                      <span class="lg-kind" :class="card.conditional ? 'is-cond' : 'is-plain'">{{
-                        card.conditional ? '条件实例化' : '直接映射'
-                      }}</span>
-                    </span>
-                    <span class="lg-flow">
-                      <template v-if="card.conditional">
-                        <span class="lg-conds">
-                          <span v-for="(tag, ti) in card.conditions" :key="ti" class="lg-cond">{{ tag.text }}</span>
-                        </span>
-                        <span class="lg-arrow" aria-hidden="true">→</span>
-                        <span class="lg-inst" :class="{ 'is-none': !card.mapped }">{{
-                          card.mapped ? `现状 ${card.legacy.length} 项` : '待映射'
-                        }}</span>
-                        <span v-if="card.depends" class="lg-dep-tag">依赖</span>
-                      </template>
-                      <template v-else>
-                        <span class="lg-plain-note">无实例化条件</span>
-                        <span v-if="card.depends" class="lg-dep-tag">依赖</span>
-                        <span class="lg-grow"></span>
-                        <span class="lg-inst" :class="{ 'is-none': !card.mapped }">{{
-                          card.mapped ? `现状 ${card.legacy.length} 项` : '待映射'
-                        }}</span>
-                      </template>
-                    </span>
-                    <span v-if="card.conditional && card.mapped" class="lg-ex"
-                      >例：{{ card.legacy[0] }}{{ card.legacy.length > 1 ? ` 等 ${card.legacy.length} 项` : '' }}</span
-                    >
-                  </button>
-                </div>
-              </div>
+                </button>
+                <table class="lg-products" :aria-label="`${col.line} ${group.name} 基础产品`">
+                  <tbody>
+                    <tr v-for="card in group.cards" :key="card.asset.id">
+                      <td>
+                        <button
+                          type="button"
+                          class="lg-product"
+                          :title="`查看「${card.asset.name}」的实例化速览`"
+                          :aria-label="lineageCardAria(card)"
+                          aria-haspopup="dialog"
+                          @click="openLineagePreview(card)"
+                        >{{ card.asset.name }}</button>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </section>
             </div>
           </div>
         </section>
       </div>
-      <div v-if="ruleCards.length || dependencyChains.length" class="lg-bands">
-        <div v-for="card in ruleCards" :key="card.asset.id" class="lg-band rule">
-          <b>规则型条件 · {{ card.asset.name }}</b>
-          <span>{{ text(card.asset.attributes.remarks) }}</span>
-        </div>
-        <div v-if="dependencyChains.length" class="lg-band dep">
-          <span class="lg-band-title">跨产品依赖关系</span>
-          <div class="lg-dep-nodes">
-            <template v-for="(chain, ci) in dependencyChains" :key="ci">
-              <span v-if="ci > 0" class="lg-dep-more" aria-hidden="true">；</span>
-              <template v-for="(node, i) in chain" :key="node.id">
-                <span v-if="i > 0" class="lg-dep-link"><i aria-hidden="true"></i>依赖<i aria-hidden="true"></i></span>
-                <button
-                  v-if="cardByName.get(node.name)"
-                  type="button"
-                  class="lg-dep-node is-clickable"
-                  :title="`查看「${node.name}」浅层展开`"
-                  aria-haspopup="dialog"
-                  @click="openPreviewByName(node.name)"
-                >
-                  {{ node.name }}
-                </button>
-                <span v-else class="lg-dep-node">{{ node.name }}</span>
-              </template>
-            </template>
-          </div>
-          <span class="lg-dep-note">{{ dependencyNotes.join('；') }}</span>
-        </div>
-      </div>
-      <footer class="lg-foot">
-        <span>{{ lineageFoot }}</span>
-        <span>点击卡片查看浅层展开，再决定是否前往树形目录定位</span>
-      </footer>
     </section>
 
+    </Transition>
     <el-drawer v-model="dialog" :title="(editing ? '查看与变更' : '新增') + '基础产品'" size="min(680px,95vw)">
       <div class="drawer-form">
         <div class="form-grid">
@@ -1529,7 +1364,7 @@ onBeforeUnmount(() => {
               <span class="lp-crumb-sep" aria-hidden="true">›</span>
               <span class="lp-crumb is-cur">基础产品</span>
             </nav>
-            <button type="button" class="lp-close" aria-label="关闭浅层展开" title="关闭" @click="closePreview">
+            <button type="button" class="lp-close" aria-label="关闭实例化速览" title="关闭" @click="closePreview">
               <X :size="16" aria-hidden="true" />
             </button>
           </div>
@@ -1555,7 +1390,6 @@ onBeforeUnmount(() => {
             <div class="lp-sec-head">
               <span class="lp-ico"><Network :size="13" aria-hidden="true" /></span>
               <h4>实例化路径</h4>
-              <span class="lp-sec-en">PATH</span>
             </div>
             <div class="lp-flow">
               <div class="lp-flow-step">
@@ -1606,7 +1440,7 @@ onBeforeUnmount(() => {
                 <p>{{ preview.remarks }}</p>
               </div>
             </template>
-            <p v-else class="lp-muted">未维护实例化条件与备注，基础产品直接对应现状产品。</p>
+            <p v-else class="lp-muted">未维护实例化条件与备注。</p>
           </section>
 
           <section class="lp-sec">
@@ -1621,7 +1455,7 @@ onBeforeUnmount(() => {
               </span>
             </div>
             <p v-else class="lp-pending">
-              <b>待映射</b>：尚未关联客户现状表三级产品，可前往内容页在「完整属性与关联」中补充。
+              <b>待映射</b>：尚未关联客户现状表三级产品。
             </p>
           </section>
 
@@ -1638,7 +1472,7 @@ onBeforeUnmount(() => {
                     v-if="item.card"
                     type="button"
                     class="lp-dep-chip is-link"
-                    :title="`查看「${item.name}」的浅层展开`"
+                    :title="`查看「${item.name}」的实例化速览`"
                     @click="previewRelated(item.card)"
                   >
                     {{ item.name }}<ArrowRight :size="11" aria-hidden="true" />
@@ -1657,7 +1491,7 @@ onBeforeUnmount(() => {
                   :key="item.name"
                   type="button"
                   class="lp-dep-chip is-link"
-                  :title="`查看「${item.name}」的浅层展开`"
+                  :title="`查看「${item.name}」的实例化速览`"
                   @click="previewRelated(item.card)"
                 >
                   {{ item.name }}<ArrowRight :size="11" aria-hidden="true" />
@@ -1684,11 +1518,70 @@ onBeforeUnmount(() => {
         </div>
 
         <footer class="lp-foot">
-          <span class="lp-foot-note">浅层展开仅展示关键信息，完整属性与关联可在内容页查看。</span>
           <div class="lp-foot-actions">
             <button type="button" class="button lp-cancel" @click="closePreview">关闭</button>
             <button type="button" class="button primary lp-go" @click="goFromPreview">
-              <ListTree :size="14" aria-hidden="true" />前往内容页定位
+              <ListTree :size="14" aria-hidden="true" />查看完整详情
+            </button>
+          </div>
+        </footer>
+      </div>
+      <div v-else-if="scopePreview" :key="`scope:${previewSeq}`" class="lp" :style="previewStyle">
+        <header class="lp-head">
+          <div class="lp-head-top">
+            <nav class="lp-crumbs" aria-label="产品分类路径">
+              <span class="lp-crumb">产品线</span>
+              <template v-if="scopePreview.kind === 'group'">
+                <span class="lp-crumb-sep" aria-hidden="true">›</span>
+                <span class="lp-crumb">{{ scopePreview.line }}</span>
+                <span class="lp-crumb-sep" aria-hidden="true">›</span>
+                <span class="lp-crumb is-cur">产品组</span>
+              </template>
+            </nav>
+            <button type="button" class="lp-close" aria-label="关闭实例化速览" title="关闭" @click="closePreview">
+              <X :size="16" aria-hidden="true" />
+            </button>
+          </div>
+          <div class="lp-title-row">
+            <h3 class="lp-title">{{ scopePreview.name }}</h3>
+            <span class="lp-badge">{{ scopePreview.levelLabel }}</span>
+          </div>
+        </header>
+
+        <div class="lp-scroll">
+          <section class="lp-sec">
+            <div class="lp-sec-head">
+              <span class="lp-ico"><FileText :size="13" aria-hidden="true" /></span>
+              <h4>{{ scopePreview.kind === 'line' ? '产品线概览' : '产品组概览' }}</h4>
+            </div>
+            <dl class="lp-scope-stats">
+              <div v-for="row in scopePreview.stats" :key="row.label">
+                <dt>{{ row.label }}</dt>
+                <dd>{{ row.value }}</dd>
+              </div>
+            </dl>
+          </section>
+
+          <section class="lp-sec">
+            <div class="lp-sec-head">
+              <span class="lp-ico"><ListTree :size="13" aria-hidden="true" /></span>
+              <h4>{{ scopePreview.childrenLabel }}</h4>
+              <em class="lp-cnt">{{ scopePreview.children.length }}</em>
+            </div>
+            <div class="lp-scope-list">
+              <button v-for="child in scopePreview.children" :key="child.key" type="button" class="lp-scope-item" @click="openScopeChild(child)">
+                <span class="lp-scope-main"><b>{{ child.name }}</b><small>{{ child.meta }}</small></span>
+                <ArrowRight :size="13" aria-hidden="true" />
+              </button>
+            </div>
+          </section>
+        </div>
+
+        <footer class="lp-foot">
+          <div class="lp-foot-actions">
+            <button type="button" class="button lp-cancel" @click="closePreview">关闭</button>
+            <button v-if="scopePreview.target" type="button" class="button primary lp-go" @click="goFromScopePreview">
+              <ListTree :size="14" aria-hidden="true" />{{ scopePreview.actionLabel }}
             </button>
           </div>
         </footer>
@@ -1737,6 +1630,7 @@ onBeforeUnmount(() => {
   align-items: start;
   min-width: 0;
 }
+.product-main-state { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; min-width: 0; }
 .detail-panel {
   padding: 0;
   overflow: hidden;
@@ -1923,6 +1817,7 @@ onBeforeUnmount(() => {
   color: var(--ink);
   font-weight: 700;
 }
+.lg-lg-item .lg-kind { font-size: 10px; padding: 3px 6px; }
 .lg-bar {
   flex: 0 0 auto;
   display: inline-block;
@@ -1943,7 +1838,7 @@ onBeforeUnmount(() => {
 .lg-cols {
   display: grid;
   /* 实际轨道数由数据动态生成（见 lineageGrid），此处为无脚本兜底 */
-  grid-template-columns: repeat(5, minmax(196px, 1fr));
+  grid-template-columns: repeat(5, minmax(170px, 1fr));
   gap: 10px;
   align-items: start;
   overflow-x: auto;
@@ -2096,16 +1991,16 @@ onBeforeUnmount(() => {
 }
 .lg-card-top {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 6px;
   min-width: 0;
 }
 .lg-name {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 700;
   color: #23272e;
-  line-height: 1.3;
+  line-height: 1.35;
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -2128,6 +2023,32 @@ onBeforeUnmount(() => {
   background: #fff;
   border: 1px dashed #cfd6e0;
 }
+.lg-brief {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1px 4px;
+  margin-top: 4px;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #617188;
+}
+.lg-brief-source { white-space: nowrap; }
+.lg-brief-arrow { color: var(--lc, #546371); font-weight: 700; }
+.lg-brief-result { color: #37558a; font-weight: 700; white-space: nowrap; }
+.lg-brief-result.is-pending { color: #b4690e; }
+.lg-dep-dot {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  margin-left: 5px;
+  border-radius: 50%;
+  background: #6b46c1;
+  vertical-align: 1px;
+}
+.lg-lg-item .lg-dep-dot { margin-left: 0; }
 .lg-flow {
   display: flex;
   align-items: center;
@@ -2312,7 +2233,7 @@ onBeforeUnmount(() => {
   color: #8d97a7;
 }
 
-/* ---------- 谱系节点浅层展开抽屉 ---------- */
+/* ---------- 谱系节点实例化速览（缓冲页） ---------- */
 :global(.el-drawer__body.lp-host) {
   padding: 0;
   overflow: hidden;
@@ -2428,7 +2349,7 @@ onBeforeUnmount(() => {
   color: #4a5563;
 }
 .lp-badge.is-dep {
-  background: #3b2a63;
+  background: rgba(255, 255, 255, 0.2);
   color: #fff;
   border: 1px solid rgba(255, 255, 255, 0.35);
 }
@@ -2897,6 +2818,133 @@ onBeforeUnmount(() => {
 .assembly-tip {
   margin: 0;
   font-size: 12.5px;
+}
+
+/* ---------- 条件实例化谱系：系统红色层级列表 ---------- */
+.lg-cols { gap: 12px; padding: 0 0 4px; }
+.lg-col {
+  border: 1px solid #e5e8ee;
+  border-top: 1px solid #e5e8ee;
+  border-radius: 7px;
+  background: #fff;
+  box-shadow: none;
+}
+.lg-line-head {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 12px;
+  border: 0;
+  background: #b00000;
+  color: #fff;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.16s ease;
+}
+.lg-line-head:hover { background: #9a0000; }
+.lg-line-head:focus-visible { outline: 2px solid rgba(0, 0, 0, 0.28); outline-offset: -3px; }
+.lg-col-body { gap: 18px; padding: 12px 10px 15px; }
+.lg-col-body.is-split { gap: 12px; }
+.lg-subcol { gap: 18px; }
+.lg-group { gap: 0; }
+.lg-group-head {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 29px;
+  padding: 5px 9px;
+  border: 1px solid #e7c1c1;
+  border-radius: 4px;
+  background: #fff1f1;
+  color: #a00000;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.lg-group-head:hover { border-color: #d99a9a; background: #fee9e9; }
+.lg-group-head:focus-visible { outline: 2px solid rgba(176, 0, 0, 0.3); outline-offset: 1px; }
+.lg-products {
+  width: 100%;
+  margin-top: 4px;
+  border-collapse: collapse;
+  border-spacing: 0;
+  cursor: pointer;
+}
+.lg-products td { height: auto; padding: 0; border-bottom: 0; vertical-align: middle; }
+.lg-product {
+  display: block;
+  width: 100%;
+  min-height: 26px;
+  padding: 3px 10px 3px 12px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: #3a4656;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.55;
+  text-align: left;
+  cursor: pointer;
+  transform-origin: left center;
+  transition: transform 0.18s ease, color 0.18s ease, background-color 0.18s ease;
+}
+.lg-products:hover .lg-product { transform: scale(1.035); }
+.lg-products tr:hover .lg-product { color: #a00000; background: #fff8f8; }
+.lg-product:focus-visible { outline: 2px solid rgba(176, 0, 0, 0.3); outline-offset: -2px; color: #a00000; background: #fff8f8; }
+
+/* ---------- 产品线 / 产品组缓冲抽屉 ---------- */
+.lp-scope-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin: 0;
+}
+.lp-scope-stats > div {
+  min-width: 0;
+  padding: 8px 9px;
+  border: 1px solid #e4e9f0;
+  border-radius: 8px;
+  background: #fff;
+}
+.lp-scope-stats dt { color: #8997a8; font-size: 10.5px; line-height: 1.4; }
+.lp-scope-stats dd { margin: 2px 0 0; color: #30445a; font-size: 12.5px; font-weight: 700; line-height: 1.45; overflow-wrap: anywhere; }
+.lp-scope-list { display: flex; flex-direction: column; gap: 4px; }
+.lp-scope-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 1px solid #e3e8ef;
+  border-radius: 7px;
+  background: #fbfcfd;
+  color: #7b8a9b;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.lp-scope-item:hover { border-color: #ecc0c0; background: #fff7f7; }
+.lp-scope-item:focus-visible { outline: 2px solid rgba(192, 0, 0, 0.28); outline-offset: 1px; }
+.lp-scope-main { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
+.lp-scope-main b { color: #2c3c4f; font-size: 12px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
+.lp-scope-main small { color: #8897a8; font-size: 10.5px; line-height: 1.4; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) {
+  .lg-product,
+  .lg-line-head,
+  .lg-group-head,
+  .lp-scope-item { transition: none; }
+  .lg-products:hover .lg-product { transform: none; }
 }
 
 /* ---------- 动效 ---------- */

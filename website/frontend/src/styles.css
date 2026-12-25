@@ -40,6 +40,9 @@ body,
   height: 100%;
   margin: 0;
 }
+html { scrollbar-gutter: stable; }
+/* 所有 el-drawer/弹窗共用同一锁滚策略：保持原宽度，避免打开抽屉时挤压主内容或产生横向抖动。 */
+body.el-popup-parent--hidden { width: 100% !important; padding-right: 0 !important; }
 
 body {
   background: var(--canvas);
@@ -470,51 +473,37 @@ td .link { font-size: 14px; font-weight: 500; }
 .model-filter-select:focus-visible { outline: 2px solid rgba(79, 123, 181, 0.35); outline-offset: 1px; }
 .simple-list-scroll { max-height: calc(100dvh - 280px); min-height: 260px; overflow: auto; }
 
-/* 目录选中后进入详情、取消选择回列表、列表行进入缓冲小窗等切换统一动效。 */
-@keyframes model-switch-in {
-  from { opacity: 0; transform: translateY(5px); }
-  to { opacity: 1; transform: none; }
+/* 保留旧版慢速切换：先退出旧内容，再进入新内容，两段各 0.18s，约 0.36s。 */
+.model-view-swap-enter-active,
+.model-view-swap-leave-active {
+  transition: opacity 0.18s ease, transform 0.18s ease;
 }
-.cp-main > .cp-backrow,
-.cp-main > .cp-detail,
-.cp-main > .cp-list,
-.market-main > .model-detail-back,
-.market-main > .detail-panel,
-.market-main > .list-panel,
-.product-main > .model-detail-back,
-.product-main > .detail-panel,
-.product-main > .list-panel,
-.bo-main-state > *,
-.em-main > *,
-.pm-overview-main > .panel,
-.pm-overview-main > .model-search-window,
-.pm-workbench > * {
-  animation: model-switch-in 0.2s cubic-bezier(0.2, 0.75, 0.25, 1) both;
+.model-view-swap-enter-from {
+  opacity: 0;
+  transform: translateY(5px);
 }
-@media (prefers-reduced-motion: reduce) {
-  .cp-main > *,
-  .market-main > *,
-  .product-main > *,
-  .bo-main-state > *,
-  .em-main > *,
-  .pm-overview-main > *,
-  .pm-workbench > * {
-    animation: none !important;
-  }
+.model-view-swap-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
 }
-
-/* 统一六个模型页面切换的感知时长：进入内容统一 0.2s，外层 out-in 不再额外叠加等待。 */
+/* 流程与业务对象沿用原先的 out-in 两段式；全模型统一为每段 0.18s。 */
 .pm-view-enter-active,
 .pm-view-leave-active,
 .bo-swap-enter-active,
 .bo-swap-leave-active {
-  transition: none !important;
+  transition: opacity 0.18s ease, transform 0.18s ease !important;
 }
 .pm-panel-enter-active,
 .pm-panel-leave-active {
-  transition: opacity 0.1s cubic-bezier(0.2, 0.75, 0.25, 1), transform 0.1s cubic-bezier(0.2, 0.75, 0.25, 1) !important;
+  transition: opacity 0.18s ease, transform 0.18s ease !important;
 }
 @media (prefers-reduced-motion: reduce) {
+  .model-view-swap-enter-active,
+  .model-view-swap-leave-active,
+  .pm-view-enter-active,
+  .pm-view-leave-active,
+  .bo-swap-enter-active,
+  .bo-swap-leave-active,
   .pm-panel-enter-active,
   .pm-panel-leave-active {
     transition: none !important;

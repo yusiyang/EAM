@@ -286,9 +286,9 @@ const sparseMessage = computed(() => {
   const d = scene.value.diagnostics
   const nodes = d.nodeCount
   const edges = d.edgeCount
-  if (!nodes) return '未识别到流程节点：该页可能是版式说明或标题页，可结合流程属性与任务清单查看完整上下文。'
+  if (!nodes) return '未识别到流程节点'
   if (nodes < 4 || (nodes < 8 && edges === 0)) {
-    return `图形较稀疏（${nodes} 个节点 / ${edges} 条连线），可能为简化示意页，可结合流程属性与任务清单查看完整上下文。`
+    return `图形较稀疏（${nodes} 个节点 / ${edges} 条连线）`
   }
   return ''
 })
@@ -2075,12 +2075,7 @@ onBeforeUnmount(() => {
           <button type="button" class="flow-btn" title="添加终点" @click="addFlowNode('end')"><Plus :size="12" /><span>终点</span></button>
           <button type="button" class="flow-btn" :disabled="!editSel" title="删除选中的节点或连线（Delete）" @click="deleteEditSelection"><Trash2 :size="12" /><span>删除</span></button>
           <button type="button" class="flow-btn" :class="{ 'has-edits': hasEdits }" :disabled="!hasEdits" title="放弃本图全部手动编辑，恢复自动布局" @click="resetFlowEdits"><RotateCcw :size="12" /><span>还原</span></button>
-          <span class="editbar-hint" :title="editMode === 'structured'
-            ? '拖拽节点：吸附目标泳道中线与目标列；向左插入时新建一个节点列，目标列及右侧所有泳道节点全部右移 · 悬停节点从 + 端口拖出连线：两端实时模拟“光标所在边 +1 锚点”自动均分，松开吸附 · 拖拽起点/终点文字：沿圆环绕行并保持净空，接近正上/下/左/右轻微吸附 · 点选或悬停连线后拖拽段锚点：横线上下拖、竖线左右拖，对齐 4px 网格'
-            : '自由拖拽：节点任意摆放并跟随光标 · 连线端口随光标投影在边上 · 文字框任意移动 · 折线段锚点任意微调'">
-            {{ editMode === 'structured' ? '拖节点换泳道 / 向左拖到其他节点前会新增一列并把右侧所有节点右移 · 从 + 端口拖出连线自动均分锚点 · 拖文字绕圆吸附 · 拖折线段锚点按 4px 网格' : '节点 / 文字 / 连线端与折线段均可任意拖拽，不套用吸附规则' }}
-            <em class="editbar-local">仅本机展示</em>
-          </span>
+          <span class="editbar-local">仅本机展示</span>
         </div>
         <p v-if="editValidationNotice || notice" class="flow-notice">
           <Info :size="14" />
@@ -2698,9 +2693,6 @@ onBeforeUnmount(() => {
         <div class="flow-foot">
           <span>共 {{ scene.diagnostics.nodeCount }} 个流程节点 · {{ scene.edges.length }} 条连线 · {{ scene.lanes.length }} 条泳道</span>
           <span v-if="hasEdits" class="flow-foot-edited" title="手动编辑仅保存在本机浏览器，不修改模型数据">已应用本机手动编辑</span>
-          <span class="flow-foot-hint">{{ editing
-            ? '拖节点换泳道 · 悬停节点拖 + 连线 · 选中连线拖段锚点 · Delete 删除 · Esc 取消'
-            : '滚轮缩放 · 拖拽平移 · 点击节点查看浅层详情 · 点击泳道标签高亮' }}</span>
           <span v-if="exportError" class="flow-export-error" role="alert">{{ exportError }}</span>
         </div>
       </section>
@@ -3183,7 +3175,7 @@ onBeforeUnmount(() => {
 }
 
 .editbar-local {
-  margin-left: 6px;
+  margin-left: auto;
   padding: 1px 6px;
   border-radius: 999px;
   background: #f3f5f8;

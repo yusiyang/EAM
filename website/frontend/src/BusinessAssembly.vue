@@ -75,7 +75,6 @@ function mark(attrs: Data, key: string) {
       </tbody>
     </table>
   </div>
-  <p v-else-if="model.productTier !== '基础产品'" class="muted">选择基础产品维护装配明细。</p>
   <template v-else>
     <div v-if="editor" class="button-row">
       <button class="button" @click="set([...rows, { id: newId() }])">新增{{ tabs[tab] }}</button>

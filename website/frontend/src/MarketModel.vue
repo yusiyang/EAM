@@ -188,6 +188,7 @@ function chainOf(a?: Asset): Asset[] {
   return chain
 }
 const selectedKey = computed(() => (selected.value ? String(selected.value.id) : ''))
+const marketMainStateKey = computed(() => (selected.value ? `detail:${selected.value.id}` : 'list'))
 const selectedChain = computed(() => chainOf(selected.value))
 
 const tableColumns = computed(() => {
@@ -205,6 +206,15 @@ const fields = computed<Field[]>(() =>
 )
 
 /* ---------- 树形目录 ---------- */
+// 顶部的市场分类切换已经承担三分类入口；目录直接展开各分类内部节点，不再重复展示根节点。
+function isMarketDirectoryRoot(a: Asset): boolean {
+  return markets.includes(a.name) && !parentOf(a)
+}
+const hiddenRootIds = computed(() => new Set(
+  scope.value.filter(isMarketDirectoryRoot).map((a) => String(a.id)),
+))
+const dirTotal = computed(() => scope.value.length - hiddenRootIds.value.size)
+
 const dirRows = computed<DirRow[]>(() => {
   if (legacy.value) return []
   const rows: DirRow[] = []
@@ -223,15 +233,29 @@ const dirRows = computed<DirRow[]>(() => {
     rows[at].count = count
     rows[at].end = rows.length
   }
-  for (const r of roots.value) visit(r, 0)
-  for (const a of scope.value) visit(a, 0)
+  const promoted: Asset[] = []
+  for (const root of roots.value) {
+    if (hiddenRootIds.value.has(String(root.id))) {
+      seen.add(root)
+      for (const child of childrenOf(root)) {
+        if (!seen.has(child)) promoted.push(child)
+      }
+    } else {
+      promoted.push(root)
+    }
+  }
+  for (const r of promoted) visit(r, 0)
+  for (const a of scope.value) {
+    if (hiddenRootIds.value.has(String(a.id))) seen.add(a)
+    else visit(a, 0)
+  }
   return rows
 })
 
 const dirGroups = computed<DirGroup[]>(() => {
   if (!legacy.value) return []
   const map = new Map<number, Asset[]>()
-  for (const a of scope.value) {
+  for (const a of scope.value.filter((item) => !hiddenRootIds.value.has(String(item.id)))) {
     const lv = effectiveLevel(a)
     if (!map.has(lv)) map.set(lv, [])
     map.get(lv)!.push(a)
@@ -251,12 +275,6 @@ const dirMeta = (a: Asset): DirMeta => {
 }
 const dirCanAdd = (a: Asset) => props.editor && !props.historical && classOf(a) !== '未分类'
 const dirCanDrag = () => props.editor && !props.historical
-const dirHint = computed(() =>
-  props.editor && !props.historical
-    ? '拖拽调整上级 · 拖到顶部移至顶层 · 右键查看操作'
-    : '点击节点查看详情 · 方向键浏览目录 · 右键查看操作',
-)
-
 /* ---------- 选中 / 分类切换 ---------- */
 function isSelected(a: Asset) {
   return !!selected.value && sameId(selected.value.id, a.id)
@@ -1803,6 +1821,7 @@ watch(
     </RouterLink>
 
     <!-- 树形目录 -->
+    <Transition name="model-view-swap" mode="out-in">
     <div v-if="view === 'tree'" class="market-layout">
       <DirectoryTree
         ref="dirTree"
@@ -1810,14 +1829,13 @@ watch(
         title="分类目录"
         :rows="legacy ? [] : dirRows"
         :groups="legacy ? dirGroups : undefined"
-        :total="scope.length"
+        :total="dirTotal"
         :selected-id="selectedKey"
         :editor="editor"
         :historical="historical"
         :meta="dirMeta"
         :can-add="dirCanAdd"
         :can-drag="dirCanDrag"
-        :hint="dirHint"
         empty-text="当前分类暂无节点数据。"
         search-placeholder="查找名称或编码"
         @select="selectNode"
@@ -1838,6 +1856,8 @@ watch(
       </DirectoryTree>
 
       <div class="market-main">
+        <Transition name="model-view-swap" mode="out-in">
+          <div :key="marketMainStateKey" class="market-main-state">
         <div v-if="selected" class="model-detail-back">
           <button type="button" @click="clearSelection"><ArrowLeft :size="14" aria-hidden="true" />返回列表</button>
         </div>
@@ -1865,9 +1885,6 @@ watch(
           </MarketDetail>
           <div v-else class="detail-empty">
             <b>{{ scope.length ? '未选择分类节点' : '当前分类暂无节点数据' }}</b>
-            <span>{{
-              scope.length ? '在左侧分类目录中点击节点，查看业务目的、定义、范围与上下级关系。' : '可通过「导入清单」或「从模板新建」维护该分类维度。'
-            }}</span>
             <button v-if="scope.length" type="button" class="link" @click="selectRoot">选中根节点</button>
           </div>
         </section>
@@ -1896,6 +1913,8 @@ watch(
             @update:page-size="size = $event; page = 1"
           />
         </section>
+          </div>
+        </Transition>
       </div>
     </div>
 
@@ -1922,7 +1941,6 @@ watch(
             <span v-if="cpcMatch" class="cpc-match" :class="{ 'is-empty': !cpcMatch.matched.size }">
               {{ cpcMatch.matched.size ? `高亮匹配 ${cpcMatch.matched.size} 项` : '未找到匹配节点' }}
             </span>
-            <span class="cpc-hint">{{ cpcEdit ? (editMode === 'structured' ? '拖拽节点调整同级顺序（自动对齐落位）· 点击节点可在右侧调整颜色与间距' : '拖拽节点移动（全部下级随动）· 点击节点可在右侧调整顺序、尺寸与颜色') : '点击节点查看详情 · 滚轮 / 双指捏合缩放画布 · 连线表示上下级归属关系' }}</span>
           </template>
           <span class="cpc-spacer"></span>
           <div v-if="cpcDrawable" class="cpc-zoom" role="group" aria-label="缩放控制" title="缩放画布（支持鼠标滚轮与触摸板双指捏合）">
@@ -1975,7 +1993,7 @@ watch(
             <span>节点详情</span>
           </button>
         </div>
-        <div class="cpc-body" :class="{ 'has-aside': cpcPanelOpen }">
+        <div class="cpc-body">
           <div class="cpc-main">
             <header v-if="cpcDrawable" class="cpc-head">
               <div class="cpc-title-line">
@@ -1983,7 +2001,7 @@ watch(
                 <p class="cpc-counts">{{ cpcModel.subtitle }}</p>
               </div>
               <div class="cpc-rule" aria-hidden="true"></div>
-              <p class="cpc-def">{{ cpcModel.description ? `分类定义：${cpcModel.description}` : '分类结构：根节点 → 一级分类 → 二级分类 → 三级分类。' }}</p>
+              <p v-if="cpcModel.description" class="cpc-def">分类定义：{{ cpcModel.description }}</p>
             </header>
             <div
               ref="cpcScroll"
@@ -2037,13 +2055,6 @@ watch(
                     <button type="button" :aria-pressed="editMode === 'structured'" @click="setEditMode('structured')">结构化编辑</button>
                     <button type="button" :aria-pressed="editMode === 'free'" @click="setEditMode('free')">自由编辑</button>
                   </div>
-                  <p class="edit-hint">
-                    {{
-                      editMode === 'structured'
-                        ? '锁定对齐、统一尺寸与间距：拖拽节点仅调整同级顺序，周围节点自动让位并落位到标准槽位；仍可调整颜色与行/列间距。'
-                        : '可自由拖拽节点位置、修改节点尺寸与顺序，适合精细微调。'
-                    }}
-                  </p>
                   <p v-if="editMode === 'structured' && hasFreeTransformOverrides" class="edit-hint edit-warn">
                     自由编辑中保存的偏移与尺寸在结构化编辑下暂不生效，切回自由编辑可恢复。
                   </p>
@@ -2082,7 +2093,6 @@ watch(
                       <RotateCcw :size="13" aria-hidden="true" />恢复默认间距
                     </button>
                   </div>
-                  <p class="edit-hint">行间距作用于纵向（同级与上下级间隔），列间距作用于横向（分支与列间隔），统一缩放全部节点。</p>
                 </section>
 
                 <template v-if="editKey && editBox && selected">
@@ -2112,9 +2122,6 @@ watch(
                       </button>
                       <span v-if="editSiblings" class="edit-hint">第 {{ editSiblings.index + 1 }} / {{ editSiblings.list.length }} 个同级节点</span>
                     </div>
-                    <p v-if="editMode === 'structured' && editSiblings && editSiblings.list.length > 1" class="edit-hint">
-                      也可在图中按住节点{{ editBox.kind === 'group' || editBox.kind === 'root' ? '左右' : '上下' }}拖拽，周围节点会自动让位，松开即落位。
-                    </p>
                   </section>
 
                   <section v-if="editMode === 'free'" class="edit-sec">
@@ -2195,7 +2202,6 @@ watch(
 
                   <section v-if="editMode === 'free'" class="edit-sec">
                     <h5>节点位置</h5>
-                    <p class="edit-hint">直接在图中拖拽节点即可移动位置；拖拽上级节点时，其全部下级会同步随动。</p>
                     <div class="edit-btns">
                       <button
                         type="button"
@@ -2211,16 +2217,9 @@ watch(
                     </div>
                   </section>
                 </template>
-                <p v-else class="edit-empty">
-                  {{
-                    editMode === 'structured'
-                      ? '点击图中的节点，可在此调整它的颜色与同级顺序；也可直接拖拽节点调整同级顺序。'
-                      : '点击图中的节点，可在此调整它的顺序、尺寸、颜色与位置。'
-                  }}
-                </p>
 
                 <section class="edit-sec edit-global">
-                  <p class="edit-hint">布局调整仅保存在本机浏览器，只影响当前市场模型的展示效果，不会修改模型内容，也不影响其他同事。</p>
+                  <p class="edit-hint">仅保存在本机浏览器，不修改模型内容。</p>
                   <button type="button" class="button" :disabled="!hasCpcOverrides" @click="resetCpcLayout">
                     <RotateCcw :size="13" aria-hidden="true" />重置全部布局
                   </button>
@@ -2237,13 +2236,14 @@ watch(
                   compact
                   @select="selectNode"
                 />
-                <p v-else class="muted">点击图内节点查看分类详情。</p>
+                <p v-else class="muted">未选择节点</p>
               </div>
             </div>
           </aside>
         </div>
       </section>
     </div>
+    </Transition>
 
     <Teleport to="body">
       <div v-if="cpcFull" class="cpc-full" role="dialog" aria-modal="true" aria-label="CPC 树形图全屏展示">
@@ -2421,6 +2421,7 @@ watch(
   align-items: start;
   min-width: 0;
 }
+.market-main-state { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; min-width: 0; }
 .detail-panel {
   padding: 0;
   overflow: hidden;
@@ -2671,10 +2672,6 @@ watch(
   min-width: 0;
   display: flex;
   flex-direction: column;
-  transition: padding-right 0.34s cubic-bezier(0.22, 1, 0.36, 1);
-}
-.cpc-body.has-aside .cpc-main {
-  padding-right: 340px;
 }
 .cpc-head {
   flex: none;
@@ -3172,9 +3169,6 @@ watch(
   }
 }
 @media (max-width: 1080px) {
-  .cpc-body.has-aside .cpc-main {
-    padding-right: 0;
-  }
   .cpc-aside {
     width: min(340px, 86vw);
     box-shadow: var(--overlay);

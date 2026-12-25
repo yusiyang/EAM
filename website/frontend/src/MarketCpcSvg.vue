@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import type { CpcBox, CpcBoxView, CpcLayout } from './marketCpc'
 
 const props = defineProps<{
@@ -13,14 +13,64 @@ const props = defineProps<{
   sorting?: boolean
   sortAxis?: Record<string, 'x' | 'y'>
   draggingKey?: string
+  expansion?: Record<string, { expanded: boolean; count: string; label: string }>
+  animateLayout?: boolean
 }>()
 
 const emit = defineEmits<{
   pick: [box: CpcBox]
   press: [box: CpcBox, event: PointerEvent]
+  'toggle-expand': [key: string]
 }>()
 
 const dragging = computed(() => props.draggingKey || '')
+const svgRoot = ref<SVGSVGElement>()
+
+watch(
+  () => props.boxes,
+  (next, previous) => {
+    if (!props.animateLayout || !previous?.length) return
+    const oldByKey = new Map(previous.map((item) => [item.box.nodeKey, item.box]))
+    void nextTick(() => {
+      const root = svgRoot.value
+      if (!root || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+      const nodes = new Map(
+        Array.from(root.querySelectorAll<SVGGElement>('[data-node-key]')).map((el) => [el.dataset.nodeKey || '', el]),
+      )
+      for (const item of next) {
+        const el = nodes.get(item.box.nodeKey)
+        if (!el) continue
+        el.getAnimations().forEach((animation) => animation.cancel())
+        const old = oldByKey.get(item.box.nodeKey)
+        if (old) {
+          const moved = Math.abs(old.x - item.box.x) > 0.1 || Math.abs(old.y - item.box.y) > 0.1
+          const resized = Math.abs(old.w - item.box.w) > 0.1 || Math.abs(old.h - item.box.h) > 0.1
+          if (moved || resized) {
+            const scale = resized ? ` scale(${old.w / item.box.w}, ${old.h / item.box.h})` : ''
+            el.animate(
+              [
+                { transform: `translate(${old.x}px, ${old.y}px)${scale}` },
+                { transform: `translate(${item.box.x}px, ${item.box.y}px)` },
+              ],
+              { duration: 260, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+            )
+          }
+        } else {
+          const tx = item.box.x
+          const ty = item.box.y
+          el.animate(
+            [
+              { opacity: 0, transform: `translate(${tx}px, ${ty - 4}px)` },
+              { opacity: 1, transform: `translate(${tx}px, ${ty}px)` },
+            ],
+            { duration: 220, easing: 'ease-out' },
+          )
+        }
+      }
+    })
+  },
+  { flush: 'post' },
+)
 
 function press(box: CpcBox, event: Event) {
   emit('press', box, event as PointerEvent)
@@ -29,6 +79,7 @@ function press(box: CpcBox, event: Event) {
 
 <template>
   <svg
+    ref="svgRoot"
     class="cpc-svg"
     :class="{ 'is-editable': editable, 'is-structured': structured, 'is-sorting': sorting }"
     :width="svgW"
@@ -86,7 +137,8 @@ function press(box: CpcBox, event: Event) {
     </text>
     <g
       v-for="v in boxes"
-      :key="v.box.key"
+      :key="animateLayout ? v.box.nodeKey : v.box.key"
+      :data-node-key="v.box.nodeKey"
       class="cpc-box"
       :class="[
         {
@@ -156,6 +208,26 @@ function press(box: CpcBox, event: Event) {
       >
         {{ t.text }}
       </text>
+      <g
+        v-if="expansion && expansion[v.box.nodeKey]"
+        class="cpc-expand"
+        :transform="`translate(${v.box.w - 16} ${Math.round(v.box.h / 2)})`"
+        role="button"
+        tabindex="0"
+        :aria-label="expansion[v.box.nodeKey]?.label"
+        :aria-expanded="expansion[v.box.nodeKey]?.expanded"
+        @click.stop="emit('toggle-expand', v.box.nodeKey)"
+        @pointerdown.stop.prevent
+        @keydown.enter.stop.prevent="emit('toggle-expand', v.box.nodeKey)"
+        @keydown.space.stop.prevent="emit('toggle-expand', v.box.nodeKey)"
+      >
+        <title>{{ expansion[v.box.nodeKey]?.label }}</title>
+        <rect class="hit" x="-16" :y="-v.box.h / 2" width="32" :height="v.box.h" fill="transparent" />
+        <circle class="bg" r="9" />
+        <path v-if="!expansion[v.box.nodeKey]?.expanded" class="icon" d="M -4 -2 L 0 2 L 4 -2" />
+        <path v-else class="icon" d="M -4 2 L 0 -2 L 4 2" />
+        <text v-if="expansion[v.box.nodeKey]?.count" class="count" x="-15" y="3.5" text-anchor="end">{{ expansion[v.box.nodeKey]?.count }}</text>
+      </g>
     </g>
   </svg>
 </template>
@@ -188,6 +260,55 @@ function press(box: CpcBox, event: Event) {
 .cpc-box:focus-visible .bk {
   stroke: var(--action);
   stroke-width: 2;
+}
+.cpc-expand {
+  cursor: pointer;
+  outline: none;
+}
+.cpc-expand:focus { outline: none; }
+.cpc-expand:focus-visible .bg { stroke: var(--action); stroke-width: 2; }
+.cpc-expand .hit {
+  pointer-events: all;
+}
+.cpc-expand .bg {
+  transition: fill 0.14s ease, stroke 0.14s ease;
+}
+.cpc-expand .icon {
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+.cpc-expand .count {
+  font-size: 10px;
+  font-weight: 700;
+  pointer-events: none;
+}
+.cpc-box.k-group .cpc-expand .bg {
+  fill: rgba(255, 255, 255, 0.16);
+  stroke: rgba(255, 255, 255, 0.78);
+}
+.cpc-box.k-group .cpc-expand:hover .bg {
+  fill: rgba(255, 255, 255, 0.3);
+}
+.cpc-box.k-group .cpc-expand .icon {
+  stroke: #fff;
+}
+.cpc-box.k-group .cpc-expand .count {
+  fill: rgba(255, 255, 255, 0.88);
+}
+.cpc-box.k-item .cpc-expand .bg {
+  fill: #fff;
+  stroke: #d7a5a5;
+}
+.cpc-box.k-item .cpc-expand:hover .bg {
+  fill: #fff5f5;
+  stroke: #c86a6a;
+}
+.cpc-box.k-item .cpc-expand .icon {
+  stroke: #951818;
+}
+.cpc-box.k-item .cpc-expand .count {
+  fill: #9a5a5a;
 }
 .cpc-box.is-dim {
   opacity: 0.24;

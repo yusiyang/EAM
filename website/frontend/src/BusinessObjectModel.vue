@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Download, Layers3, ListTree, Network, Pencil, Plus, Search, Trash2, Upload, X } from 'lucide-vue-next'
 import { ApiError, api, errorText, loadGraph, type Asset, type Edge, type GraphData } from './api'
 import BusinessMap from './BusinessMap.vue'
+import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import ModelBar from './ModelBar.vue'
 import ModelPdsList, { type PdsListRow } from './ModelPdsList.vue'
 import ModelSelect from './ModelSelect.vue'
@@ -56,6 +57,7 @@ const TOPIC_TONES: Record<string, TopicTone> = {
 const FALLBACK_TONE = TOPIC_TONES['未分类']
 
 const toolsRef = ref<InstanceType<typeof BusinessMap> | null>(null)
+const boTree = ref<InstanceType<typeof DirectoryTree> | null>(null)
 const canEdit = computed(() => props.editor && !props.historical)
 const activeTopic = ref('')
 const expandedTopics = ref<string[]>([])
@@ -111,6 +113,66 @@ const atlas = computed(() => buildBusinessObjectAtlas(ledgerGraph.value))
 const objects = computed(() => atlas.value.objects)
 const topics = computed(() => atlas.value.topics)
 const topicByName = computed(() => new Map(topics.value.map((topic) => [topic.name, topic])))
+
+function boDirectoryTopicAsset(topic: BusinessObjectTopic): Asset {
+  return {
+    id: `bo-dir:topic:${topic.name}`,
+    code: '',
+    name: topic.name,
+    domain: 'BUSINESS',
+    type: 'BUSINESS_OBJECT_DIRECTORY_TOPIC',
+    status: 'ACTIVE',
+    version: 0,
+    orgId: '',
+    attributes: { synthetic: true, directoryTopic: true, directoryObjectCount: topic.objectsByName.length },
+  }
+}
+
+const boDirRows = computed<DirRow[]>(() => {
+  const rows: DirRow[] = []
+  for (const topic of topics.value) {
+    const start = rows.length
+    rows.push({ a: boDirectoryTopicAsset(topic), depth: 0, count: topic.objectsByName.length, end: 0 })
+    for (const object of topic.objectsByName) rows.push({ a: object, depth: 1, count: 0, end: 0 })
+    rows[start].end = rows.length
+  }
+  return rows
+})
+
+function boDirMeta(asset: Asset): DirMeta {
+  if (asset.attributes?.directoryTopic) {
+    const topic = topics.value.find((item) => item.name === asset.name)
+    return {
+      tag: '主题',
+      extra: topic ? `${topic.objectsByName.length} 个对象 · ${entitiesReady.value ? `${topic.entityCount} 个实体` : '实体加载中'}` : '',
+    }
+  }
+  return {
+    code: asset.code,
+    extra: entitiesReady.value ? `${entityCountOf(atlas.value, asset.id)} 个关联实体` : '实体加载中',
+  }
+}
+
+function boDirSearchText(asset: Asset): string {
+  if (asset.attributes?.directoryTopic) return asset.name
+  const attrs = asset.attributes || {}
+  return [asset.name, asset.code, attrs.purpose, attrs.definition, attrs.scope, attrs.subject, attrs.sourceAction]
+    .filter(Boolean).join(' ')
+}
+
+function boDirExpandOnly(asset: Asset): boolean {
+  return Boolean(asset.attributes?.directoryTopic)
+}
+
+const boDirectorySelectedId = computed(() =>
+  !selectedId.value && activeTopic.value ? `bo-dir:topic:${activeTopic.value}` : selectedId.value)
+
+function selectBoDirectoryNode(asset: Asset) {
+  if (asset.attributes?.directoryTopic) return
+  const object = objects.value.find((item) => String(item.id) === String(asset.id))
+  if (object) openObject(object)
+}
+
 const activeTopicData = computed(() => topicByName.value.get(activeTopic.value) || null)
 const selectedObject = computed(() => objects.value.find((object) => String(object.id) === selectedId.value) || null)
 const allObjectsSorted = computed(() => [...objects.value]
@@ -321,6 +383,7 @@ function openAll() {
   boActionFilter.value = ''
   topicPage.value = 1
   topicPreviewOpen.value = false
+  void nextTick(() => boTree.value?.clearSearch())
 }
 
 function openTopic(name: string) {
@@ -333,6 +396,7 @@ function openTopic(name: string) {
   topicPage.value = 1
   topicPreviewOpen.value = false
   expandTopic(name)
+  void nextTick(() => boTree.value?.clearSearch())
 }
 
 function isTopicExpanded(name: string): boolean {
@@ -353,6 +417,14 @@ function expandAllTopics() {
 
 function collapseAllTopics() {
   expandedTopics.value = []
+}
+const hasExpandableTopics = computed(() => topics.value.some((topic) => topic.objects.length > 0))
+const hasCollapsedTopics = computed(() => topics.value.some((topic) =>
+  topic.objects.length > 0 && !expandedTopics.value.includes(topic.name)))
+const allTopicsToggleLabel = computed(() => (hasCollapsedTopics.value ? '全部展开' : '全部折叠'))
+function toggleAllTopics() {
+  if (hasCollapsedTopics.value) expandAllTopics()
+  else collapseAllTopics()
 }
 
 function onDirectoryTopicClick(name: string) {
@@ -385,6 +457,7 @@ function goFromTopicPreview() {
 
 function openObject(object: Asset) {
   selectedId.value = String(object.id)
+  void nextTick(() => boTree.value?.reveal(object))
 }
 
 async function runTools(action: (tools: InstanceType<typeof BusinessMap>) => void) {
@@ -597,6 +670,11 @@ onBeforeUnmount(() => {
   loadSequence += 1
   loadAbort?.abort()
 })
+watch(boTree, async (tree) => {
+  if (!tree) return
+  await nextTick()
+  tree.collapseAll()
+})
 watch(() => props.baseline, () => { void loadAtlas(true) })
 watch(() => props.refreshKey, () => { void loadAtlas(true) })
 watch(
@@ -663,80 +741,23 @@ watch(
     </div>
     <template v-else>
       <div class="bo-layout">
-      <aside class="bo-side panel" aria-label="业务对象目录">
-        <header class="bo-side-head">
-          <div>
-            <strong>业务对象目录</strong>
-            <span class="bo-side-total">{{ objects.length }} 个对象</span>
-          </div>
-          <div class="bo-side-tools">
-            <button type="button" class="link" @click="expandAllTopics">全部展开</button>
-            <button type="button" class="link" @click="collapseAllTopics">全部折叠</button>
-          </div>
-        </header>
-        <label class="bo-search">
-          <Search :size="15" aria-hidden="true" />
-          <input
-            v-model="query"
-            type="search"
-            placeholder="搜索名称、编码、目的或定义"
-            aria-label="搜索业务对象"
-            @keydown.esc="clearQuery"
-          />
-          <button v-if="query" type="button" aria-label="清空搜索" @click="clearQuery"><X :size="13" aria-hidden="true" /></button>
-        </label>
-        <div class="bo-side-scroll">
-          <template v-if="normalizedQuery">
-            <div class="bo-side-caption"><span>搜索结果</span><b>{{ searchResults.length }}</b></div>
-            <button
-              v-for="object in searchResultsShown"
-              :key="object.id"
-              type="button"
-              class="bo-dir-object"
-              :class="{ 'is-selected': selectedId === String(object.id) }"
-              @click="openSearchObject(object)"
-            >
-              <span class="bo-dir-obj-name">{{ object.name }}</span>
-              <span class="bo-dir-obj-meta">{{ objectSubject(object) }} · {{ objectAction(object) }} · {{ entitiesReady ? `${entityCountOf(atlas, object.id)} 个实体` : '实体加载中' }}</span>
-            </button>
-            <p v-if="searchResults.length > searchResultsShown.length" class="bo-side-empty">
-              共匹配 {{ searchResults.length }} 条，仅显示前 {{ searchResultsShown.length }} 条
-            </p>
-            <p v-if="!searchResults.length" class="bo-side-empty">未找到匹配的业务对象</p>
-          </template>
-          <template v-else>
-            <div v-for="topic in topics" :key="topic.name" class="bo-dir-group">
-              <button
-                type="button"
-                class="bo-dir-topic"
-                :class="{ 'is-active': activeTopic === topic.name }"
-                :aria-expanded="isTopicExpanded(topic.name)"
-                @click="onDirectoryTopicClick(topic.name)"
-              >
-                <span class="bo-dir-dot" :style="{ background: toneOf(topic.name).main }" aria-hidden="true"></span>
-                <span class="bo-dir-topic-name">{{ topic.name }}</span>
-                <small>{{ entitiesReady ? `${topic.entityCount} 实体` : '实体加载中' }}</small>
-                <b>{{ topic.objects.length }}</b>
-                <ChevronDown v-if="isTopicExpanded(topic.name)" :size="13" aria-hidden="true" />
-                <ChevronRight v-else :size="13" aria-hidden="true" />
-              </button>
-              <div v-if="isTopicExpanded(topic.name)" class="bo-dir-children">
-                <button
-                  v-for="object in topic.objectsByName"
-                  :key="object.id"
-                  type="button"
-                  class="bo-dir-object"
-                  :class="{ 'is-selected': selectedId === String(object.id) }"
-                  @click="openObject(object)"
-                >
-                  <span class="bo-dir-obj-name">{{ object.name }}</span>
-                  <span class="bo-dir-obj-meta">{{ entitiesReady ? `${entityCountOf(atlas, object.id)} 个关联实体` : '实体加载中' }}</span>
-                </button>
-              </div>
-            </div>
-          </template>
-        </div>
-      </aside>
+      <DirectoryTree
+        ref="boTree"
+        class="bo-tree-panel"
+        title="业务对象目录"
+        :rows="boDirRows"
+        :total="objects.length"
+        :selected-id="boDirectorySelectedId"
+        :meta="boDirMeta"
+        :search-text="boDirSearchText"
+        :expand-only="boDirExpandOnly"
+        :swap-key="baseline || 'current'"
+        :context-menu="false"
+        search-placeholder="搜索名称、编码、目的或定义"
+        empty-text="当前暂无业务对象数据。"
+        @select="selectBoDirectoryNode"
+        @locate="selectBoDirectoryNode"
+      />
 
       <main class="bo-main">
         <Transition name="bo-swap" mode="out-in">
@@ -1018,12 +1039,13 @@ watch(
 .bo-history-tag { padding: 1px 7px; border-radius: 999px; background: #fff7e6; color: #9a6a1c; font-size: 11px; }
 
 .bo-layout { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 14px; align-items: start; min-width: 0; }
+.bo-tree-panel { position: sticky; top: 72px; max-height: calc(100dvh - 86px); min-height: 0; }
 .bo-side { position: sticky; top: 72px; max-height: calc(100vh - 86px); overflow: hidden; min-width: 0; }
 .bo-side-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 3px 8px; padding: 13px 14px 8px; }
 .bo-side-head strong { font-size: 13.5px; color: #27394d; }
 .bo-side-tools { display: inline-flex; align-items: center; gap: 8px; }
-.bo-side-tools .link { padding: 0; color: #8c6c49; font-size: 11px; white-space: nowrap; }
-.bo-side-tools .link:hover { color: var(--action); }
+.bo-side-tools .link { display: inline-flex; align-items: center; justify-content: center; min-height: 26px; padding: 0 5px; border-radius: 5px; color: #8c6c49; font-size: 12px; white-space: nowrap; }
+.bo-side-tools .link:hover { color: var(--action); background: #fbf6ef; }
 .bo-side-total { margin-left: 7px; color: #8997a8; font-size: 11.5px; }
 .bo-search { display: flex; align-items: center; gap: 6px; margin: 0 10px 8px; padding: 0 8px; border: 1px solid #dce4ed; border-radius: 8px; background: #fff; transition: border-color 0.18s ease, box-shadow 0.18s ease; }
 .bo-search:focus-within { border-color: #adc3da; box-shadow: 0 0 0 2px rgba(75, 123, 181, 0.1); }

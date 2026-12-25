@@ -182,7 +182,6 @@ function copyCode() {
           <div class="d-card-head">
             <span class="d-ico ico-cat"><ListTree :size="13" aria-hidden="true" /></span>
             <span class="d-label">目录节点说明</span>
-            <span class="d-en">CATALOG</span>
           </div>
           <p class="d-text">{{ categoryNote }}</p>
         </article>
@@ -192,7 +191,6 @@ function copyCode() {
           <div class="d-card-head">
             <span class="d-ico ico-purpose"><Target :size="13" aria-hidden="true" /></span>
             <span class="d-label">业务目的</span>
-            <span class="d-en">PURPOSE</span>
           </div>
           <p class="d-text">{{ purpose }}</p>
         </article>
@@ -201,7 +199,6 @@ function copyCode() {
             <div class="d-card-head">
               <span class="d-ico ico-def"><BookOpen :size="13" aria-hidden="true" /></span>
               <span class="d-label">业务定义</span>
-              <span class="d-en">DEFINITION</span>
             </div>
             <p class="d-text">{{ definition }}</p>
           </article>
@@ -209,7 +206,6 @@ function copyCode() {
             <div class="d-card-head">
               <span class="d-ico ico-scope"><ShieldCheck :size="13" aria-hidden="true" /></span>
               <span class="d-label">适用范围</span>
-              <span class="d-en">SCOPE</span>
             </div>
             <p class="d-text">{{ scopeText }}</p>
           </article>
@@ -220,7 +216,6 @@ function copyCode() {
     <section class="d-block">
       <div class="d-block-head">
         <h4>层级关系</h4>
-        <span class="d-block-sub">{{ isCategory ? '产品线 · 产品组 · 基础产品三级目录 · 支持点击跳转' : '上下级归属 · 支持点击跳转' }}</span>
       </div>
       <template v-if="isCategory">
         <div class="rel-label">{{ tier === '产品组' ? '上级产品线' : '上级分类' }}</div>
@@ -230,7 +225,6 @@ function copyCode() {
             <span class="rp-name">{{ parent.name }}</span>
             <span class="rp-meta">{{ parentMeta(parent) }}</span>
           </span>
-          <span class="rp-go">查看 ›</span>
         </button>
         <div v-else class="rel-none">顶层产品线，无上级分类</div>
         <div class="rel-label rel-label-gap">
@@ -255,7 +249,6 @@ function copyCode() {
             <span class="rp-name">{{ parent.name }}</span>
             <span class="rp-meta">{{ parentMeta(parent) }}</span>
           </span>
-          <span class="rp-go">查看 ›</span>
         </button>
         <div v-else class="rel-none">未找到上级产品组</div>
         <div class="rel-label rel-label-gap">同级基础产品 <span class="cnt">{{ siblings.length }}</span></div>
@@ -275,7 +268,6 @@ function copyCode() {
     <section v-if="!isCategory" class="d-block">
       <div class="d-block-head">
         <h4>条件与现状映射</h4>
-        <span class="d-block-sub">备注与可实例化条件 · 对应客户现状表三级产品</span>
       </div>
       <div class="rel-label">备注与可实例化条件</div>
       <p v-if="remarks" class="remark-box">{{ remarks }}</p>
@@ -289,9 +281,6 @@ function copyCode() {
       <div v-else class="rel-none">暂无对应客户现状三级产品。</div>
     </section>
 
-    <p class="d-note">
-      口径说明：业务目的、业务定义、适用范围与备注取自产品模型资产属性原始值（purpose / definition / scope / remarks），未作改写；产品线、产品组目录节点依据已发布产品资产的 productLine / productGroup 属性合成，仅作只读分类浏览；「对应客户现状表三级产品」取自 legacyProductText 字段，已导入为现状产品（LEGACY_PRODUCT）并通过 CORRESPONDS_TO 建立映射。
-    </p>
   </article>
 </template>
 

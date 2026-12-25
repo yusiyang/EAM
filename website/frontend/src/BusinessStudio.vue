@@ -278,26 +278,32 @@ watch([baseline, () => props.tab], () => {
       :baseline="baseline"
       :refresh-key="objectRefresh"
     />
-    <CrudMatrix
-      v-else-if="tab === 'entity' && view === 'crud'"
-      :baseline="baseline"
-      :historical="!!baseline"
-      :refresh-key="entityRefresh"
-    >
-      <template #subnav><slot name="subnav" /></template>
-    </CrudMatrix>
-    <EntityModel
-      v-else-if="tab === 'entity'"
-      :key="tab"
-      :view="view === 'relations' ? 'relations' : 'ledger'"
-      :types="types"
-      :editor="editor"
-      :historical="!!baseline"
-      :baseline="baseline"
-      :refresh-key="entityRefresh"
-    >
-      <template #subnav><slot name="subnav" /></template>
-    </EntityModel>
+    <template v-else-if="tab === 'entity'">
+      <Transition name="model-view-swap" mode="out-in">
+        <KeepAlive include="CrudMatrix">
+          <CrudMatrix
+            v-if="view === 'crud'"
+            :baseline="baseline"
+            :historical="!!baseline"
+            :refresh-key="entityRefresh"
+          >
+            <template #subnav><slot name="subnav" /></template>
+          </CrudMatrix>
+          <EntityModel
+            v-else
+            :key="tab"
+            :view="view === 'relations' ? 'relations' : 'ledger'"
+            :types="types"
+            :editor="editor"
+            :historical="!!baseline"
+            :baseline="baseline"
+            :refresh-key="entityRefresh"
+          >
+            <template #subnav><slot name="subnav" /></template>
+          </EntityModel>
+        </KeepAlive>
+      </Transition>
+    </template>
     <BusinessMap
       v-else
       :key="tab"

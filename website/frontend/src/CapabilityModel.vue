@@ -16,9 +16,10 @@ import ModelPdsList, { type PdsListRow } from './ModelPdsList.vue'
 import ModelSelect from './ModelSelect.vue'
 import ModelSearchWindow from './ModelSearchWindow.vue'
 import ModelRowPreview from './ModelRowPreview.vue'
-import { PDS_SEARCH_FIELDS, matchesModelSearch, type SearchCondition } from './modelSearch'
+import { PDS_SEARCH_FIELDS, matchesModelSearch, type SearchCondition, type SearchField } from './modelSearch'
 import Pagination from './Pagination.vue'
 import RequirementModel from './RequirementModel.vue'
+import { BUSINESS_COMPONENTS, businessComponentByName } from './businessComponents'
 
 const props = withDefaults(defineProps<{
   editor?: boolean
@@ -38,6 +39,15 @@ const statusFilter = ref<'ALL' | 'DONE' | 'TODO'>('ALL')
 const query = ref('')
 const searchConditions = ref<SearchCondition[]>([])
 const capabilityLevelFilter = ref('')
+type CapabilityDimension = 'hierarchy' | 'component'
+const dimension = ref<CapabilityDimension>('hierarchy')
+const selectedComponentName = ref('')
+const componentQuery = ref('')
+const componentSearchConditions = ref<SearchCondition[]>([])
+const componentCategoryFilter = ref('')
+const componentGroupFilter = ref('')
+const componentPage = ref(1)
+const componentPageSize = ref(24)
 const previewRow = ref<PdsListRow | null>(null)
 const page = ref(1), pageSize = ref(24)
 const selectedId = ref('')
@@ -194,6 +204,152 @@ const selectedOwners = computed(() => splitNames(selectedCapability.value?.owner
 const selectedComponents = computed(() => splitNames(selectedCapability.value?.responsibleComponentText))
 const selectedActivities = computed(() => splitNames(selectedCapability.value?.responsibleActivityText))
 
+// 现有能力的「责任组件」中，部分是业务组件清单的简称或旧称；仅保留语义明确的对应关系。
+const componentAliases: Record<string, string[]> = {
+  '存款': ['存款管理'],
+  '账户': ['账户管理'],
+  '结算账户': ['账户管理'],
+  '资金集中管理': ['资金池管理'],
+  '现金管理': ['资金池管理'],
+  '产品定价': ['定价管理'],
+  '利率定价': ['定价管理'],
+  '投资组合': ['投资管理'],
+  '数据资产管理': ['数智管理'],
+  '票据': ['票据承兑', '贴现'],
+}
+function resolvedComponentNames(token: string): string[] {
+  if (businessComponentByName.has(token)) return [token]
+  return componentAliases[token] || []
+}
+function capabilityComponentNames(cap: CapabilityRecord): string[] {
+  const names = new Set<string>()
+  for (const token of splitNames(cap.responsibleComponentText)) {
+    for (const name of resolvedComponentNames(token)) names.add(name)
+  }
+  return [...names]
+}
+const capabilityComponents = computed(() => {
+  const map = new Map<string, string[]>()
+  for (const cap of capabilities.value) map.set(String(cap.id), capabilityComponentNames(cap))
+  return map
+})
+const capabilitiesByComponent = computed(() => {
+  const map = new Map<string, CapabilityRecord[]>()
+  for (const cap of capabilities.value) {
+    for (const name of capabilityComponents.value.get(String(cap.id)) || []) {
+      const list = map.get(name) || []
+      list.push(cap)
+      map.set(name, list)
+    }
+  }
+  return map
+})
+const selectedComponent = computed(() => BUSINESS_COMPONENTS.find((component) => component.name === selectedComponentName.value) || null)
+const capabilityMainStateKey = computed(() => {
+  if (dimension.value === 'component') {
+    return selectedComponentName.value ? `component:${selectedComponentName.value}` : 'component-list'
+  }
+  if (selectedId.value) return `capability:${selectedId.value}`
+  if (viewMode.value === 'overview') return 'capability-overview'
+  return 'capability-list'
+})
+const componentCategories = [...new Set(BUSINESS_COMPONENTS.map((component) => component.category))]
+const componentCategoryFilterOptions = computed(() => [
+  { value: '', label: '全部一级分类' },
+  ...componentCategories.map((category) => ({ value: category, label: category })),
+])
+const componentGroupFilterOptions = computed(() => {
+  const groups = [...new Set(BUSINESS_COMPONENTS
+    .filter((component) => !componentCategoryFilter.value || component.category === componentCategoryFilter.value)
+    .map((component) => component.group))]
+  return [{ value: '', label: '全部二级分组' }, ...groups.map((group) => ({ value: group, label: group }))]
+})
+const businessComponentSearchFields: SearchField[] = [
+  { key: 'name', label: '组件名称' },
+  { key: 'category', label: '一级分类' },
+  { key: 'group', label: '二级分组' },
+  { key: 'description', label: '组件说明' },
+  { key: 'relatedCapabilityNames', label: '关联能力' },
+]
+function businessComponentSearchValues(component: (typeof BUSINESS_COMPONENTS)[number]) {
+  const related = capabilitiesByComponent.value.get(component.name) || []
+  return {
+    ...component,
+    seqText: String(component.seq),
+    relatedCapabilityNames: related.map((cap) => `${cap.name} ${cap.code}`).join(' '),
+  }
+}
+const filteredBusinessComponents = computed(() => BUSINESS_COMPONENTS.filter((component) => {
+  if (componentCategoryFilter.value && component.category !== componentCategoryFilter.value) return false
+  if (componentGroupFilter.value && component.group !== componentGroupFilter.value) return false
+  return matchesModelSearch(businessComponentSearchValues(component), componentQuery.value, componentSearchConditions.value)
+}))
+const pagedBusinessComponents = computed(() =>
+  filteredBusinessComponents.value.slice((componentPage.value - 1) * componentPageSize.value, componentPage.value * componentPageSize.value))
+function clearBusinessComponentFilters() {
+  componentCategoryFilter.value = ''
+  componentGroupFilter.value = ''
+  componentQuery.value = ''
+  componentSearchConditions.value = []
+  componentPage.value = 1
+}
+
+function businessComponentCategoryAsset(category: string): Asset {
+  return { id: `business-component-category:${category}`, code: '', name: category, domain: 'BUSINESS', type: 'BUSINESS_COMPONENT_CATEGORY', status: 'ACTIVE', version: 0, orgId: '', attributes: {} }
+}
+function businessComponentGroupAsset(category: string, group: string): Asset {
+  return { id: `business-component-group:${category}:${group}`, code: '', name: group, domain: 'BUSINESS', type: 'BUSINESS_COMPONENT_GROUP', status: 'ACTIVE', version: 0, orgId: '', attributes: { category } }
+}
+const businessComponentDirectoryId = (name: string) => `business-component:${name}`
+function businessComponentDirectoryAsset(component: (typeof BUSINESS_COMPONENTS)[number]): Asset {
+  return { id: businessComponentDirectoryId(component.name), code: '', name: component.name, domain: 'BUSINESS', type: 'BUSINESS_COMPONENT', status: 'ACTIVE', version: 0, orgId: '', attributes: { seq: component.seq, category: component.category, group: component.group } }
+}
+const businessComponentDirRows = computed<DirRow[]>(() => {
+  const rows: DirRow[] = []
+  for (const category of componentCategories) {
+    const categoryItems = BUSINESS_COMPONENTS.filter((component) => component.category === category)
+    const groups = [...new Set(categoryItems.map((component) => component.group))]
+    const categoryStart = rows.length
+    rows.push({ a: businessComponentCategoryAsset(category), depth: 0, count: groups.length, end: 0 })
+    for (const group of groups) {
+      const groupItems = categoryItems.filter((component) => component.group === group)
+      const groupStart = rows.length
+      rows.push({ a: businessComponentGroupAsset(category, group), depth: 1, count: groupItems.length, end: 0 })
+      for (const component of groupItems) {
+        rows.push({ a: businessComponentDirectoryAsset(component), depth: 2, count: 0, end: rows.length + 1 })
+      }
+      rows[groupStart].end = rows.length
+    }
+    rows[categoryStart].end = rows.length
+  }
+  return rows
+})
+function businessComponentDirMeta(a: Asset): DirMeta {
+  if (a.type === 'BUSINESS_COMPONENT_CATEGORY') return { tag: '一级分类' }
+  if (a.type === 'BUSINESS_COMPONENT_GROUP') return { tag: '二级分组' }
+  return { tag: '业务组件' }
+}
+function businessComponentDirReadonly(a: Asset) { return a.type !== 'BUSINESS_COMPONENT' }
+function businessComponentDirExpandOnly(a: Asset) { return a.type !== 'BUSINESS_COMPONENT' }
+const businessComponentDirSelectedId = computed(() => selectedComponentName.value
+  ? businessComponentDirectoryId(selectedComponentName.value) : '')
+const displayDirRows = computed(() => dimension.value === 'hierarchy' ? dirRows.value : businessComponentDirRows.value)
+const displayDirSelectedId = computed(() => dimension.value === 'hierarchy' ? dirSelectedId.value : businessComponentDirSelectedId.value)
+function selectComponentDirectoryNode(a: Asset) {
+  if (a.type !== 'BUSINESS_COMPONENT') return
+  if (BUSINESS_COMPONENTS.some((component) => component.name === a.name)) selectedComponentName.value = a.name
+}
+function openBusinessComponent(name: string) {
+  selectedComponentName.value = name
+}
+watch(componentCategoryFilter, () => {
+  if (componentGroupFilter.value && !componentGroupFilterOptions.value.some((option) => option.value === componentGroupFilter.value)) {
+    componentGroupFilter.value = ''
+  }
+  componentPage.value = 1
+})
+watch([componentGroupFilter, componentQuery, componentSearchConditions], () => { componentPage.value = 1 })
+
 const scopedCapabilities = computed(() => capabilities.value.filter((cap) =>
   (!l1Filter.value || cap.l1 === l1Filter.value)
   && (!l2Filter.value || cap.l2 === l2Filter.value)
@@ -303,6 +459,9 @@ function backToList() {
   detailError.value = ''
   void router.replace({ query: clearAssetQuery() })
 }
+function backToComponentList() {
+  selectedComponentName.value = ''
+}
 function resetListFilters() {
   domainFilter.value = ''
   statusFilter.value = 'ALL'
@@ -332,6 +491,10 @@ function chooseL2(l1: string, l2: string) {
   resetListFilters()
 }
 function selectDirNode(a: Asset) {
+  if (dimension.value === 'component') {
+    selectComponentDirectoryNode(a)
+    return
+  }
   if (a.type === 'CAPABILITY_GROUP') {
     const level = String(a.attributes?.level || 'L1')
     if (level === 'L1') chooseL1(a.name)
@@ -347,6 +510,10 @@ function dirCapability(a: Asset) {
 function dirReadonly(a: Asset) { return a.type === 'CAPABILITY_GROUP' }
 function dirExpandOnly(a: Asset) { return a.type === 'CAPABILITY_GROUP' }
 async function locateDirNode(a: Asset) {
+  if (dimension.value === 'component') {
+    selectComponentDirectoryNode(a)
+    return
+  }
   if (a.type === 'CAPABILITY_GROUP') {
     const level = String(a.attributes?.level || 'L1')
     if (level === 'L1') chooseL1(a.name)
@@ -383,6 +550,10 @@ function setViewMode(mode: CapabilityViewMode) {
   if (viewMode.value === mode && !selectedId.value) return
   const previous = viewMode.value
   viewMode.value = mode
+  if (mode !== 'directory' && dimension.value === 'component') {
+    dimension.value = 'hierarchy'
+    selectedComponentName.value = ''
+  }
   if (selectedId.value) backToList()
   if (previous === 'requirements' && mode !== 'requirements'
     && requirements.value.some((req) => String(req.id) === routeAsset.value)) {
@@ -390,6 +561,30 @@ function setViewMode(mode: CapabilityViewMode) {
     delete next.asset
     void router.replace({ query: next })
   }
+}
+async function setDimension(next: CapabilityDimension) {
+  if (dimension.value === next) return
+  dimension.value = next
+  selectedId.value = ''
+  selectedComponentName.value = ''
+  detailError.value = ''
+  viewMode.value = 'directory'
+  if (typeof route.query.asset === 'string') {
+    const nextQuery = { ...route.query }
+    delete nextQuery.asset
+    void router.replace({ query: nextQuery })
+  }
+  await nextTick()
+  dirTree.value?.clearSearch()
+  dirTree.value?.collapseAll()
+}
+async function openCapabilityFromComponent(cap: CapabilityRecord) {
+  dimension.value = 'hierarchy'
+  selectedComponentName.value = ''
+  await nextTick()
+  selectCapability(cap)
+  await nextTick()
+  dirTree.value?.reveal(directoryAsset(cap))
 }
 function openOverviewL1(name: string) { chooseL1(name) }
 function openOverviewL2(l1: string, l2: string) { chooseL2(l1, l2) }
@@ -443,6 +638,14 @@ watch(() => props.baseline, () => {
   void loadWorkspace(false)
 }, { immediate: true })
 watch(() => props.refreshKey, () => { void loadWorkspace(true) })
+watch(() => [route.query.dimension, route.query.component], () => {
+  if (route.query.dimension !== 'component' || typeof route.query.component !== 'string') return
+  if (!businessComponentByName.has(route.query.component)) return
+  viewMode.value = 'directory'
+  dimension.value = 'component'
+  selectedComponentName.value = route.query.component
+  detailError.value = ''
+}, { immediate: true })
 onBeforeUnmount(() => { ticket += 1; request?.abort() })
 </script>
 
@@ -488,8 +691,10 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
       <div class="cp-loading-title"><span class="cp-spinner" aria-hidden="true"></span>正在读取能力模型…</div>
       <div class="cp-loading-grid" aria-hidden="true"><i v-for="n in 4" :key="n"></i></div>
     </div>
+    <Transition name="model-view-swap" mode="out-in">
     <RequirementModel
-      v-else-if="viewMode === 'requirements'"
+      v-if="viewMode === 'requirements'"
+      key="requirements"
       ref="requirementViewRef"
       embedded
       :editor="props.editor"
@@ -497,35 +702,47 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
       :baseline="baseline"
       :refresh-key="refreshKey"
     />
-    <section v-else-if="!capabilities.length && !error" class="panel cp-empty">
+    <section v-else-if="!capabilities.length && !error" key="empty" class="panel cp-empty">
       <p>暂无能力数据</p>
     </section>
-    <div v-else class="capability-layout" :class="{ 'is-overview': viewMode === 'overview' && !selectedCapability }">
+    <div v-else key="workspace" class="capability-layout" :class="{ 'is-overview': viewMode === 'overview' && !selectedCapability }">
       <DirectoryTree
         v-if="selectedCapability || viewMode === 'directory'"
         ref="dirTree"
         class="cp-tree-panel"
-        title="能力目录"
-        :rows="dirRows"
-        :total="dirRows.length"
-        :selected-id="dirSelectedId"
-        :meta="dirMeta"
-        :editor="canEdit"
-        :historical="historical"
-        :readonly="dirReadonly"
-        :expand-only="dirExpandOnly"
-        hint="点击节点筛选或查看详情 · 方向键浏览目录 · 右键查看操作"
-        empty-text="暂无能力目录数据。"
-        search-placeholder="查找能力、分组或编码"
+        :title="dimension === 'hierarchy' ? '能力目录' : '业务组件目录'"
+        :rows="displayDirRows"
+        :total="displayDirRows.length"
+        :selected-id="displayDirSelectedId"
+        :meta="dimension === 'hierarchy' ? dirMeta : businessComponentDirMeta"
+        :editor="dimension === 'hierarchy' ? canEdit : false"
+        :historical="dimension === 'hierarchy' ? historical : false"
+        :readonly="dimension === 'hierarchy' ? dirReadonly : businessComponentDirReadonly"
+        :expand-only="dimension === 'hierarchy' ? dirExpandOnly : businessComponentDirExpandOnly"
+        :swap-key="dimension"
+        :context-menu="dimension === 'hierarchy'"
+        :empty-text="dimension === 'hierarchy' ? '暂无能力目录数据。' : '暂无业务组件目录数据。'"
+        :search-placeholder="dimension === 'hierarchy' ? '查找能力、分组或编码' : '查找组件、分组或分类'"
         @select="selectDirNode"
         @open-detail="selectDirNode"
         @locate="locateDirNode"
         @inline-edit="editDirNode"
         @retire="retireDirNode"
-      />
+      >
+        <template #after-head>
+          <div v-if="viewMode === 'directory'" class="cp-dimension-toggle-wrap">
+            <div class="segmented cp-dimension-toggle" role="group" aria-label="目录维度">
+              <button type="button" :aria-pressed="dimension === 'hierarchy'" @click="setDimension('hierarchy')">层级维度</button>
+              <button type="button" :aria-pressed="dimension === 'component'" @click="setDimension('component')">组件维度</button>
+            </div>
+          </div>
+        </template>
+      </DirectoryTree>
 
       <main class="cp-main">
-        <template v-if="selectedCapability">
+        <Transition name="model-view-swap" mode="out-in">
+          <div :key="capabilityMainStateKey" class="cp-main-state">
+        <template v-if="dimension === 'hierarchy' && selectedCapability">
           <div class="cp-backrow">
             <button type="button" class="cp-back" @click="backToList"><ArrowLeft :size="14" aria-hidden="true" />返回列表</button>
           </div>
@@ -605,8 +822,56 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
                   </div>
                   <strong>{{ requirement.name }}</strong>
                   <p>{{ requirement.description || requirement.painPoint || '—' }}</p>
-                  <span class="cp-req-more">查看需求 →</span>
                 </RouterLink>
+              </div>
+            </section>
+          </article>
+        </template>
+
+        <template v-else-if="dimension === 'component' && selectedComponent">
+          <div class="cp-backrow">
+            <button type="button" class="cp-back" @click="backToComponentList"><ArrowLeft :size="14" aria-hidden="true" />返回列表</button>
+          </div>
+          <article class="panel cp-detail cp-component-detail">
+            <header class="cp-detail-head">
+              <div class="cp-detail-topline">
+                <div class="cp-tags">
+                  <span class="cp-domain-chip"><i aria-hidden="true"></i>{{ selectedComponent.category }}</span>
+                  <span class="cp-level">{{ selectedComponent.group }}</span>
+                  <span class="cp-level">业务组件 #{{ selectedComponent.seq }}</span>
+                </div>
+              </div>
+              <div class="cp-hierarchy-path">{{ selectedComponent.category }}<i>/</i>{{ selectedComponent.group }}</div>
+              <h2>{{ selectedComponent.name }}</h2>
+              <div class="cp-purpose"><span>组件说明</span><p>{{ selectedComponent.description }}</p></div>
+            </header>
+            <dl class="cp-facts">
+              <div><dt>一级分类</dt><dd>{{ selectedComponent.category }}</dd></div>
+              <div><dt>二级分组</dt><dd>{{ selectedComponent.group }}</dd></div>
+              <div><dt>组件序号</dt><dd>{{ selectedComponent.seq }}</dd></div>
+              <div><dt>关联业务能力</dt><dd>{{ (capabilitiesByComponent.get(selectedComponent.name) || []).length }} 项</dd></div>
+            </dl>
+            <section class="cp-component-capabilities">
+              <header class="cp-section-head">
+                <h3>关联业务能力 <small>{{ (capabilitiesByComponent.get(selectedComponent.name) || []).length }} 项</small></h3>
+                <span v-if="!(capabilitiesByComponent.get(selectedComponent.name) || []).length">暂无关联能力</span>
+              </header>
+              <div v-if="(capabilitiesByComponent.get(selectedComponent.name) || []).length" class="cp-component-cap-list">
+                <button
+                  v-for="cap in capabilitiesByComponent.get(selectedComponent.name) || []"
+                  :key="cap.id"
+                  type="button"
+                  class="cp-component-cap"
+                  @click="openCapabilityFromComponent(cap)"
+                >
+                  <span class="cp-component-cap-top">
+                    <i class="cp-dot" :class="isDone(cap) ? 'is-done' : 'is-todo'" aria-hidden="true"></i>
+                    <strong>{{ cap.name }}</strong>
+                    <small>{{ cap.code }}</small>
+                  </span>
+                  <span class="cp-component-cap-path">{{ cap.l1 }} / {{ cap.l2 }}</span>
+                  <span class="cp-component-cap-purpose">{{ cap.purpose || '—' }}</span>
+                </button>
               </div>
             </section>
           </article>
@@ -619,6 +884,73 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
             @select="selectCapability"
             @open-group="openOverviewGroup"
           />
+          <section v-else-if="dimension === 'component'" class="panel cp-list cp-component-list" aria-label="业务组件清单">
+            <header class="cp-list-head">
+              <div><h2>业务组件清单</h2><span>{{ filteredBusinessComponents.length }} 个业务组件</span></div>
+            </header>
+            <ModelSearchWindow
+              v-model="componentQuery"
+              v-model:conditions="componentSearchConditions"
+              :fields="businessComponentSearchFields"
+              placeholder="日常检索：组件名称、分类、分组、说明或关联能力"
+            />
+            <div class="cp-toolbar cp-component-toolbar">
+              <label class="cp-domain-filter">
+                <span>一级分类</span>
+                <ModelSelect v-model="componentCategoryFilter" :options="componentCategoryFilterOptions" aria-label="按一级分类筛选" />
+              </label>
+              <label class="cp-domain-filter">
+                <span>二级分组</span>
+                <ModelSelect v-model="componentGroupFilter" :options="componentGroupFilterOptions" aria-label="按二级分组筛选" />
+              </label>
+              <button
+                v-if="componentCategoryFilter || componentGroupFilter || componentQuery || componentSearchConditions.length"
+                type="button"
+                class="link cp-component-clear"
+                @click="clearBusinessComponentFilters"
+              >清除筛选</button>
+            </div>
+            <div class="cp-business-component-scroll">
+              <table v-if="pagedBusinessComponents.length" class="cp-business-component-table" aria-label="业务组件清单">
+                <thead>
+                  <tr>
+                    <th class="cp-bc-seq">序号</th>
+                    <th class="cp-bc-name">业务组件</th>
+                    <th class="cp-bc-category">一级分类</th>
+                    <th class="cp-bc-group">二级分组</th>
+                    <th class="cp-bc-desc">组件说明</th>
+                    <th class="cp-bc-caps">关联能力</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="component in pagedBusinessComponents"
+                    :key="component.seq"
+                    tabindex="0"
+                    class="cp-business-component-row"
+                    :aria-label="`查看组件详情 ${component.name}`"
+                    @click="openBusinessComponent(component.name)"
+                    @keydown.enter.prevent="openBusinessComponent(component.name)"
+                    @keydown.space.prevent="openBusinessComponent(component.name)"
+                  >
+                    <td class="cp-bc-seq">{{ component.seq }}</td>
+                    <td class="cp-bc-name"><strong>{{ component.name }}</strong></td>
+                    <td>{{ component.category }}</td>
+                    <td><span class="cp-bc-group-tag">{{ component.group }}</span></td>
+                    <td class="cp-bc-desc">{{ component.description }}</td>
+                    <td class="cp-bc-caps"><span :class="{ 'is-empty': !(capabilitiesByComponent.get(component.name) || []).length }">{{ (capabilitiesByComponent.get(component.name) || []).length }} 项</span></td>
+                  </tr>
+                </tbody>
+              </table>
+              <div v-else class="cp-empty-list">
+                <p>没有符合条件的业务组件</p>
+                <button type="button" class="link" @click="clearBusinessComponentFilters">清除筛选</button>
+              </div>
+            </div>
+            <div v-if="filteredBusinessComponents.length > componentPageSize" class="cp-pagination">
+              <Pagination v-model:page="componentPage" v-model:page-size="componentPageSize" :total="filteredBusinessComponents.length" :sizes="[12, 24, 36, 48]" />
+            </div>
+          </section>
           <section v-else class="panel cp-list" aria-label="能力列表">
             <header class="cp-list-head">
               <div><h2>{{ scopeTitle }}</h2><span>{{ filteredCapabilities.length }} 项三级能力</span></div>
@@ -649,8 +981,11 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
             </div>
           </section>
         </template>
+          </div>
+        </Transition>
       </main>
     </div>
+    </Transition>
 
     <BusinessMap
       v-if="capabilities.length"
@@ -719,6 +1054,7 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
 .cp-domain-track.is-empty { background: #f1e6dc; }
 .cp-domain-track.is-empty i { min-width: 0; }
 .cp-main { min-width: 0; display: grid; gap: 10px; }
+.cp-main-state { display: grid; gap: 10px; min-width: 0; }
 .cp-backrow { display: flex; align-items: center; }
 .cp-back { display: inline-flex; align-items: center; gap: 5px; padding: 2px 0; border: 0; background: none; color: #607b96; font: inherit; font-size: 12px; cursor: pointer; }
 .cp-back:hover { color: #b04a36; }
@@ -836,6 +1172,40 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
 .cp-tag-list span { padding: 2px 7px; border: 1px solid #e0e9f1; border-radius: 5px; background: #f7fafc; color: #48647d; font-size: 11px; line-height: 1.6; }
 .cp-tag-list.is-soft span { border-color: #e8e4db; background: #fcfaf6; color: #716858; }
 .cp-muted { margin: 0; color: #8b9aab; font-size: 11.5px; }
+.cp-dimension-toggle-wrap { flex: 0 0 100%; padding: 5px 12px 2px; box-sizing: border-box; }
+.cp-dimension-toggle { display: flex; width: 100%; }
+.cp-dimension-toggle button { flex: 1 1 50%; justify-content: center; padding: 6px 8px; font-size: 11.5px; }
+.cp-component-list { overflow: hidden; }
+.cp-component-toolbar { justify-content: flex-start; padding-top: 9px; padding-bottom: 9px; }
+.cp-component-clear { margin-left: auto; font-size: 11.5px; }
+.cp-business-component-scroll { min-height: 240px; max-height: calc(100dvh - 325px); overflow: auto; border-top: 1px solid #edf1f6; }
+.cp-business-component-table { width: 100%; min-width: 760px; border-collapse: collapse; table-layout: fixed; }
+.cp-business-component-table th { position: sticky; top: 0; z-index: 2; padding: 9px 11px; border-bottom: 1px solid #e5edf4; background: #f7fafc; color: #71849a; font-size: 11px; font-weight: 600; text-align: left; white-space: nowrap; }
+.cp-business-component-table td { padding: 10px 11px; border-bottom: 1px solid #eef2f6; color: #425d76; font-size: 11.5px; line-height: 1.55; vertical-align: top; overflow-wrap: anywhere; }
+.cp-business-component-row { cursor: pointer; transition: background-color 0.14s ease; }
+.cp-business-component-row:hover td { background: #f7fbff; }
+.cp-business-component-row:focus-visible { outline: 2px solid #9cbad5; outline-offset: -2px; }
+.cp-business-component-table .cp-bc-seq { width: 46px; color: #8a9aab; font-variant-numeric: tabular-nums; }
+.cp-business-component-table .cp-bc-name { width: 136px; }
+.cp-bc-name strong { color: #2f4e6b; font-size: 12.5px; font-weight: 600; }
+.cp-business-component-table .cp-bc-category { width: 86px; }
+.cp-business-component-table .cp-bc-group { width: 102px; }
+.cp-business-component-table .cp-bc-caps { width: 76px; text-align: center; }
+.cp-bc-group-tag { display: inline-block; padding: 1px 6px; border-radius: 4px; background: #f0f5fa; color: #5d7a95; font-size: 10.5px; white-space: nowrap; }
+.cp-bc-caps span { display: inline-block; padding: 1px 7px; border-radius: 999px; background: #edf5fc; color: #4e7396; font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.cp-bc-caps span.is-empty { background: #f2f4f6; color: #93a1b0; }
+.cp-component-capabilities { padding: 14px 17px 17px; }
+.cp-component-capabilities .cp-section-head { margin-bottom: 8px; }
+.cp-component-cap-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.cp-component-cap { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 10px 12px; border: 1px solid #e2eaf2; border-radius: 9px; background: #fbfdff; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease; }
+.cp-component-cap:hover { border-color: #b5ccdf; background: #f5faff; box-shadow: 0 2px 8px rgba(37, 69, 99, 0.07); }
+.cp-component-cap:focus-visible { outline: 2px solid #9cbad5; outline-offset: 1px; }
+.cp-component-cap-top { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.cp-component-cap-top strong { color: #274861; font-size: 13px; }
+.cp-component-cap-top small { color: #8b9cae; font-family: var(--font-mono); font-size: 10.5px; }
+.cp-component-cap-path { color: #8194a8; font-size: 11px; }
+.cp-component-cap-purpose { color: #5b738a; font-size: 11.5px; line-height: 1.65; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+@media (max-width: 760px) { .cp-component-cap-list { grid-template-columns: minmax(0, 1fr); } }
 .cp-siblings { padding: 12px 17px 14px; border-bottom: 1px solid #edf1f6; }
 .cp-siblings .cp-section-head { margin-bottom: 7px; }
 .cp-sibling-list { display: flex; flex-wrap: wrap; gap: 5px; }

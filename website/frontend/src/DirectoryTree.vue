@@ -37,7 +37,6 @@ const props = withDefaults(
     editor?: boolean
     historical?: boolean
     title: string
-    hint?: string
     emptyText?: string
     searchPlaceholder?: string
     addLabel?: string
@@ -49,19 +48,21 @@ const props = withDefaults(
     readonly?: (a: Asset) => boolean
     contextMenu?: boolean
     expandOnly?: (a: Asset) => boolean
+    searchText?: (a: Asset) => string
+    swapKey?: string | number
   }>(),
   {
     rows: () => [],
     selectedId: '',
     editor: false,
     historical: false,
-    hint: '',
     emptyText: '当前暂无节点数据。',
     searchPlaceholder: '查找名称或编码',
     addLabel: '新增下级',
     virtualThreshold: 80,
     contextMenu: true,
     expandOnly: undefined,
+    swapKey: '',
   },
 )
 
@@ -103,7 +104,8 @@ const folds = computed(() => (term.value ? searchCollapsed.value : collapsed.val
 function matchAsset(a: Asset, keyword: string) {
   if (a.name.toLowerCase().includes(keyword)) return true
   const code = metaOf(a).code ?? a.code ?? ''
-  return String(code).toLowerCase().includes(keyword)
+  if (String(code).toLowerCase().includes(keyword)) return true
+  return Boolean(props.searchText?.(a).toLowerCase().includes(keyword))
 }
 
 const flat = computed(() => {
@@ -152,6 +154,14 @@ const visibleRows = computed(() => {
   }
   return result
 })
+const hasCollapsedDirectory = computed(() =>
+  flat.value.rows.some((row) => row.count > 0 && folds.value.has(rowKey(row.a))))
+const hasExpandableDirectory = computed(() => (props.rows || []).some((row) => row.count > 0))
+const allToggleLabel = computed(() => (hasCollapsedDirectory.value ? '全部展开' : '全部折叠'))
+function toggleAll() {
+  if (hasCollapsedDirectory.value) expandAll()
+  else collapseAll()
+}
 
 const filteredGroups = computed(() => {
   const keyword = term.value
@@ -253,6 +263,15 @@ watch(term, () => {
   const skip = skipTermAnim
   skipTermAnim = false
   if (!skip) armAnimation()
+})
+watch(() => props.swapKey, () => {
+  if (!props.swapKey) return
+  query.value = ''
+  collapsed.value = new Set((props.rows || []).filter((row) => row.count > 0).map((row) => rowKey(row.a)))
+  searchCollapsed.value = new Set()
+  first.value = 0
+  if (viewport.value) viewport.value.scrollTop = 0
+  void nextTick(() => updateWindow())
 })
 
 async function toggle(a?: Asset, expand = false) {
@@ -500,7 +519,8 @@ function onRowKeydown(event: KeyboardEvent) {
   const k = event.key
   if (k === 'Enter' || k === ' ') {
     event.preventDefault()
-    emit('select', row.a)
+    if (props.expandOnly?.(row.a)) void toggle(row.a)
+    else emit('select', row.a)
     return
   }
   if (k === 'ArrowDown' || k === 'ArrowUp' || k === 'Home' || k === 'End') {
@@ -629,6 +649,8 @@ function onDropTop() {
 
 <template>
   <section class="panel dir-tree" :aria-label="title">
+    <Transition name="model-view-swap" mode="out-in">
+      <div :key="swapKey || 'default'" class="dir-swap-view">
     <div
       class="dir-head"
       :class="{ 'is-drop': dropKey === '__top__', 'is-dragging': !!dragAsset }"
@@ -636,14 +658,16 @@ function onDropTop() {
       @dragover.prevent="onDragOverTop"
       @drop.prevent="onDropTop"
     >
-      <div class="dir-head-main">
-        <span class="dir-title">{{ title }}</span>
-        <span class="dir-count">{{ total }} 个节点</span>
+      <div class="dir-head-line">
+        <div class="dir-head-main">
+          <span class="dir-title">{{ title }}</span>
+          <span class="dir-count">{{ total }} 个节点</span>
+        </div>
+        <div class="dir-tools">
+          <button v-if="hasExpandableDirectory" type="button" class="link dir-toggle-all" :title="allToggleLabel" :aria-label="allToggleLabel" @click="toggleAll">{{ allToggleLabel }}</button>
+        </div>
       </div>
-      <div class="dir-tools">
-        <button type="button" class="link" @click="expandAll">全部展开</button>
-        <button type="button" class="link" @click="collapseAll">全部折叠</button>
-      </div>
+      <slot name="after-head" />
     </div>
     <label class="search dir-search">
       <Search :size="15" aria-hidden="true" />
@@ -655,17 +679,16 @@ function onDropTop() {
         @keydown.esc="query = ''"
       />
     </label>
-    <div class="dir-status">
+    <div v-if="term" class="dir-status">
       <Transition name="dir-fade" mode="out-in">
         <p v-if="term" key="result" class="dir-result" :class="{ 'is-empty': !matchedCount }" role="status">
           {{ statusText }}
         </p>
-        <p v-else key="hint" class="dir-hint">{{ hint }}</p>
       </Transition>
     </div>
     <slot name="notice" />
     <div v-if="!total" class="dir-empty">{{ emptyText }}</div>
-    <div v-else-if="term && !matchedCount" class="dir-empty">未找到匹配的分类，请调整关键词。</div>
+    <div v-else-if="term && !matchedCount" class="dir-empty">未找到匹配的分类。</div>
     <div v-else ref="viewport" class="dir-scroll" @scroll.passive="onScroll">
       <div
         ref="directory"
@@ -808,6 +831,8 @@ function onDropTop() {
         </TransitionGroup>
       </div>
     </div>
+      </div>
+    </Transition>
 
     <div
       ref="popup"
@@ -853,12 +878,20 @@ function onDropTop() {
   overflow: hidden;
   color: var(--ink);
 }
+.dir-swap-view {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+}
 .dir-head {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 4px 8px;
+  flex-direction: column;
+  align-items: stretch;
+  flex-wrap: nowrap;
+  gap: 4px;
   padding: 3px 6px;
   border-radius: 7px;
   transition: background-color 0.16s ease, box-shadow 0.16s ease;
@@ -870,34 +903,62 @@ function onDropTop() {
   background: #fdeeee;
   box-shadow: inset 0 0 0 1.5px #e59a9a;
 }
+.dir-head-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
 .dir-head-main {
   display: flex;
   align-items: baseline;
-  gap: 7px;
+  gap: 6px;
+  flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
 }
 .dir-title {
-  font-size: 13.5px;
+  flex: none;
+  font-size: 13px;
   font-weight: 700;
   color: #2b313b;
+  white-space: nowrap;
 }
 .dir-count {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 10.5px;
   font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .dir-tools {
+  flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  font-size: 12px;
+  gap: 0;
+  white-space: nowrap;
 }
 .dir-tools .link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 26px;
+  padding: 0 5px;
+  border-radius: 5px;
   font-size: 12px;
-  transition: color 0.14s ease;
+  line-height: 1.5;
+  white-space: nowrap;
+  transition: color 0.14s ease, background-color 0.14s ease;
 }
 .dir-tools .link:hover {
   color: var(--action-hover);
+  background: #fbf4f4;
 }
 .dir-search {
   flex: none;

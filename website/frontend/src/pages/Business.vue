@@ -70,7 +70,8 @@ watch(() => route.fullPath, async (_, __, cleanup) => {
 <template>
   <p v-if="locateError" role="alert" class="inline-error">{{ locateError }}</p>
   <p v-else-if="locating" role="status">正在定位业务资产…</p>
-  <BusinessStudio v-else-if="active.key !== 'stakeholders'" :key="active.key"
+  <Transition v-else name="model-view-swap" mode="out-in">
+  <BusinessStudio v-if="active.key !== 'stakeholders'" :key="active.key"
     :tab="active.key" :title="active.title" :types="active.types || []"
     :relations="active.key === 'entity' && entityView === 'relations'"
     :view="active.key === 'entity' ? entityView : undefined">
@@ -93,6 +94,7 @@ watch(() => route.fullPath, async (_, __, cleanup) => {
       <RouterLink v-else class="button" to="/business?tab=capability">返回能力模型</RouterLink>
     </template>
   </FeatureView>
+  </Transition>
 </template>
 
 <style scoped>
