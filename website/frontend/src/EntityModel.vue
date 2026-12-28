@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, ChevronDown, ChevronRight, Download, Layers3, ListTree, Network, Pencil, Plus, Printer, Search, Trash2, Upload, X } from 'lucide-vue-next'
+import { ArrowLeft, ChevronDown, ChevronRight, Download, FileImage, Layers3, ListTree, Network, Pencil, Plus, Printer, Search, Trash2, Upload, X } from 'lucide-vue-next'
 import { api, download, errorText, type Asset, type GraphData } from './api'
 import BusinessMap from './BusinessMap.vue'
 import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import EntityErSource from './EntityErSource.vue'
+import { domainErTarget, domainForErTopic } from './domainEr'
 import ModelBar from './ModelBar.vue'
 import ModelPdsList, { type PdsListRow } from './ModelPdsList.vue'
 import ModelSelect from './ModelSelect.vue'
@@ -71,6 +72,7 @@ const expandedObjects = ref<string[]>([])
 const directoryMode = ref<EntityDirectoryMode>('data')
 const expandedDomains = ref<string[]>([])
 const selectedDirectoryLeafId = ref('')
+const erSourceOccurrences = ref<Array<{ diagramId: string; topic?: string; pageNo: number }>>([])
 const domainDirectory = shallowRef<EntityDomainDirectory | null>(null)
 const domainDirectoryBusy = ref(false)
 const domainDirectoryError = ref('')
@@ -339,7 +341,7 @@ function onEntityDirectorySelect(asset: Asset) {
   if (!entity) return
   selectedDirectoryLeafId.value = asset.attributes?.directoryEntityId ? String(asset.id) : ''
   selectedId.value = originalId
-  const nextQuery = { ...route.query, asset: originalId }
+  const nextQuery = clearErContext({ ...route.query, asset: originalId })
   void router.replace({ query: nextQuery })
 }
 
@@ -559,6 +561,7 @@ watch(selectedId, () => {
   relationQuery.value = ''
   relationTypeFilter.value = 'ALL'
   showAllRelations.value = false
+  erSourceOccurrences.value = []
 })
 watch([relationTypeFilter, relationQuery], () => { showAllRelations.value = false })
 
@@ -579,9 +582,39 @@ function selectEntity(entity: Asset) {
   selectedDirectoryLeafId.value = ''
   selectedId.value = String(entity.id)
   expandPath(entity)
-  const nextQuery = { ...route.query, asset: String(entity.id) }
+  const nextQuery = clearErContext({ ...route.query, asset: String(entity.id) })
   void router.replace({ query: nextQuery })
 }
+
+function clearErContext(query: Record<string, any>) {
+  const next = { ...query }
+  if (next.from === 'er') delete next.from
+  delete next.erDomain
+  delete next.erDiagram
+  delete next.erPage
+  return next
+}
+
+const entityErRoute = computed(() => {
+  if (!selectedEntity.value) return null
+  const contextDomain = typeof route.query.erDomain === 'string' ? route.query.erDomain : ''
+  const contextDiagram = typeof route.query.erDiagram === 'string' ? route.query.erDiagram : ''
+  if (route.query.from === 'er' && contextDomain && contextDiagram) {
+    const pageNo = Number(route.query.erPage || 0)
+    return domainErTarget(contextDomain, {
+      diagramId: contextDiagram,
+      entityId: selectedId.value,
+      pageNo: Number.isFinite(pageNo) && pageNo > 0 ? pageNo : undefined,
+    })
+  }
+  const occurrence = erSourceOccurrences.value.find((item) => Boolean(domainForErTopic(item.topic)))
+  if (!occurrence) return null
+  return domainErTarget(domainForErTopic(occurrence.topic), {
+    diagramId: occurrence.diagramId,
+    entityId: selectedId.value,
+    pageNo: occurrence.pageNo,
+  })
+})
 
 function autoSelectRelationEntity() {
   if (props.view !== 'relations' || selectedEntity.value || !sortedEntities.value.length) return
@@ -1118,6 +1151,9 @@ onBeforeUnmount(() => {
                 </div>
                 <div class="em-detail-actions">
                   <button type="button" class="button" @click="goRelations"><Network :size="14" aria-hidden="true" />关系画布</button>
+                  <RouterLink v-if="entityErRoute" class="button" :to="entityErRoute">
+                    <FileImage :size="14" aria-hidden="true" />跳转到ER图
+                  </RouterLink>
                   <button type="button" class="button em-edit-btn" :disabled="!canEdit" @click="editSelectedEntity">
                     <Pencil :size="14" aria-hidden="true" />编辑实体
                   </button>
@@ -1152,7 +1188,7 @@ onBeforeUnmount(() => {
                 <p>{{ selectedScope || '—' }}</p>
               </section>
             </div>
-            <EntityErSource :asset-id="selectedId" :baseline-id="baseline || ''" />
+            <EntityErSource :asset-id="selectedId" :baseline-id="baseline || ''" @loaded="erSourceOccurrences = $event" />
             <section class="em-related">
               <header class="em-related-head">
                 <h3>关联实体 <small>{{ relationsLoading ? '加载中…' : `${relationRows.length} 个` }}</small></h3>

@@ -11,6 +11,7 @@ import {
   CircleAlert,
   Download,
   FileJson,
+  Image as ImageIcon,
   FileSpreadsheet,
   Info,
   LayoutGrid,
@@ -41,7 +42,9 @@ import BusinessMap from './BusinessMap.vue'
 import { businessComponentByName } from './businessComponents'
 import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import DomainContextDiagram from './DomainContextDiagram.vue'
+import DomainErDiagram from './DomainErDiagram.vue'
 import DomainValueStreamDiagram from './DomainValueStreamDiagram.vue'
+import { DOMAIN_THEMES, UNASSIGNED_DOMAIN_THEME, domainThemeByName, domainThemeName } from './domainThemes'
 import BpmnEditor from './BpmnEditor.vue'
 import FieldEditor from './FieldEditor.vue'
 import ModelBar from './ModelBar.vue'
@@ -131,8 +134,32 @@ const scenarioParam = computed(() => {
 const processParam = computed(() => (typeof route.query.process === 'string' ? route.query.process : ''))
 const viewParam = computed<'swimlane' | 'list'>(() => (route.query.view === 'list' ? 'list' : 'swimlane'))
 const inWorkbench = computed(() => Boolean(scenarioParam.value))
-type DomainPage = 'summary' | 'directory' | 'context' | 'value-stream'
-const domainPage = ref<DomainPage>('summary')
+type DomainPage = 'summary' | 'directory' | 'context' | 'value-stream' | 'er'
+const domainPage = ref<DomainPage>(route.query.page === 'er' ? 'er' : 'summary')
+const erFocusDiagramId = computed(() => typeof route.query.erDiagram === 'string' ? route.query.erDiagram : '')
+const erFocusEntityId = computed(() => typeof route.query.erEntity === 'string' ? route.query.erEntity : '')
+const erFocusObjectId = computed(() => typeof route.query.erObject === 'string' ? route.query.erObject : '')
+const erFocusPageNo = computed(() => {
+  const value = Number(route.query.erPage || 0)
+  return Number.isFinite(value) && value > 0 ? value : 0
+})
+
+function setDomainPage(next: DomainPage) {
+  domainPage.value = next
+  if (next === 'er') {
+    if (route.query.page === 'er') return
+    void router.replace({ query: { ...route.query, page: 'er' } })
+    return
+  }
+  if (route.query.page !== 'er' && !route.query.erDiagram && !route.query.erEntity && !route.query.erObject && !route.query.erPage) return
+  const query = { ...route.query }
+  delete query.page
+  delete query.erDiagram
+  delete query.erEntity
+  delete query.erObject
+  delete query.erPage
+  void router.replace({ query })
+}
 
 function queryString(): string {
   return props.baseline ? `?baselineId=${encodeURIComponent(props.baseline)}` : ''
@@ -1547,6 +1574,11 @@ const overviewTypeFilter = ref('')
 const overviewSort = ref<'order' | 'name' | 'scale'>('order')
 const overviewDomainId = ref('')
 const overviewView = ref<'directory' | 'blocks'>('directory')
+const activeOverviewTheme = ref('')
+const activeOverviewThemeInfo = computed(() => domainThemeByName(activeOverviewTheme.value))
+const overviewThemeSelectedId = computed(() => activeOverviewTheme.value
+  ? `process-domain-theme:${activeOverviewThemeInfo.value?.key || 'unassigned'}`
+  : overviewDomainId.value)
 const blockPreviewTopic = ref('')
 const blockPreviewOpen = ref(false)
 const overviewTree = ref<InstanceType<typeof DirectoryTree> | null>(null)
@@ -1562,6 +1594,23 @@ watch(overviewFilter, (next, prev) => {
     groupSwitchTimer = null
   }, 260)
 })
+watch(overviewView, async (view) => {
+  if (view !== 'directory') return
+  await nextTick()
+  overviewTree.value?.collapseAll()
+})
+watch(overviewTree, async (tree) => {
+  if (!tree) return
+  await nextTick()
+  tree.collapseAll()
+})
+function setOverviewView(view: 'directory' | 'blocks') {
+  activeOverviewTheme.value = ''
+  overviewView.value = view
+}
+function clearOverviewTheme() {
+  activeOverviewTheme.value = ''
+}
 
 const scenarioIndexMap = computed(() => new Map(scenarios.value.map((item, index) => [item.topic, index])))
 
@@ -1611,10 +1660,15 @@ const filterOptions = computed<{ key: OverviewFilter; label: string; count: numb
     { key: 'missing', label: '待补源图', count: list.filter((item) => (item.missingDiagramActivities ?? 0) > 0).length },
   ]
 })
-const overviewTypeOptions = computed(() => [...new Set(domainRecords.value
-  .map((domain) => domain.domainLevelName).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN')))
+const overviewTypeOptions = computed(() => {
+  const names = DOMAIN_THEMES.map((theme) => theme.name)
+  if (scenarios.value.some((item) => domainThemeName(item.topic) === UNASSIGNED_DOMAIN_THEME)) {
+    names.push(UNASSIGNED_DOMAIN_THEME)
+  }
+  return names
+})
 const overviewTypeFilterOptions = computed(() => [
-  { value: '', label: '全部领域类型' },
+  { value: '', label: '全部主题域' },
   ...overviewTypeOptions.value.map((name) => ({ value: name, label: name })),
 ])
 const overviewSortOptions = [
@@ -1635,31 +1689,30 @@ const scenarioSelectOptions = computed(() => {
 
 function overviewDirectoryAsset(item: ProcessScenarioSummary): Asset {
   const domain = domainOf(item.topic)
+  const themeName = domainThemeName(item.topic)
   return {
     id: `process-domain:${item.topic}`, code: domain?.code || '', name: item.topic, domain: 'BUSINESS', type: 'DOMAIN',
     status: 'ACTIVE', version: 0, orgId: '',
     attributes: {
       domainLevelName: domain?.domainLevelName || '', serviceClass: domain?.serviceClass || '', synthetic: true,
+      themeName,
+      themeDescription: domainThemeByName(themeName)?.description || '',
     },
   }
 }
-function overviewDomainLevelName(domain?: DomainRecord): string {
-  return String(domain?.domainLevelName ?? '').trim() || '未分类'
+function overviewThemeOf(domain?: DomainRecord): string {
+  return domainThemeName(domain?.name)
 }
-const overviewDomainLevelOrder = computed(() => {
-  const order = new Map<string, number>()
-  for (const domain of domainRecords.value) {
-    const level = overviewDomainLevelName(domain)
-    if (!order.has(level)) order.set(level, order.size)
-  }
-  return order
-})
-function overviewLevelAsset(level: string, count: number): Asset {
+function overviewThemeAsset(themeName: string, count: number): Asset {
+  const theme = domainThemeByName(themeName)
+  const description = theme?.description || '尚未纳入九大主题域的新增领域。'
   return {
-    id: `process-domain-level:${level}`,
-    code: '', name: level, domain: 'BUSINESS', type: 'DOMAIN_LEVEL',
+    id: `process-domain-theme:${theme?.key || 'unassigned'}`,
+    code: '', name: theme?.name || UNASSIGNED_DOMAIN_THEME, domain: 'BUSINESS', type: 'DOMAIN_THEME',
     status: 'READ_ONLY', version: 0, orgId: '',
-    attributes: { domainLevel: true, domainCount: count, synthetic: true },
+    attributes: {
+      themeDomain: true, themeKey: theme?.key || '', themeDescription: description, domainCount: count, synthetic: true,
+    },
   }
 }
 const overviewDirRows = computed<DirRow[]>(() => {
@@ -1672,34 +1725,45 @@ const overviewDirRows = computed<DirRow[]>(() => {
   })
   const grouped = new Map<string, ProcessScenarioSummary[]>()
   for (const item of sorted) {
-    const level = overviewDomainLevelName(domainOf(item.topic))
-    if (!grouped.has(level)) grouped.set(level, [])
-    grouped.get(level)!.push(item)
+    const themeName = overviewThemeOf(domainOf(item.topic))
+    if (!grouped.has(themeName)) grouped.set(themeName, [])
+    grouped.get(themeName)!.push(item)
   }
-  const order = overviewDomainLevelOrder.value
-  const groups = [...grouped.entries()].sort((a, b) =>
-    (order.get(a[0]) ?? Number.MAX_SAFE_INTEGER) - (order.get(b[0]) ?? Number.MAX_SAFE_INTEGER)
-    || a[0].localeCompare(b[0], 'zh-CN'))
+  const order = new Map(DOMAIN_THEMES.map((theme, index) => [theme.name, index]))
+  const groups = [...grouped.entries()].sort((a, b) => {
+    const aIndex = order.get(a[0])
+    const bIndex = order.get(b[0])
+    if (aIndex != null || bIndex != null) {
+      return (aIndex ?? Number.MAX_SAFE_INTEGER) - (bIndex ?? Number.MAX_SAFE_INTEGER)
+    }
+    return 0
+  })
   const rows: DirRow[] = []
-  for (const [level, items] of groups) {
+  for (const [themeName, items] of groups) {
     const end = rows.length + items.length + 1
-    rows.push({ a: overviewLevelAsset(level, items.length), depth: 0, count: items.length, end })
+    rows.push({ a: overviewThemeAsset(themeName, items.length), depth: 0, count: items.length, end })
     for (const item of items) rows.push({ a: overviewDirectoryAsset(item), depth: 1, count: 0, end: 0 })
   }
   return rows
 })
 function overviewDirMeta(a: Asset): DirMeta {
-  if (a.attributes?.domainLevel) return { extra: `${a.attributes.domainCount || 0} 个领域` }
+  if (a.attributes?.themeDomain) {
+    return {
+      tag: '主题域',
+      extra: `${a.attributes.domainCount || 0} 个领域`,
+    }
+  }
   const item = scenarios.value.find((scenario) => `process-domain:${scenario.topic}` === String(a.id))
   const domain = item ? domainOf(item.topic) : undefined
   return { code: domain?.code || a.code }
 }
 function selectOverviewDomain(a: Asset) {
-  if (a.attributes?.domainLevel) return
+  if (a.attributes?.themeDomain) {
+    activeOverviewTheme.value = a.name
+    return
+  }
+  activeOverviewTheme.value = ''
   enterScenario(a.name)
-}
-function overviewDirExpandOnly(a: Asset): boolean {
-  return Boolean(a.attributes?.domainLevel)
 }
 function clearOverviewFilter() {
   overviewDomainId.value = ''
@@ -1718,7 +1782,7 @@ const filteredScenarios = computed<ProcessScenarioSummary[]>(() => {
   const filter = historicalView.value || legacyMode.value ? 'all' : overviewFilter.value
   const list = scenarios.value.filter((item) => {
     if (overviewDomainId.value && overviewDomainId.value !== `process-domain:${item.topic}`) return false
-    if (overviewTypeFilter.value && domainOf(item.topic)?.domainLevelName !== overviewTypeFilter.value) return false
+    if (overviewTypeFilter.value && overviewThemeOf(domainOf(item.topic)) !== overviewTypeFilter.value) return false
     if (!matchesModelSearch(overviewSearchValues(item), overviewQuery.value, searchConditions.value)) return false
     if (filter === 'covered') return (item.coveredActivities ?? 0) > 0
     if (filter === 'complete') return item.activities > 0 && (item.missingDiagramActivities ?? 0) === 0
@@ -1765,18 +1829,32 @@ function serviceClassLabel(domain?: DomainRecord): string {
   return !value || value === '/' ? '未分类' : value
 }
 const domainBlocks = computed(() => {
-  const blocks = new Map<string, { label: string; entries: { item: ProcessScenarioSummary; domain?: DomainRecord }[] }>()
+  const blocks = new Map<string, {
+    key: string
+    label: string
+    description: string
+    entries: { item: ProcessScenarioSummary; domain?: DomainRecord }[]
+  }>()
   for (const item of filteredScenarios.value) {
     const domain = domainOf(item.topic)
-    const label = serviceClassLabel(domain)
-    let block = blocks.get(label)
+    const label = overviewThemeOf(domain)
+    const theme = domainThemeByName(label)
+    const key = theme?.key || 'unassigned'
+    let block = blocks.get(key)
     if (!block) {
-      block = { label, entries: [] }
-      blocks.set(label, block)
+      block = {
+        key,
+        label: theme?.name || UNASSIGNED_DOMAIN_THEME,
+        description: theme?.description || '尚未纳入九大主题域的新增领域。',
+        entries: [],
+      }
+      blocks.set(key, block)
     }
     block.entries.push({ item, domain })
   }
-  return [...blocks.values()]
+  const order = new Map(DOMAIN_THEMES.map((theme, index) => [theme.key, index]))
+  return [...blocks.values()].sort((a, b) =>
+    (order.get(a.key) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.key) ?? Number.MAX_SAFE_INTEGER))
 })
 const blockPreview = computed(() => {
   const topic = blockPreviewTopic.value
@@ -1784,7 +1862,13 @@ const blockPreview = computed(() => {
   const item = scenarios.value.find((scenario) => scenario.topic === topic)
   if (!item) return null
   const domain = domainOf(topic)
-  return { item, domain, blockLabel: serviceClassLabel(domain) }
+  return {
+    item,
+    domain,
+    blockLabel: overviewThemeOf(domain),
+    themeDescription: domainThemeByName(overviewThemeOf(domain))?.description || '尚未纳入九大主题域的新增领域。',
+    serviceClass: serviceClassLabel(domain),
+  }
 })
 const blockPreviewTitle = computed(() => blockPreview.value ? `${blockPreview.value.item.topic} · 领域速览` : '领域速览')
 function openBlockPreview(entry: { item: ProcessScenarioSummary; domain?: DomainRecord }) {
@@ -1809,8 +1893,11 @@ const overviewListRows = computed<PdsListRow[]>(() => filteredScenarios.value.ma
 }))
 function overviewSearchValues(item: ProcessScenarioSummary) {
   const domain = domainOf(item.topic)
+  const themeName = overviewThemeOf(domain)
+  const theme = domainThemeByName(themeName)
   return {
     ...(domain || {}), code: domain?.code || item.order || '', name: item.topic, levelLabel: '领域', topic: item.topic,
+    themeDomain: theme?.name || themeName, themeDescription: theme?.description || '',
   }
 }
 function selectOverviewRow(row: PdsListRow) {
@@ -2545,10 +2632,10 @@ async function openRetireDomain(domain?: DomainRecord) {
           <ModelBar :metrics="overviewMetrics" :readonly="historicalView">
             <template #controls>
               <div class="segmented pm-overview-tabs" role="group" aria-label="领域视图切换">
-                <button type="button" :aria-pressed="overviewView === 'directory'" @click="overviewView = 'directory'">
+                <button type="button" :aria-pressed="overviewView === 'directory'" @click="setOverviewView('directory')">
                   <ListTree :size="14" aria-hidden="true" />领域目录
                 </button>
-                <button type="button" :aria-pressed="overviewView === 'blocks'" @click="overviewView = 'blocks'">
+                <button type="button" :aria-pressed="overviewView === 'blocks'" @click="setOverviewView('blocks')">
                   <LayoutGrid :size="14" aria-hidden="true" />领域分块图
                 </button>
               </div>
@@ -2573,18 +2660,32 @@ async function openRetireDomain(domain?: DomainRecord) {
               title="领域流程目录"
               :rows="overviewDirRows"
               :total="scenarios.length"
-              :selected-id="overviewDomainId"
+              :selected-id="overviewThemeSelectedId"
               :meta="overviewDirMeta"
               empty-text="当前基线暂无领域流程。"
-              search-placeholder="查找领域或编码"
+              search-placeholder="查找主题域、领域或编码"
               :context-menu="false"
-              :expand-only="overviewDirExpandOnly"
               @select="selectOverviewDomain"
             />
             <div class="pm-overview-main">
-          <ModelSearchWindow v-model="overviewQuery" v-model:conditions="searchConditions" :fields="PDS_SEARCH_FIELDS" placeholder="日常检索：领域名称、编号、PDS或职责" />
+          <template v-if="activeOverviewTheme">
+            <div class="pm-theme-backrow">
+              <button type="button" class="pm-theme-back" @click="clearOverviewTheme">
+                <ArrowLeft :size="14" aria-hidden="true" />返回领域列表
+              </button>
+            </div>
+            <section class="panel pm-theme-detail" :aria-label="`主题域说明 ${activeOverviewTheme}`">
+              <header class="pm-theme-detail-head">
+                <span class="pm-theme-detail-kicker">主题域</span>
+                <h2>{{ activeOverviewTheme }}</h2>
+              </header>
+              <p class="pm-theme-detail-desc">{{ activeOverviewThemeInfo?.description || '尚未纳入九大主题域的新增领域。' }}</p>
+            </section>
+          </template>
+          <template v-else>
+          <ModelSearchWindow v-model="overviewQuery" v-model:conditions="searchConditions" :fields="PDS_SEARCH_FIELDS" placeholder="日常检索：领域名称、主题域、编号或PDS" />
           <div class="panel pm-toolbar">
-            <ModelSelect v-model="overviewTypeFilter" class="model-filter-select" :options="overviewTypeFilterOptions" aria-label="按领域类型筛选" />
+            <ModelSelect v-model="overviewTypeFilter" class="model-filter-select" :options="overviewTypeFilterOptions" aria-label="按主题域筛选" />
             <div class="pm-filter-chips" role="group" aria-label="按源图覆盖筛选领域">
               <button
                 v-for="option in filterOptions"
@@ -2612,7 +2713,7 @@ async function openRetireDomain(domain?: DomainRecord) {
           </p>
 
           <div class="pm-result-line" role="status">
-            <span>共显示 <b>{{ filteredScenarios.length }}</b> 个领域<template v-if="hasActiveOverviewFilter">（全部 {{ scenarios.length }} 个）</template><template v-if="overviewView === 'blocks'"> · <b>{{ domainBlocks.length }}</b> 个分块</template></span>
+            <span>共显示 <b>{{ filteredScenarios.length }}</b> 个领域<template v-if="hasActiveOverviewFilter">（全部 {{ scenarios.length }} 个）</template><template v-if="overviewView === 'blocks'"> · <b>{{ domainBlocks.length }}</b> 个主题域</template></span>
             <span v-if="!historicalView && !legacyMode" class="pm-legend">
               <i class="pm-dot is-ok"></i>源图完整
               <i class="pm-dot is-warn"></i>待补源图
@@ -2627,14 +2728,17 @@ async function openRetireDomain(domain?: DomainRecord) {
             <div v-if="overviewView === 'blocks'" class="db-board" role="list" aria-label="领域分块图">
               <section
                 v-for="block in domainBlocks"
-                :key="block.label"
+                :key="block.key"
                 class="db-block"
                 role="listitem"
-                :aria-label="`${block.label}：${block.entries.length} 个领域`"
+                :aria-label="`${block.label}主题域：${block.description}；共 ${block.entries.length} 个领域`"
               >
                 <header class="db-block-head">
-                  <h3>{{ block.label }}</h3>
-                  <span class="db-block-count">{{ block.entries.length }}</span>
+                  <div class="db-block-title">
+                    <h3>{{ block.label }}</h3>
+                    <span class="db-block-count">{{ block.entries.length }}</span>
+                  </div>
+                  <p class="db-block-desc">{{ block.description }}</p>
                 </header>
                 <div class="db-block-nodes">
                   <button
@@ -2661,6 +2765,7 @@ async function openRetireDomain(domain?: DomainRecord) {
             <p v-if="!scenarios.length">请先在导入中心发布包含流程模型数据的基线。</p>
             <button v-if="hasActiveOverviewFilter" type="button" class="button" @click="clearOverviewFilter">清除筛选</button>
           </div>
+          </template>
             </div>
           </div>
         </template>
@@ -2697,17 +2802,20 @@ async function openRetireDomain(domain?: DomainRecord) {
 
         <div class="panel pm-domain-page-bar">
           <div class="segmented pm-domain-page-tabs" role="group" aria-label="领域详情页">
-            <button type="button" :aria-pressed="domainPage === 'summary'" @click="domainPage = 'summary'">
+            <button type="button" :aria-pressed="domainPage === 'summary'" @click="setDomainPage('summary')">
               <Info :size="14" aria-hidden="true" />PDS摘要
             </button>
-            <button type="button" :aria-pressed="domainPage === 'directory'" @click="domainPage = 'directory'">
+            <button type="button" :aria-pressed="domainPage === 'directory'" @click="setDomainPage('directory')">
               <ListTree :size="14" aria-hidden="true" />目录列表
             </button>
-            <button type="button" :aria-pressed="domainPage === 'context'" @click="domainPage = 'context'">
+            <button type="button" :aria-pressed="domainPage === 'context'" @click="setDomainPage('context')">
               <Network :size="14" aria-hidden="true" />上下文背景图
             </button>
-            <button type="button" :aria-pressed="domainPage === 'value-stream'" @click="domainPage = 'value-stream'">
+            <button type="button" :aria-pressed="domainPage === 'value-stream'" @click="setDomainPage('value-stream')">
               <Workflow :size="14" aria-hidden="true" />价值流图
+            </button>
+            <button type="button" :aria-pressed="domainPage === 'er'" @click="setDomainPage('er')">
+              <ImageIcon :size="14" aria-hidden="true" />ER图
             </button>
           </div>
         </div>
@@ -2833,7 +2941,18 @@ async function openRetireDomain(domain?: DomainRecord) {
             <button type="button" class="link" @click="loadScenario(scenarioParam, true)">重试</button>
           </p>
 
-          <template v-if="domainPage === 'context'">
+          <template v-if="domainPage === 'er'">
+            <DomainErDiagram
+              :domain-name="scenarioTitle"
+              :baseline="baseline"
+              :focus-entity-id="erFocusEntityId"
+              :focus-object-id="erFocusObjectId"
+              :focus-diagram-id="erFocusDiagramId"
+              :focus-page-no="erFocusPageNo"
+            />
+          </template>
+
+          <template v-else-if="domainPage === 'context'">
             <div v-if="contextBusy && !contextAssets" class="panel pm-state pm-context-state" role="status" aria-live="polite">
               <Loader2 class="spin" :size="22" />
               <h3>正在读取领域上下文…</h3>
@@ -3608,8 +3727,10 @@ async function openRetireDomain(domain?: DomainRecord) {
           </div>
           <div class="pp-meta">
             <span v-if="blockPreview.domain?.code">编码 <b class="pp-code">{{ blockPreview.domain.code }}</b></span>
-            <span>产品服务分类 <b>{{ blockPreview.blockLabel }}</b></span>
+            <span>主题域 <b>{{ blockPreview.blockLabel }}</b></span>
+            <span v-if="blockPreview.serviceClass">产品服务分类 <b>{{ blockPreview.serviceClass }}</b></span>
           </div>
+          <p class="pp-theme-desc">{{ blockPreview.themeDescription }}</p>
         </header>
 
         <div class="pp-scroll">
@@ -5840,6 +5961,13 @@ button.pm-crumb:hover {
   color: #fff;
   font-weight: 600;
 }
+.pp-theme-desc {
+  margin: 8px 0 0;
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 11.5px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
 
 .pp-code {
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
@@ -6466,6 +6594,15 @@ button.pm-crumb:hover {
 .pm-overview-tabs button { white-space: nowrap; }
 .pm-overview-body.is-blocks { grid-template-columns: minmax(0, 1fr); }
 
+/* ---------- 主题域说明页 ---------- */
+.pm-theme-backrow { display: flex; align-items: center; }
+.pm-theme-back { display: inline-flex; align-items: center; gap: 5px; padding: 2px 0; border: 0; background: none; color: #687d92; font: inherit; font-size: 12px; cursor: pointer; }
+.pm-theme-back:hover { color: #a30000; }
+.pm-theme-detail { overflow: hidden; }
+.pm-theme-detail-head { padding: 20px 22px 14px; border-bottom: 1px solid #edf1f6; background: linear-gradient(180deg, #fffafa 0%, #fff 100%); }
+.pm-theme-detail-kicker { display: inline-flex; padding: 2px 8px; border-radius: 999px; background: #fff0ee; color: #a23c32; font-size: 11px; font-weight: 600; letter-spacing: .04em; }
+.pm-theme-detail-head h2 { margin: 9px 0 0; color: #26394e; font-size: 24px; line-height: 1.4; }
+.pm-theme-detail-desc { margin: 0; padding: 20px 22px 24px; color: #52677d; font-size: 14px; line-height: 2; overflow-wrap: anywhere; }
 /* ---------- 领域分块图 ---------- */
 .db-board {
   column-width: 250px;
@@ -6483,13 +6620,17 @@ button.pm-crumb:hover {
   background: #fff;
 }
 .db-block-head {
+  display: grid;
+  gap: 5px;
+  padding: 10px 11px 9px;
+  border-bottom: 1px solid #edf0f4;
+  background: #f7f8fa;
+}
+.db-block-title {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 9px 11px;
-  border-bottom: 1px solid #edf0f4;
-  background: #f7f8fa;
 }
 .db-block-head h3 {
   margin: 0;
@@ -6514,6 +6655,13 @@ button.pm-crumb:hover {
   font-weight: 600;
   line-height: 1;
   font-variant-numeric: tabular-nums;
+}
+.db-block-desc {
+  margin: 0;
+  color: #748398;
+  font-size: 11px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
 }
 .db-block-nodes {
   display: grid;

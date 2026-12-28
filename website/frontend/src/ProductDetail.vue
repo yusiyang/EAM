@@ -2,7 +2,9 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ArrowDown, ArrowUp, BookOpen, Check, Copy, ListTree, ShieldCheck, Target } from 'lucide-vue-next'
 import type { Asset, Data } from './api'
+import type { ProductStructureSelection } from './productStructureModel'
 import { levelClass } from './levels'
+import ProductStructure from './ProductStructure.vue'
 import { label, text, time } from './ui'
 
 const props = defineProps<{
@@ -14,7 +16,10 @@ const props = defineProps<{
   productCount: number
   counts: Map<string, number>
 }>()
-const emit = defineEmits<{ select: [asset: Asset] }>()
+const emit = defineEmits<{
+  select: [asset: Asset]
+  'open-structure-detail': [selection: ProductStructureSelection]
+}>()
 
 const attrs = computed<Data>(() => props.node.attributes || {})
 const isCategory = computed(() => props.node.type === 'PRODUCT_CATEGORY')
@@ -30,7 +35,6 @@ const updated = computed(() => time(props.node.updatedAt))
 const purpose = computed(() => text(attrs.value.purpose))
 const definition = computed(() => text(attrs.value.definition))
 const scopeText = computed(() => text(attrs.value.scope))
-const remarks = computed(() => String(attrs.value.remarks ?? '').trim())
 
 const lineName = computed(() => {
   if (isCategory.value) {
@@ -50,6 +54,17 @@ const categoryNote = computed(() => {
   }
   return `「${props.node.name}」为产品组（L2，只读分类），归属产品线「${lineName.value}」，下辖 ${props.children.length} 项基础产品。产品线 / 产品组目录由已发布产品资产的 productLine / productGroup 属性合成，用于目录浏览与作用域筛选，不对应独立模型资产。`
 })
+const categoryInfo = computed(() => {
+  if (!isCategory.value) return undefined
+  const purpose = String(attrs.value.purpose || '').trim()
+  const definition = String(attrs.value.definition || '').trim()
+  const scope = String(attrs.value.scope || '').trim()
+  if (!purpose && !definition && !scope) return undefined
+  return { purpose, definition, scope }
+})
+function openStructureDetail(selection: ProductStructureSelection) {
+  emit('open-structure-detail', selection)
+}
 
 function countOf(a: Asset): number {
   return props.counts.get(String(a.id)) ?? 0
@@ -65,13 +80,6 @@ function childMeta(a: Asset): string {
   if (a.type === 'PRODUCT_CATEGORY') return `L2 · 产品组 · ${countOf(a)} 项基础产品`
   return `${a.code} · L3 基础产品`
 }
-
-const legacyNames = computed(() =>
-  String(attrs.value.legacyProductText ?? '')
-    .split(/[\n、,，;；]+/)
-    .map((item) => item.trim())
-    .filter(Boolean),
-)
 
 const copied = ref(false)
 let copyTimer: ReturnType<typeof setTimeout> | undefined
@@ -178,7 +186,32 @@ function copyCode() {
 
     <div class="d-blocks">
       <template v-if="isCategory">
-        <article class="d-card d-cat">
+        <template v-if="categoryInfo">
+          <article class="d-card d-purpose">
+            <div class="d-card-head">
+              <span class="d-ico ico-purpose"><Target :size="13" aria-hidden="true" /></span>
+              <span class="d-label">业务目的</span>
+            </div>
+            <p class="d-text">{{ categoryInfo.purpose || '—' }}</p>
+          </article>
+          <div class="d-two">
+            <article class="d-card">
+              <div class="d-card-head">
+                <span class="d-ico ico-def"><BookOpen :size="13" aria-hidden="true" /></span>
+                <span class="d-label">业务定义</span>
+              </div>
+              <p class="d-text">{{ categoryInfo.definition || '—' }}</p>
+            </article>
+            <article class="d-card">
+              <div class="d-card-head">
+                <span class="d-ico ico-scope"><ShieldCheck :size="13" aria-hidden="true" /></span>
+                <span class="d-label">适用范围</span>
+              </div>
+              <p class="d-text">{{ categoryInfo.scope || '—' }}</p>
+            </article>
+          </div>
+        </template>
+        <article v-else class="d-card d-cat">
           <div class="d-card-head">
             <span class="d-ico ico-cat"><ListTree :size="13" aria-hidden="true" /></span>
             <span class="d-label">目录节点说明</span>
@@ -211,6 +244,14 @@ function copyCode() {
           </article>
         </div>
       </template>
+    </div>
+
+    <div v-if="!isCategory" class="d-block">
+      <ProductStructure
+        :key="`structure:${node.id}`"
+        :product="node"
+        @open-detail="openStructureDetail"
+      />
     </div>
 
     <section class="d-block">
@@ -265,28 +306,13 @@ function copyCode() {
       </template>
     </section>
 
-    <section v-if="!isCategory" class="d-block">
-      <div class="d-block-head">
-        <h4>条件与现状映射</h4>
-      </div>
-      <div class="rel-label">备注与可实例化条件</div>
-      <p v-if="remarks" class="remark-box">{{ remarks }}</p>
-      <div v-else class="rel-none">暂无备注与实例化条件说明。</div>
-      <div class="rel-label rel-label-gap">
-        对应客户现状表三级产品 <span class="cnt">{{ legacyNames.length }}</span>
-      </div>
-      <div v-if="legacyNames.length" class="legacy-tags">
-        <span v-for="(name, i) in legacyNames" :key="i" class="legacy-tag">{{ name }}</span>
-      </div>
-      <div v-else class="rel-none">暂无对应客户现状三级产品。</div>
-    </section>
-
   </article>
 </template>
 
 <style scoped>
 .md {
   min-width: 0;
+  padding-bottom: 18px;
   color: var(--ink);
 }
 .d-head {

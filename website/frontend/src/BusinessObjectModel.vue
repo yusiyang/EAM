@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Download, Layers3, ListTree, Network, Pencil, Plus, Search, Trash2, Upload, X } from 'lucide-vue-next'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Download, FileImage, Layers3, ListTree, Network, Pencil, Plus, Search, Trash2, Upload, X } from 'lucide-vue-next'
 import { ApiError, api, errorText, loadGraph, type Asset, type Edge, type GraphData } from './api'
 import BusinessMap from './BusinessMap.vue'
 import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
@@ -21,6 +22,7 @@ import {
   type BusinessObjectTopic,
   type ObjectEntityLink,
 } from './businessObjectModel'
+import { domainErTarget, findBusinessObjectErOccurrences } from './domainEr'
 
 const props = withDefaults(defineProps<{
   types: string[]
@@ -32,6 +34,8 @@ const props = withDefaults(defineProps<{
   baseline: '',
   refreshKey: 0,
 })
+const route = useRoute()
+const router = useRouter()
 
 type TreemapMetric = 'objects' | 'entities'
 
@@ -175,6 +179,8 @@ function selectBoDirectoryNode(asset: Asset) {
 
 const activeTopicData = computed(() => topicByName.value.get(activeTopic.value) || null)
 const selectedObject = computed(() => objects.value.find((object) => String(object.id) === selectedId.value) || null)
+const erLinkBusy = ref(false)
+const erLinkError = ref('')
 const allObjectsSorted = computed(() => [...objects.value]
   .sort((a, b) => entityCountOf(atlas.value, b.id) - entityCountOf(atlas.value, a.id)
     || String(a.name).localeCompare(String(b.name), 'zh-CN')))
@@ -376,6 +382,7 @@ function topicAverage(topic: BusinessObjectTopic): string {
 function openAll() {
   activeTopic.value = ''
   selectedId.value = ''
+  replaceAssetQuery()
   query.value = ''
   listQuery.value = ''
   searchConditions.value = []
@@ -389,6 +396,7 @@ function openAll() {
 function openTopic(name: string) {
   activeTopic.value = name
   selectedId.value = ''
+  replaceAssetQuery()
   query.value = ''
   listQuery.value = ''
   searchConditions.value = []
@@ -457,7 +465,65 @@ function goFromTopicPreview() {
 
 function openObject(object: Asset) {
   selectedId.value = String(object.id)
+  replaceAssetQuery(String(object.id))
   void nextTick(() => boTree.value?.reveal(object))
+}
+
+function replaceAssetQuery(assetId?: string) {
+  const next: Record<string, any> = { ...route.query }
+  if (assetId) next.asset = assetId
+  else delete next.asset
+  if (next.from === 'er') delete next.from
+  delete next.erDomain
+  delete next.erDiagram
+  delete next.erPage
+  void router.replace({ query: next })
+}
+
+function syncSelectionFromRoute() {
+  const assetId = typeof route.query.asset === 'string' ? route.query.asset : ''
+  if (!assetId) return
+  const object = objects.value.find((item) => String(item.id) === assetId)
+  if (!object) return
+  const topic = objectSubject(object)
+  activeTopic.value = topic
+  expandTopic(topic)
+  selectedId.value = assetId
+  void nextTick(() => boTree.value?.reveal(object))
+}
+
+async function goToBusinessObjectEr() {
+  if (!selectedObject.value || erLinkBusy.value) return
+  const object = selectedObject.value
+  erLinkError.value = ''
+  const contextDomain = typeof route.query.erDomain === 'string' ? route.query.erDomain : ''
+  const contextDiagram = typeof route.query.erDiagram === 'string' ? route.query.erDiagram : ''
+  if (route.query.from === 'er' && contextDomain && contextDiagram) {
+    const pageNo = Number(route.query.erPage || 0)
+    void router.push(domainErTarget(contextDomain, {
+      diagramId: contextDiagram,
+      objectId: String(object.id),
+      pageNo: Number.isFinite(pageNo) && pageNo > 0 ? pageNo : undefined,
+    }))
+    return
+  }
+  erLinkBusy.value = true
+  try {
+    const hits = await findBusinessObjectErOccurrences(object, props.baseline)
+    if (!hits.length) {
+      erLinkError.value = '当前业务对象未出现在已提供的 ER 图中。'
+      return
+    }
+    await router.push(domainErTarget(hits[0].domain, {
+      diagramId: hits[0].diagramId,
+      objectId: String(object.id),
+      pageNo: hits[0].pageNo,
+    }))
+  } catch (failure) {
+    erLinkError.value = 'ER 图定位失败：' + errorText(failure)
+  } finally {
+    erLinkBusy.value = false
+  }
 }
 
 async function runTools(action: (tools: InstanceType<typeof BusinessMap>) => void) {
@@ -498,6 +564,7 @@ function openSearchObject(object: Asset) {
   activeTopic.value = objectSubject(object)
   expandTopic(objectSubject(object))
   selectedId.value = String(object.id)
+  replaceAssetQuery(String(object.id))
   query.value = ''
   topicPage.value = 1
   topicPreviewOpen.value = false
@@ -505,6 +572,7 @@ function openSearchObject(object: Asset) {
 
 function backFromDetail() {
   selectedId.value = ''
+  replaceAssetQuery()
 }
 
 function clearQuery() {
@@ -661,7 +729,7 @@ function retryLoad() {
   void loadAtlas(true)
 }
 
-watch(selectedId, () => { entityPage.value = 1 })
+watch(selectedId, () => { entityPage.value = 1; erLinkError.value = '' })
 watch(activeTopic, () => { topicPage.value = 1 })
 watch([boTopicFilter, boActionFilter, listQuery, searchConditions], () => { topicPage.value = 1 })
 
@@ -683,6 +751,8 @@ watch(
     if (loadingObjects.value && !objects.value.length) return
     const ids = new Set(atlas.value.objects.map((object) => String(object.id)))
     if (selectedId.value && !ids.has(selectedId.value)) selectedId.value = ''
+    const routeAssetId = typeof route.query.asset === 'string' ? route.query.asset : ''
+    if (routeAssetId && selectedId.value !== routeAssetId && ids.has(routeAssetId)) syncSelectionFromRoute()
     if (topicPreviewName.value && !atlas.value.topics.some((topic) => topic.name === topicPreviewName.value)) {
       topicPreviewOpen.value = false
       topicPreviewName.value = ''
@@ -694,6 +764,13 @@ watch(
     if (activeTopic.value && !atlas.value.topics.some((topic) => topic.name === activeTopic.value)) activeTopic.value = ''
   },
 )
+watch(() => route.query.asset, (value) => {
+  if (typeof value === 'string' && value) {
+    if (selectedId.value !== value) syncSelectionFromRoute()
+  } else if (!value && selectedId.value) {
+    selectedId.value = ''
+  }
+})
 </script>
 
 <template>
@@ -780,6 +857,15 @@ watch(
                 <div class="bo-detail-actions">
                   <button
                     type="button"
+                    class="button bo-er-link-btn"
+                    :disabled="erLinkBusy"
+                    title="在对应领域的 ER 图中定位该业务对象"
+                    @click="goToBusinessObjectEr"
+                  >
+                    <FileImage :size="14" aria-hidden="true" />{{ erLinkBusy ? '正在定位ER图…' : '跳转到ER图' }}
+                  </button>
+                  <button
+                    type="button"
                     class="button bo-edit-btn"
                     :disabled="!canEdit"
                     :title="canEdit ? '编辑业务对象属性并保存草稿进入评审流程' : historical ? '历史基线只读' : '当前角色只读'"
@@ -801,6 +887,7 @@ watch(
               <h2>{{ selectedObject.name }}</h2>
               <div class="bo-purpose"><span>目的</span><p>{{ selectedPurpose }}</p></div>
             </header>
+            <p v-if="erLinkError" class="inline-error bo-er-link-error" role="alert">{{ erLinkError }}</p>
 
             <dl class="bo-detail-facts">
               <div>
@@ -1222,6 +1309,7 @@ watch(
 .bo-detail-topline { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
 .bo-detail-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .bo-detail-actions .button { min-height: 30px; padding: 4px 10px; font-size: 12px; background: rgba(255, 255, 255, 0.72); }
+.bo-er-link-error { margin: 10px 18px 0; }
 .bo-detail-actions .bo-retire-btn { color: #a13b3b; }
 .bo-detail-actions .bo-retire-btn:hover:not(:disabled) { border-color: #e4b7b7; background: #fff5f5; color: #a22323; }
 .bo-topic-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; background: var(--bo-tone); color: #fff; font-size: 11px; font-weight: 600; line-height: 18px; }

@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { ArrowUpRight, FileText } from 'lucide-vue-next'
 import { api, errorText, segment } from './api'
+import { domainErTarget, domainForErTopic } from './domainEr'
 
 interface Occurrence {
   diagramId: string
@@ -24,6 +25,7 @@ interface SourceField {
 }
 
 const props = withDefaults(defineProps<{ assetId: string; baselineId?: string }>(), { baselineId: '' })
+const emit = defineEmits<{ loaded: [items: Occurrence[]] }>()
 const occurrences = ref<Occurrence[]>([])
 const fields = ref<SourceField[]>([])
 const loading = ref(false)
@@ -41,6 +43,7 @@ async function load() {
     const items = await api<Occurrence[]>(`/er/assets/${segment(props.assetId)}/occurrences${q}`, { timeout: 60000 })
     if (current !== ticket) return
     occurrences.value = items || []
+    emit('loaded', occurrences.value)
     if (occurrences.value.length) {
       const attr = await api<{ items: SourceField[] }>(`/er/attributes?entityId=${segment(props.assetId)}&pageSize=200${props.baselineId ? `&baselineId=${segment(props.baselineId)}` : ''}`, { timeout: 60000 })
       if (current !== ticket) return
@@ -58,6 +61,14 @@ const sortedFields = computed(() => [...fields.value].sort((a, b) => (a.ordinal 
 const pkCount = computed(() => fields.value.filter((field) => field.pk).length)
 const fkCount = computed(() => fields.value.filter((field) => field.fk).length)
 function diagramLink(item: Occurrence) {
+  const domain = domainForErTopic(item.topic)
+  if (domain) {
+    return domainErTarget(domain, {
+      diagramId: item.diagramId,
+      entityId: props.assetId,
+      pageNo: item.pageNo,
+    })
+  }
   return {
     path: `/er/diagrams/${segment(item.diagramId)}`,
     query: { page: String(item.pageNo), occurrence: item.occurrenceKey || '', from: 'entity', asset: props.assetId },
@@ -87,7 +98,7 @@ function diagramLink(item: Occurrence) {
             <strong>{{ item.diagramName }}</strong>
             <small>{{ item.topic || '未分类' }} · 第 {{ item.pageNo }} 页 · v{{ item.diagramVersion }}</small>
           </span>
-          <span class="er-source-open">查看原图<ArrowUpRight :size="12" aria-hidden="true" /></span>
+          <span class="er-source-open">跳转到ER图<ArrowUpRight :size="12" aria-hidden="true" /></span>
         </RouterLink>
       </div>
       <details v-if="sortedFields.length" class="er-source-fields">

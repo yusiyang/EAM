@@ -7,6 +7,7 @@ import {
   BookOpen,
   FileText,
   GitBranch,
+  Layers,
   ListTree,
   Network,
   Search,
@@ -37,7 +38,17 @@ import { PDS_SEARCH_FIELDS, matchesModelSearch, type SearchCondition } from './m
 import Operations from './Operations.vue'
 import Pagination from './Pagination.vue'
 import ProductDetail from './ProductDetail.vue'
+import ProductAssembly from './ProductAssembly.vue'
+import ProductStructureDetailDrawer from './ProductStructureDetailDrawer.vue'
 import RecordData from './RecordData.vue'
+import {
+  CONDITION_BY_NAME,
+  productGroupInfo,
+  productLineInfo,
+  instantiationConditionForToken,
+  type ProductStructureSelection,
+} from './productStructureModel'
+import type { AssemblyTabKey } from './data/productStructureSeed'
 
 const props = defineProps<{
   graph: GraphData
@@ -96,13 +107,23 @@ const rawLine = (a: Asset) =>
 const rawGroup = (a: Asset) =>
   String(a.attributes?.productGroup || a.attributes?.parentName || a.attributes?.productLine || '未归类').trim() || '未归类'
 
+function categoryDefinitionAttributes(tier: string, name: string): Data {
+  const info = tier === '产品线' ? productLineInfo(name) : tier === '产品组' ? productGroupInfo(name) : undefined
+  if (!info) return {}
+  return { purpose: info.purpose, definition: info.definition, scope: info.scope, remarks: info.remarks }
+}
+
 // 当前基线只加载 PRODUCT 资产，目录分类由属性合成；历史基线保留服务端分类节点并裁剪到产品域
 const catalogGraph = computed<GraphData>(() => {
   const source = props.graph
   const serverCategories = source.nodes.filter((a) => a.type === 'PRODUCT_CATEGORY')
   const productNodes = source.nodes.filter((a) => a.type === 'PRODUCT')
   if (serverCategories.length) {
-    const keep = [...serverCategories, ...productNodes]
+    const categories = serverCategories.map((asset) => {
+      const extra = categoryDefinitionAttributes(String(asset.attributes?.productTier || ''), asset.name)
+      return Object.keys(extra).length ? { ...asset, attributes: { ...asset.attributes, ...extra } } : asset
+    })
+    const keep = [...categories, ...productNodes]
     const keepIds = new Set(keep.map((a) => String(a.id)))
     return {
       nodes: keep,
@@ -134,7 +155,12 @@ const catalogGraph = computed<GraphData>(() => {
       version: 0,
       orgId: '',
       updatedAt: null,
-      attributes: { productTier: '产品线', productLine: line, synthetic: true },
+      attributes: {
+        productTier: '产品线',
+        productLine: line,
+        synthetic: true,
+        ...categoryDefinitionAttributes('产品线', line),
+      },
     })
     const groups = lines.get(line)!
     const groupNames = [...groups.keys()].sort(
@@ -152,7 +178,13 @@ const catalogGraph = computed<GraphData>(() => {
         version: 0,
         orgId: '',
         updatedAt: null,
-        attributes: { productTier: '产品组', productLine: line, productGroup: group, synthetic: true },
+        attributes: {
+          productTier: '产品组',
+          productLine: line,
+          productGroup: group,
+          synthetic: true,
+          ...categoryDefinitionAttributes('产品组', group),
+        },
       })
       edges.push({ id: `tree:${seq++}`, sourceId: groupId, targetId: lineId, type: 'TREE_PARENT' })
       for (const p of groups.get(group)!) {
@@ -360,7 +392,6 @@ const sortColumns = computed(() => [{ key: 'code', label: '编码' }, { key: 'na
 const FIELD_ORDER = [
   'productTier',
   'parentName',
-  'legacyProductText',
   'purpose',
   'definition',
   'scope',
@@ -374,15 +405,14 @@ const fields = computed<Field[]>(() => {
     definition: '业务定义',
     scope: '适用范围',
     remarks: '备注',
-    legacyProductText: '对应客户现状表三级产品',
   }
-  const longKeys = ['purpose', 'definition', 'scope', 'remarks', 'legacyProductText']
+  const longKeys = ['purpose', 'definition', 'scope', 'remarks']
   const order = (key: string) => {
     const i = FIELD_ORDER.indexOf(key)
     return i < 0 ? FIELD_ORDER.length : i
   }
   return [...merged.values()]
-    .filter((f) => !['productLine', 'productGroup'].includes(f.key))
+    .filter((f) => !['productLine', 'productGroup', 'legacyProductText'].includes(f.key))
     .sort((a, b) => order(a.key) - order(b.key))
     .map((f) => ({
       ...f,
@@ -427,11 +457,94 @@ const dirCanDrag = (a: Asset) => canEdit.value && a.type === 'PRODUCT'
 const dirReadonly = (a: Asset) => isCategory(a)
 
 /* ---------- 条件实例化谱系 ---------- */
-type ViewKey = 'tree' | 'lineage'
+type ViewKey = 'tree' | 'lineage' | 'assembly'
 const view = ref<ViewKey>('tree')
+const assemblyRef = ref<InstanceType<typeof ProductAssembly> | null>(null)
+const pendingAssemblyFocus = ref<{ tab: AssemblyTabKey; selection?: ProductStructureSelection } | null>(null)
+const structureSelection = ref<ProductStructureSelection | null>(null)
+const structureDrawerOpen = ref(false)
+const pendingProductDrawerId = ref<string | null>(null)
 function setView(next: ViewKey) {
   if (view.value === next) return
+  pendingAssemblyFocus.value = null
+  pendingProductDrawerId.value = null
   view.value = next
+}
+function applyAssemblyFocus() {
+  const pending = pendingAssemblyFocus.value
+  if (!pending || !assemblyRef.value) return
+  pendingAssemblyFocus.value = null
+  assemblyRef.value.focus(pending.tab, pending.selection)
+}
+watch(assemblyRef, () => {
+  void nextTick(applyAssemblyFocus)
+})
+async function openAssembly(tab: AssemblyTabKey, selection?: ProductStructureSelection) {
+  pendingAssemblyFocus.value = { tab, selection }
+  if (view.value !== 'assembly') view.value = 'assembly'
+  await nextTick()
+  applyAssemblyFocus()
+}
+function openStructureDetail(selection: ProductStructureSelection) {
+  structureSelection.value = selection
+  structureDrawerOpen.value = true
+}
+function updateStructureSelection(selection: ProductStructureSelection) {
+  structureSelection.value = selection
+}
+function openProductDrawerFromStructure(code: string) {
+  structureDrawerOpen.value = false
+  const product = products.value.find((item) => item.code === code)
+  if (!product) return
+  openDrawer(product)
+}
+async function jumpStructureToDirectory(tab: AssemblyTabKey, _name?: string, productCode?: string) {
+  const current = structureSelection.value
+  if (!current) return
+  const target: ProductStructureSelection = {
+    ...current,
+    ...(productCode ? { productCode } : {}),
+  }
+  structureDrawerOpen.value = false
+  await openAssembly(tab, target)
+}
+function openProductFromStructureDirectory(code: string) {
+  const product = products.value.find((item) => item.code === code)
+  if (!product) return
+  structureDrawerOpen.value = false
+  pendingAssemblyFocus.value = null
+  view.value = 'tree'
+  if (!isSelected(product)) selectNode(product)
+}
+function jumpProductToDirectory() {
+  const product = editing.value
+  if (!product) return
+  const target = products.value.find((item) => sameId(item.id, product.id)) || product
+  pendingAssemblyFocus.value = null
+  if (view.value === 'tree') {
+    if (!isSelected(target)) selectNode(target)
+    return
+  }
+  dialog.value = false
+  pendingProductDrawerId.value = String(target.id)
+  view.value = 'tree'
+  selectNode(target)
+}
+function afterViewEnter() {
+  if (pendingProductDrawerId.value) {
+    const assetId = pendingProductDrawerId.value
+    pendingProductDrawerId.value = null
+    const product = products.value.find((item) => sameId(item.id, assetId))
+    if (product) openDrawer(product)
+  }
+}
+function openConditionFromLineage(tag: ConditionTag) {
+  if (!tag.conditionName) return
+  const condition = CONDITION_BY_NAME.get(tag.conditionName)
+  if (!condition) return
+  const productCode = previewCard.value?.asset.code
+  previewOpen.value = false
+  openStructureDetail({ kind: 'condition', id: condition.id, ...(productCode ? { productCode } : {}) })
 }
 async function locateFromLineage(a: Asset) {
   view.value = 'tree'
@@ -442,7 +555,7 @@ async function locateFromLineage(a: Asset) {
   dirTree.value?.reveal(a)
 }
 
-type ConditionTag = { text: string; rule: boolean }
+type ConditionTag = { text: string; rule: boolean; conditionName?: string }
 type LineageCard = {
   asset: Asset
   conditions: ConditionTag[]
@@ -479,7 +592,11 @@ function conditionsOf(a: Asset): ConditionTag[] {
   if (!remarks) return []
   const quoted = remarks.match(/[「『【][^」』】]+[」』】]/g) || []
   const names = [...new Set(quoted.map((s) => s.replace(/[「」『』【】\s]/g, '')).filter(Boolean))]
-  if (names.length) return names.map((text) => ({ text, rule: false }))
+  if (names.length)
+    return names.map((text) => {
+      const condition = instantiationConditionForToken(text)
+      return { text, rule: false, ...(condition ? { conditionName: condition.name } : {}) }
+    })
   // 仅描述依赖关系的句子不是实例化条件；与条件说明混写时只剔除依赖句
   const rest = remarks.replace(/[^。；;\n]*依赖关系[^。；;\n]*[。；;\n]?/g, '').trim()
   if (!rest) return []
@@ -864,6 +981,9 @@ function onTreeDrop(payload: { item: Asset; parent?: Asset }) {
 
 /* ---------- 抽屉 / 行内编辑 ---------- */
 const editing = shallowRef<Asset>()
+const rawEditingAttributes = computed<Data>(() =>
+  Object.fromEntries(Object.entries(editing.value?.attributes || {}).filter(([key]) => key !== 'legacyProductText')),
+)
 const inlineAsset = shallowRef<Asset>()
 const form = ref<Data>({})
 const name = ref('')
@@ -895,7 +1015,7 @@ const extraRelated = shallowRef<RelatedLink[]>([])
 const related = computed<RelatedLink[]>(() => {
   if (!editing.value) return []
   const local: RelatedLink[] = [...(index.value.links.get(editing.value) || [])]
-    .filter((x) => x.type !== 'PRODUCT_CATEGORY')
+    .filter((x) => !['PRODUCT_CATEGORY', 'LEGACY_PRODUCT'].includes(x.type))
     .map((x) => ({ id: String(x.id), name: x.name, type: x.type }))
   const seen = new Set(local.map((x) => String(x.id)))
   return [...local, ...extraRelated.value.filter((x) => !seen.has(String(x.id)))]
@@ -958,7 +1078,7 @@ function loadRelated(a: Asset) {
         const other = sameId(row.sourceId, a.id)
           ? { id: String(row.targetId), name: row.targetName, type: row.targetType }
           : { id: String(row.sourceId), name: row.sourceName, type: row.sourceType }
-        if (other.type === 'PRODUCT_CATEGORY' || seen.has(other.id)) continue
+        if (['PRODUCT_CATEGORY', 'LEGACY_PRODUCT'].includes(other.type) || seen.has(other.id)) continue
         seen.add(other.id)
         out.push(other)
       }
@@ -1121,8 +1241,8 @@ onBeforeUnmount(() => {
         <button type="button" :aria-pressed="view === 'tree'" @click="setView('tree')">
           <ListTree :size="15" aria-hidden="true" />树形目录
         </button>
-        <button type="button" :aria-pressed="view === 'lineage'" @click="setView('lineage')">
-          <Network :size="15" aria-hidden="true" />条件实例化谱系
+        <button type="button" :aria-pressed="view === 'assembly'" @click="setView('assembly')">
+          <Layers :size="15" aria-hidden="true" />产品结构
         </button>
       </div>
       </template>
@@ -1145,7 +1265,7 @@ onBeforeUnmount(() => {
       草稿已创建，更新未确认，请核对草稿
     </RouterLink>
 
-    <Transition name="model-view-swap" mode="out-in">
+    <Transition name="model-view-swap" mode="out-in" @after-enter="afterViewEnter">
     <div v-if="view === 'tree'" class="product-layout">
       <DirectoryTree
         ref="dirTree"
@@ -1190,6 +1310,7 @@ onBeforeUnmount(() => {
             :counts="productCounts"
             :product-count="countOf(selected)"
             @select="selectNode"
+            @open-structure-detail="openStructureDetail"
           >
             <template #actions>
               <template v-if="!isCategory(selected)">
@@ -1243,49 +1364,26 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <section v-else class="lineage" aria-label="条件实例化谱系">
-      <div v-if="!lineage.length" class="lg-empty">当前范围内没有基础产品数据。</div>
-      <div v-else class="lg-cols" :style="lineageGrid ? { gridTemplateColumns: lineageGrid } : undefined">
-        <section
-          v-for="col in lineage"
-          :key="col.line"
-          class="lg-col"
-          :style="{ gridColumn: `span ${col.subColumns.length}` }"
-          :aria-label="`${col.line}：${col.total} 项基础产品`"
-        >
-          <button type="button" class="lg-line-head" :aria-label="`${col.line}，查看产品线速览`" @click="openLinePreview(col)">{{ col.line }}</button>
-          <div class="lg-col-body" :class="{ 'is-split': col.subColumns.length > 1 }">
-            <div v-for="(sub, si) in col.subColumns" :key="si" class="lg-subcol">
-              <section v-for="group in sub" :key="group.name" class="lg-group">
-                <button type="button" class="lg-group-head" :aria-label="`${group.name}，查看产品组速览`" @click="openGroupPreview(col, group)">
-                  <span>{{ group.name }}</span>
-                </button>
-                <table class="lg-products" :aria-label="`${col.line} ${group.name} 基础产品`">
-                  <tbody>
-                    <tr v-for="card in group.cards" :key="card.asset.id">
-                      <td>
-                        <button
-                          type="button"
-                          class="lg-product"
-                          :title="`查看「${card.asset.name}」的实例化速览`"
-                          :aria-label="lineageCardAria(card)"
-                          aria-haspopup="dialog"
-                          @click="openLineagePreview(card)"
-                        >{{ card.asset.name }}</button>
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </section>
-            </div>
-          </div>
-        </section>
-      </div>
-    </section>
-
+    <ProductAssembly
+      v-else
+      ref="assemblyRef"
+      :products="products"
+      @open-product="openProductFromStructureDirectory"
+    />
     </Transition>
+    <ProductStructureDetailDrawer
+      v-model:open="structureDrawerOpen"
+      :selection="structureSelection"
+      :products="products"
+      @update:selection="updateStructureSelection"
+      @open-product="openProductDrawerFromStructure"
+      @jump-directory="jumpStructureToDirectory"
+    />
     <el-drawer v-model="dialog" :title="(editing ? '查看与变更' : '新增') + '基础产品'" size="min(680px,95vw)">
       <div class="drawer-form">
+        <div v-if="editing" class="drawer-jump-row">
+          <button type="button" class="button" @click="jumpProductToDirectory">跳转到产品目录</button>
+        </div>
         <div class="form-grid">
           <label class="field">产品编码<input v-model.trim="code" :disabled="!!editing || !canEdit" /></label>
           <label class="field">产品名称<input v-model="name" :disabled="!canEdit" /></label>
@@ -1340,251 +1438,9 @@ onBeforeUnmount(() => {
           </div>
           <details>
             <summary>基线原始属性</summary>
-            <RecordData :value="editing.attributes" />
+            <RecordData :value="rawEditingAttributes" />
           </details>
         </template>
-      </div>
-    </el-drawer>
-    <el-drawer
-      v-model="previewOpen"
-      :with-header="false"
-      :title="previewTitle"
-      size="min(540px, 94vw)"
-      class="lp-drawer"
-      modal-class="lp-overlay"
-      body-class="lp-host"
-    >
-      <div v-if="preview" :key="previewSeq" class="lp" :style="previewStyle">
-        <header class="lp-head">
-          <div class="lp-head-top">
-            <nav class="lp-crumbs" aria-label="产品分类路径">
-              <span class="lp-crumb">{{ preview.line }}</span>
-              <span class="lp-crumb-sep" aria-hidden="true">›</span>
-              <span class="lp-crumb">{{ preview.group }}</span>
-              <span class="lp-crumb-sep" aria-hidden="true">›</span>
-              <span class="lp-crumb is-cur">基础产品</span>
-            </nav>
-            <button type="button" class="lp-close" aria-label="关闭实例化速览" title="关闭" @click="closePreview">
-              <X :size="16" aria-hidden="true" />
-            </button>
-          </div>
-          <div class="lp-title-row">
-            <h3 class="lp-title">{{ preview.asset.name }}</h3>
-            <span class="lp-badge" :class="preview.card.conditional ? 'is-cond' : 'is-plain'">
-              {{ preview.card.conditional ? '条件实例化' : '直接映射' }}
-            </span>
-            <span v-if="preview.dependsOn.length || preview.dependedBy.length" class="lp-badge is-dep">依赖</span>
-          </div>
-          <div class="lp-meta">
-            <span>编码 <b class="lp-code">{{ preview.asset.code }}</b></span>
-            <span v-if="preview.standard && preview.standard !== preview.asset.code"
-              >标准编码 <b class="lp-code">{{ preview.standard }}</b></span
-            >
-            <span>v{{ preview.asset.version }} · {{ preview.statusText }}</span>
-            <span v-if="preview.updated !== '—'">更新 {{ preview.updated }}</span>
-          </div>
-        </header>
-
-        <div class="lp-scroll">
-          <section class="lp-sec">
-            <div class="lp-sec-head">
-              <span class="lp-ico"><Network :size="13" aria-hidden="true" /></span>
-              <h4>实例化路径</h4>
-            </div>
-            <div class="lp-flow">
-              <div class="lp-flow-step">
-                <span class="lp-flow-cap">实例化条件</span>
-                <div v-if="preview.card.conditions.length" class="lp-conds">
-                  <span
-                    v-for="(tag, ti) in preview.card.conditions"
-                    :key="ti"
-                    class="lp-cond"
-                    :class="{ 'is-rule': tag.rule }"
-                    >{{ tag.text }}</span
-                  >
-                </div>
-                <span v-else class="lp-none-chip">无实例化条件</span>
-              </div>
-              <span class="lp-flow-arrow" aria-hidden="true"><ArrowRight :size="15" /></span>
-              <div class="lp-flow-step">
-                <span class="lp-flow-cap">客户现状表三级产品</span>
-                <span v-if="preview.card.mapped" class="lp-mapped"><b>{{ preview.card.legacy.length }}</b> 项已映射</span>
-                <span v-else class="lp-mapped is-pending">待映射</span>
-              </div>
-            </div>
-          </section>
-
-          <section class="lp-sec">
-            <div class="lp-sec-head">
-              <span class="lp-ico"><FileText :size="13" aria-hidden="true" /></span>
-              <h4>实例化条件与备注</h4>
-              <span
-                v-if="preview.card.conditions.length"
-                class="lp-kind-tag"
-                :class="preview.card.conditions.some((t) => t.rule) ? 'is-rule' : 'is-enum'"
-                >{{ preview.card.conditions.some((t) => t.rule) ? '规则型' : '枚举型' }}</span
-              >
-            </div>
-            <template v-if="preview.card.conditions.length || preview.remarks">
-              <div v-if="preview.card.conditions.length" class="lp-conds lp-conds-lg">
-                <span
-                  v-for="(tag, ti) in preview.card.conditions"
-                  :key="ti"
-                  class="lp-cond"
-                  :class="{ 'is-rule': tag.rule }"
-                  >{{ tag.text }}</span
-                >
-              </div>
-              <div v-if="preview.remarks" class="lp-remark">
-                <span class="lp-remark-cap">备注原文</span>
-                <p>{{ preview.remarks }}</p>
-              </div>
-            </template>
-            <p v-else class="lp-muted">未维护实例化条件与备注。</p>
-          </section>
-
-          <section class="lp-sec">
-            <div class="lp-sec-head">
-              <span class="lp-ico"><ListTree :size="13" aria-hidden="true" /></span>
-              <h4>对应客户现状表三级产品</h4>
-              <em class="lp-cnt">{{ preview.card.legacy.length }}</em>
-            </div>
-            <div v-if="preview.card.legacy.length" class="lp-map-list">
-              <span v-for="(name, i) in preview.card.legacy" :key="i" class="lp-map-tag">
-                <i aria-hidden="true"></i>{{ name }}
-              </span>
-            </div>
-            <p v-else class="lp-pending">
-              <b>待映射</b>：尚未关联客户现状表三级产品。
-            </p>
-          </section>
-
-          <section v-if="preview.dependsOn.length || preview.dependedBy.length" class="lp-sec">
-            <div class="lp-sec-head">
-              <span class="lp-ico"><GitBranch :size="13" aria-hidden="true" /></span>
-              <h4>跨产品依赖</h4>
-            </div>
-            <div v-if="preview.dependsOn.length" class="lp-dep-group">
-              <span class="lp-flow-cap">本产品依赖</span>
-              <div class="lp-dep-list">
-                <template v-for="item in preview.dependsOn" :key="item.name">
-                  <button
-                    v-if="item.card"
-                    type="button"
-                    class="lp-dep-chip is-link"
-                    :title="`查看「${item.name}」的实例化速览`"
-                    @click="previewRelated(item.card)"
-                  >
-                    {{ item.name }}<ArrowRight :size="11" aria-hidden="true" />
-                  </button>
-                  <span v-else class="lp-dep-chip is-plain" title="当前产品范围内未找到同名基础产品">{{
-                    item.name
-                  }}</span>
-                </template>
-              </div>
-            </div>
-            <div v-if="preview.dependedBy.length" class="lp-dep-group">
-              <span class="lp-flow-cap">被以下产品依赖</span>
-              <div class="lp-dep-list">
-                <button
-                  v-for="item in preview.dependedBy"
-                  :key="item.name"
-                  type="button"
-                  class="lp-dep-chip is-link"
-                  :title="`查看「${item.name}」的实例化速览`"
-                  @click="previewRelated(item.card)"
-                >
-                  {{ item.name }}<ArrowRight :size="11" aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-          </section>
-
-          <section class="lp-sec">
-            <div class="lp-sec-head">
-              <span class="lp-ico"><BookOpen :size="13" aria-hidden="true" /></span>
-              <h4>业务摘要</h4>
-            </div>
-            <dl v-if="preview.summary.length" class="lp-summary">
-              <div v-for="row in preview.summary" :key="row.key">
-                <dt>{{ row.label }}</dt>
-                <dd>{{ row.value }}</dd>
-              </div>
-            </dl>
-            <p v-if="!preview.summary.length" class="lp-muted">
-              暂无业务目的、业务定义、适用范围等摘要信息。
-            </p>
-          </section>
-        </div>
-
-        <footer class="lp-foot">
-          <div class="lp-foot-actions">
-            <button type="button" class="button lp-cancel" @click="closePreview">关闭</button>
-            <button type="button" class="button primary lp-go" @click="goFromPreview">
-              <ListTree :size="14" aria-hidden="true" />查看完整详情
-            </button>
-          </div>
-        </footer>
-      </div>
-      <div v-else-if="scopePreview" :key="`scope:${previewSeq}`" class="lp" :style="previewStyle">
-        <header class="lp-head">
-          <div class="lp-head-top">
-            <nav class="lp-crumbs" aria-label="产品分类路径">
-              <span class="lp-crumb">产品线</span>
-              <template v-if="scopePreview.kind === 'group'">
-                <span class="lp-crumb-sep" aria-hidden="true">›</span>
-                <span class="lp-crumb">{{ scopePreview.line }}</span>
-                <span class="lp-crumb-sep" aria-hidden="true">›</span>
-                <span class="lp-crumb is-cur">产品组</span>
-              </template>
-            </nav>
-            <button type="button" class="lp-close" aria-label="关闭实例化速览" title="关闭" @click="closePreview">
-              <X :size="16" aria-hidden="true" />
-            </button>
-          </div>
-          <div class="lp-title-row">
-            <h3 class="lp-title">{{ scopePreview.name }}</h3>
-            <span class="lp-badge">{{ scopePreview.levelLabel }}</span>
-          </div>
-        </header>
-
-        <div class="lp-scroll">
-          <section class="lp-sec">
-            <div class="lp-sec-head">
-              <span class="lp-ico"><FileText :size="13" aria-hidden="true" /></span>
-              <h4>{{ scopePreview.kind === 'line' ? '产品线概览' : '产品组概览' }}</h4>
-            </div>
-            <dl class="lp-scope-stats">
-              <div v-for="row in scopePreview.stats" :key="row.label">
-                <dt>{{ row.label }}</dt>
-                <dd>{{ row.value }}</dd>
-              </div>
-            </dl>
-          </section>
-
-          <section class="lp-sec">
-            <div class="lp-sec-head">
-              <span class="lp-ico"><ListTree :size="13" aria-hidden="true" /></span>
-              <h4>{{ scopePreview.childrenLabel }}</h4>
-              <em class="lp-cnt">{{ scopePreview.children.length }}</em>
-            </div>
-            <div class="lp-scope-list">
-              <button v-for="child in scopePreview.children" :key="child.key" type="button" class="lp-scope-item" @click="openScopeChild(child)">
-                <span class="lp-scope-main"><b>{{ child.name }}</b><small>{{ child.meta }}</small></span>
-                <ArrowRight :size="13" aria-hidden="true" />
-              </button>
-            </div>
-          </section>
-        </div>
-
-        <footer class="lp-foot">
-          <div class="lp-foot-actions">
-            <button type="button" class="button lp-cancel" @click="closePreview">关闭</button>
-            <button v-if="scopePreview.target" type="button" class="button primary lp-go" @click="goFromScopePreview">
-              <ListTree :size="14" aria-hidden="true" />{{ scopePreview.actionLabel }}
-            </button>
-          </div>
-        </footer>
       </div>
     </el-drawer>
     <el-dialog v-model="templates" title="选择已发布模板" width="min(960px,95vw)">
@@ -2545,6 +2401,19 @@ onBeforeUnmount(() => {
   background: #fff4e3;
   border-color: #f2d9b3;
 }
+button.lp-cond {
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+button.lp-cond.is-modeled {
+  border-style: solid;
+  border-color: rgba(176, 0, 0, 0.24);
+}
+button.lp-cond.is-modeled:hover {
+  border-color: rgba(176, 0, 0, 0.62);
+  background: #fff0ee;
+}
 .lp-none-chip {
   align-self: flex-start;
   padding: 3px 7px;
@@ -2802,6 +2671,10 @@ onBeforeUnmount(() => {
 .drawer-form :deep(.model-select-trigger) { width: 100%; min-height: 34px; padding: 6px 28px 6px 10px; border: 1px solid var(--line); border-radius: var(--radius-controls); background: var(--surface); color: var(--ink); }
 .drawer-form > * {
   min-width: 0;
+}
+.drawer-jump-row {
+  display: flex;
+  justify-content: flex-end;
 }
 .drawer-form h3 {
   margin: 0;
