@@ -6,10 +6,12 @@ import { ApiError, api, errorText, loadGraph, type Asset, type Edge, type GraphD
 import BusinessMap from './BusinessMap.vue'
 import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import ModelBar from './ModelBar.vue'
+import ModelEditDrawer from './ModelEditDrawer.vue'
 import ModelPdsList, { type PdsListRow } from './ModelPdsList.vue'
 import ModelSelect from './ModelSelect.vue'
 import ModelSearchWindow from './ModelSearchWindow.vue'
 import ModelRowPreview from './ModelRowPreview.vue'
+import ModelStandbyDrawer from './ModelStandbyDrawer.vue'
 import { PDS_SEARCH_FIELDS, matchesModelSearch, type SearchCondition, type SearchField } from './modelSearch'
 import Pagination from './Pagination.vue'
 import { saveJson } from './businessModel'
@@ -23,6 +25,7 @@ import {
   type ObjectEntityLink,
 } from './businessObjectModel'
 import { domainErTarget, findBusinessObjectErOccurrences } from './domainEr'
+import { entityWorkspace } from './manualModeling'
 
 const props = withDefaults(defineProps<{
   types: string[]
@@ -79,6 +82,9 @@ const entityPage = ref(1)
 const entityPageSize = ref(12)
 const topicPreviewOpen = ref(false)
 const topicPreviewName = ref('')
+const manualOpen = ref(false)
+const manualAsset = shallowRef<Asset>()
+const standbyOpen = ref(false)
 
 const rawObjects = shallowRef<Asset[]>([])
 const rawEntities = shallowRef<Asset[]>([])
@@ -538,7 +544,8 @@ async function runTools(action: (tools: InstanceType<typeof BusinessMap>) => voi
 
 function createBusinessObject() {
   if (!canEdit.value) return
-  void runTools((tools) => tools.createBusinessObject())
+  manualAsset.value = undefined
+  manualOpen.value = true
 }
 
 function createBusinessObjectFromTemplate() {
@@ -548,7 +555,8 @@ function createBusinessObjectFromTemplate() {
 
 function editBusinessObject(object: Asset) {
   if (!canEdit.value) return
-  void runTools((tools) => tools.editBusinessObject(object))
+  manualAsset.value = object
+  manualOpen.value = true
 }
 
 function retireBusinessObject(object: Asset) {
@@ -690,9 +698,31 @@ async function loadAtlas(force = false) {
       return
     }
     const links: ObjectEntityLink[] = second.links
+    const workspaceLinks: ObjectEntityLink[] = []
+    try {
+      const workspace = await entityWorkspace()
+      if (sequence !== loadSequence) return
+      const objectByName = new Map(objectsForLoad.map((object) => [String(object.name || '').trim(), object]))
+      for (const entity of workspace.entities || []) {
+        const objectName = String(entity.object || '').trim()
+        if (!objectName) continue
+        const target = objectByName.get(objectName)
+        if (!target) continue
+        workspaceLinks.push({ objectId: String(target.id), entityId: String(entity.id), entityCode: entity.code, entityName: entity.name })
+      }
+    } catch {
+      /* 轻量实体工作区不可用时仍使用关系归属索引 */
+    }
+    if (sequence !== loadSequence) return
+    const linkMap = new Map<string, ObjectEntityLink>()
+    for (const link of [...links, ...workspaceLinks]) {
+      const key = `${String(link.entityId)}|${String(link.objectId)}`
+      if (!linkMap.has(key)) linkMap.set(key, link)
+    }
+    const mergedLinks = [...linkMap.values()]
     const objectNameById = new Map(objectsForLoad.map((object) => [String(object.id), String(object.name || '')]))
     const entityById = new Map<string, Asset>()
-    const edges: Edge[] = links.map((link, index) => {
+    const edges: Edge[] = mergedLinks.map((link, index) => {
       const entityId = String(link.entityId)
       const objectId = String(link.objectId)
       if (!entityById.has(entityId)) {
@@ -777,12 +807,12 @@ watch(() => route.query.asset, (value) => {
   <div class="bo-model">
     <ModelBar :metrics="objectMetrics" :readonly="historical">
       <template #actions>
-      <div v-if="objects.length" class="bo-actions" role="group" aria-label="业务对象维护">
+      <div class="bo-actions" role="group" aria-label="业务对象维护">
         <button
           type="button"
           class="button primary bo-action-create"
           :disabled="!canEdit"
-          :title="canEdit ? '新增业务对象，保存草稿并进入评审流程' : historical ? '历史基线只读' : '当前角色只读'"
+          :title="canEdit ? '新增业务对象，保存备用后在业务对象中配置实体' : historical ? '历史基线只读' : '当前角色只读'"
           @click="createBusinessObject"
         >
           <Plus :size="14" aria-hidden="true" />新增业务对象
@@ -790,12 +820,13 @@ watch(() => route.query.asset, (value) => {
         <button
           type="button"
           class="button"
-          :disabled="!canEdit"
+          :disabled="!canEdit || !objects.length"
           :title="canEdit ? '从已发布模板新建业务对象' : historical ? '历史基线只读' : '当前角色只读'"
           @click="createBusinessObjectFromTemplate"
         >
           <ListTree :size="14" aria-hidden="true" />从模板新建
         </button>
+        <button v-if="canEdit" type="button" class="button" @click="standbyOpen = true">备用与待发布</button>
         <RouterLink v-if="canEdit" class="button" to="/imports"><Upload :size="14" aria-hidden="true" />导入清单</RouterLink>
         <button v-else type="button" class="button" disabled :title="historical ? '历史基线只读' : '当前角色只读'">
           <Upload :size="14" aria-hidden="true" />导入清单
@@ -830,7 +861,7 @@ watch(() => route.query.asset, (value) => {
         :expand-only="boDirExpandOnly"
         :swap-key="baseline || 'current'"
         :context-menu="false"
-        search-placeholder="搜索名称、编码、目的或定义"
+        search-placeholder="搜索名称或编码"
         empty-text="当前暂无业务对象数据。"
         @select="selectBoDirectoryNode"
         @locate="selectBoDirectoryNode"
@@ -868,7 +899,7 @@ watch(() => route.query.asset, (value) => {
                     type="button"
                     class="button bo-edit-btn"
                     :disabled="!canEdit"
-                    :title="canEdit ? '编辑业务对象属性并保存草稿进入评审流程' : historical ? '历史基线只读' : '当前角色只读'"
+                    :title="canEdit ? '编辑业务对象、绑定承载实体并配置核心实体' : historical ? '历史基线只读' : '当前角色只读'"
                     @click="editBusinessObject(selectedObject)"
                   >
                     <Pencil :size="14" aria-hidden="true" />编辑对象
@@ -930,13 +961,20 @@ watch(() => route.query.asset, (value) => {
               </div>
               <template v-else-if="selectedEntities.length">
                 <div class="bo-entity-grid">
-                  <article v-for="(entity, index) in pagedSelectedEntities" :key="entity.id" class="bo-entity-card">
+                  <RouterLink
+                    v-for="(entity, index) in pagedSelectedEntities"
+                    :key="entity.id"
+                    class="bo-entity-card"
+                    :to="{ path: '/business', query: { tab: 'entity', view: 'ledger', asset: String(entity.id) } }"
+                    :title="`查看实体：${entity.name}`"
+                    :aria-label="`查看实体：${entity.name}`"
+                  >
                     <span class="bo-entity-no">{{ String((entityPage - 1) * entityPageSize + index + 1).padStart(2, '0') }}</span>
                     <span class="bo-entity-info">
                       <span class="bo-entity-name" :title="entity.name">{{ entity.name }}</span>
                       <code class="bo-entity-code">{{ entity.code }}</code>
                     </span>
-                  </article>
+                  </RouterLink>
                 </div>
                 <div v-if="selectedEntities.length > entityPageSize" class="bo-pagination">
                   <Pagination
@@ -968,7 +1006,7 @@ watch(() => route.query.asset, (value) => {
             </div>
           </header>
           <section class="panel bo-pds-panel" aria-label="主题下的业务对象">
-            <ModelSearchWindow v-model="listQuery" v-model:conditions="searchConditions" :fields="boSearchFields" placeholder="日常检索：业务对象编号、名称、PDS、主题或操作标记" />
+            <ModelSearchWindow v-model="listQuery" v-model:conditions="searchConditions" :fields="boSearchFields" placeholder="搜索名称、编号或主题" />
             <div class="filter bo-list-filters">
               <ModelSelect v-model="boActionFilter" class="model-filter-select" :options="boActionFilterSelectOptions" aria-label="按操作标记筛选" />
               <span class="list-count">{{ filteredTopicObjects.length }} 个业务对象</span>
@@ -996,7 +1034,7 @@ watch(() => route.query.asset, (value) => {
                 <span>{{ filteredAllObjects.length }} 个业务对象</span>
               </div>
             </header>
-            <ModelSearchWindow v-model="listQuery" v-model:conditions="searchConditions" :fields="boSearchFields" placeholder="日常检索：业务对象编号、名称、PDS、主题或操作标记" />
+            <ModelSearchWindow v-model="listQuery" v-model:conditions="searchConditions" :fields="boSearchFields" placeholder="搜索名称、编号或主题" />
             <div class="filter bo-list-filters">
               <ModelSelect v-model="boTopicFilter" class="model-filter-select" :options="boTopicFilterSelectOptions" aria-label="按主题筛选" />
               <ModelSelect v-model="boActionFilter" class="model-filter-select" :options="boActionFilterSelectOptions" aria-label="按操作标记筛选" />
@@ -1030,6 +1068,9 @@ watch(() => route.query.asset, (value) => {
       />
       <ModelRowPreview v-if="previewRow" :row="previewRow" @close="previewRow = null" @go="goObjectPreview" />
     </template>
+
+    <ModelEditDrawer v-model="manualOpen" model="BUSINESS_OBJECT" :asset="manualAsset" :historical="historical" />
+    <ModelStandbyDrawer v-model="standbyOpen" title="业务对象模型 · 备用与待发布" :types="['BUSINESS_OBJECT']" :editor="editor" />
 
     <el-drawer
       v-model="topicPreviewOpen"
@@ -1341,7 +1382,9 @@ watch(() => route.query.asset, (value) => {
 .bo-section-head h3 small { margin-left: 3px; color: #8c99a9; font-size: 11.5px; font-weight: 500; }
 .bo-section-head p { margin: 2px 0 0; color: #8a97a8; font-size: 11px; line-height: 1.6; }
 .bo-entity-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 7px; }
-.bo-entity-card { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 7px 9px; border: 1px solid #e5ecf3; border-radius: 7px; background: #fbfcfe; }
+.bo-entity-card { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 7px 9px; border: 1px solid #e5ecf3; border-radius: 7px; background: #fbfcfe; color: inherit; text-decoration: none; transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease; }
+.bo-entity-card:hover { border-color: #bfd3e6; background: #f6fafd; box-shadow: 0 2px 7px rgba(63, 101, 140, 0.08); }
+.bo-entity-card:focus-visible { outline: 2px solid rgba(79, 123, 181, 0.45); outline-offset: 1px; }
 .bo-entity-no { flex: none; display: inline-grid; place-items: center; width: 21px; height: 21px; border-radius: 5px; background: #edf4fb; color: #6b86a3; font-size: 9.5px; font-variant-numeric: tabular-nums; }
 .bo-entity-info { display: flex; flex-direction: column; min-width: 0; }
 .bo-entity-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #37495e; font-size: 12px; font-weight: 500; line-height: 1.55; }

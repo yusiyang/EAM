@@ -140,10 +140,10 @@ onMounted(loadBatches)
   <section v-if="uploadOpen" class="panel upload-panel">
     <div class="panel-heading"><div><h2>新建导入批次</h2><p>支持 .7z、.zip、.xlsx、.pptx；同名文件与不同版本会分别保留。</p></div></div>
     <div class="form-grid">
-      <label>来源体系<input v-model="form.sourceSet" placeholder="例如：高阶模型" /></label>
-      <label>资料来源版本<input v-model="form.packageVersion" placeholder="例如：V0.71" /></label>
-      <label>业务专题 / 适用范围<input v-model="form.topic" placeholder="可不填，默认按目录识别专题" /></label>
-      <label>导入说明<input v-model="form.reason" placeholder="例如：V0.71 首次导入" /></label>
+      <label>来源体系<input v-model="form.sourceSet" placeholder="如 高阶模型" /></label>
+      <label>资料来源版本<input v-model="form.packageVersion" placeholder="如 V0.71" /></label>
+      <label>业务专题 / 适用范围<input v-model="form.topic" placeholder="留空按目录识别" /></label>
+      <label>导入说明<input v-model="form.reason" placeholder="如 V0.71" /></label>
     </div>
     <div class="upload-row">
       <input type="file" multiple accept=".7z,.zip,.xlsx,.pptx" @change="pickFiles" />
@@ -214,7 +214,7 @@ onMounted(loadBatches)
     </section>
 
     <section v-else-if="activeTab === 'items'" class="panel">
-      <div class="filter"><div class="search"><Search :size="16" /><input v-model="keyword" placeholder="搜索名称 / 编码" /></div>
+      <div class="filter"><div class="search"><Search :size="16" /><input v-model="keyword" placeholder="搜索名称或编码" /></div>
         <select v-model="itemType"><option value="">全部类型</option><option v-for="type in itemTypes" :key="type" :value="type">{{ label(type) }}</option></select>
         <select v-model="itemAction"><option value="">全部动作</option><option value="NEW">新增</option><option value="UPDATE">更新</option><option value="UNCHANGED">无变化</option><option value="DELETE">标记删除</option><option value="SKIP">跳过</option></select>
         <select v-model="itemState"><option value="">全部状态</option><option value="READY">就绪</option><option value="UNCHANGED">无变化</option><option value="BLOCKED">阻断</option><option value="SKIPPED">已跳过</option></select></div>

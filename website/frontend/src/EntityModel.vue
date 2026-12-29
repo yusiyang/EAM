@@ -8,10 +8,12 @@ import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import EntityErSource from './EntityErSource.vue'
 import { domainErTarget, domainForErTopic } from './domainEr'
 import ModelBar from './ModelBar.vue'
+import ModelEditDrawer from './ModelEditDrawer.vue'
 import ModelPdsList, { type PdsListRow } from './ModelPdsList.vue'
 import ModelSelect from './ModelSelect.vue'
 import ModelSearchWindow from './ModelSearchWindow.vue'
 import ModelRowPreview from './ModelRowPreview.vue'
+import ModelStandbyDrawer from './ModelStandbyDrawer.vue'
 import { PDS_SEARCH_FIELDS, matchesModelSearch, type SearchCondition } from './modelSearch'
 import Pagination from './Pagination.vue'
 import { saveJson } from './businessModel'
@@ -38,6 +40,9 @@ const route = useRoute()
 const router = useRouter()
 const UNASSIGNED_OBJECT = '未归属业务对象'
 const UNASSIGNED_SUBJECT = '未归属'
+const manualOpen = ref(false)
+const manualAsset = shallowRef<Asset>()
+const standbyOpen = ref(false)
 const UNASSIGNED_DOMAIN_KEY = '__unassigned_entity_domain__'
 type EntityDirectoryMode = 'data' | 'business'
 const SUBJECT_COLORS: Record<string, string> = {
@@ -497,6 +502,9 @@ const selectedDetail = computed(() => details.value[selectedId.value] || null)
 const selectedRecord = computed(() => selectedDetail.value || selectedEntity.value)
 const selectedGroup = computed(() => entityGroup(selectedEntity.value))
 const selectedBusinessObject = computed(() => attr(selectedEntity.value, 'businessObject') || UNASSIGNED_OBJECT)
+const selectedObjectRef = computed(() => selectedBusinessObject.value === UNASSIGNED_OBJECT
+  ? null
+  : objectByName.value.get(selectedBusinessObject.value) || null)
 const selectedSubjectName = computed(() => objectByName.value.get(selectedBusinessObject.value)?.subject || selectedGroup.value?.subject || '')
 const selectedPurpose = computed(() => entityPurpose(selectedEntity.value || {} as Asset))
 const selectedDefinition = computed(() => attr(selectedRecord.value, 'definition') || attr(selectedRecord.value, 'description') || '')
@@ -834,7 +842,9 @@ async function runTools(action: (tools: InstanceType<typeof BusinessMap>) => voi
 }
 
 function createEntity() {
-  void runTools((tools) => tools.createBusinessObject())
+  if (!canEdit.value) return
+  manualAsset.value = undefined
+  manualOpen.value = true
 }
 function createEntityFromTemplate() {
   void runTools((tools) => tools.openTemplates())
@@ -842,7 +852,10 @@ function createEntityFromTemplate() {
 async function editSelectedEntity() {
   if (!canEdit.value || !selectedId.value) return
   const entity = await loadDetail(selectedId.value)
-  if (entity) await runTools((tools) => tools.editBusinessObject(entity))
+  if (entity) {
+    manualAsset.value = entity
+    manualOpen.value = true
+  }
 }
 async function retireSelectedEntity() {
   if (!canEdit.value || !selectedId.value) return
@@ -989,13 +1002,14 @@ onBeforeUnmount(() => {
   <div class="em-model">
     <ModelBar :metrics="entityMetrics" :readonly="historical">
       <template #actions>
-      <div v-if="entities.length" class="em-actions" role="group" aria-label="实体维护">
+      <div class="em-actions" role="group" aria-label="实体维护">
         <button type="button" class="button primary em-action-create" :disabled="!canEdit" @click="createEntity">
           <Plus :size="14" aria-hidden="true" />新增实体
         </button>
-        <button type="button" class="button" :disabled="!canEdit" @click="createEntityFromTemplate">
+        <button type="button" class="button" :disabled="!canEdit || !entities.length" @click="createEntityFromTemplate">
           <ListTree :size="14" aria-hidden="true" />从模板新建
         </button>
+        <button v-if="canEdit" type="button" class="button" @click="standbyOpen = true">备用与待发布</button>
         <RouterLink v-if="canEdit" class="button" to="/imports"><Upload :size="14" aria-hidden="true" />导入清单</RouterLink>
         <button v-else type="button" class="button" disabled><Upload :size="14" aria-hidden="true" />导入清单</button>
         <button type="button" class="button" @click="exportEntities">
@@ -1057,7 +1071,16 @@ onBeforeUnmount(() => {
           <template v-if="selectedEntity">
             <header class="em-rel-head">
               <div class="em-rel-title">
-                <span class="em-object-chip" :style="{ '--em-dot': subjectColor(selectedSubjectName) }">
+                <RouterLink
+                  v-if="selectedObjectRef"
+                  class="em-object-chip is-link"
+                  :style="{ '--em-dot': subjectColor(selectedSubjectName) }"
+                  :to="{ path: '/business', query: { tab: 'object', asset: String(selectedObjectRef.id) } }"
+                  :title="`查看业务对象：${selectedBusinessObject}`"
+                >
+                  <i></i>{{ selectedBusinessObject }}
+                </RouterLink>
+                <span v-else class="em-object-chip" :style="{ '--em-dot': subjectColor(selectedSubjectName) }">
                   <i></i>{{ selectedBusinessObject }}
                 </span>
                 <span v-if="isCoreEntity(selectedEntity)" class="em-core-badge">核心实体</span>
@@ -1089,7 +1112,7 @@ onBeforeUnmount(() => {
                 </div>
                 <label class="em-rel-search">
                   <Search :size="13" aria-hidden="true" />
-                  <input v-model="relationQuery" type="search" placeholder="筛选关联实体或关系" aria-label="筛选关联实体或关系" />
+                  <input v-model="relationQuery" type="search" placeholder="筛选实体或关系" aria-label="筛选关联实体或关系" />
                   <button v-if="relationQuery" type="button" aria-label="清空关系筛选" @click="relationQuery = ''"><X :size="12" aria-hidden="true" /></button>
                 </label>
               </div>
@@ -1145,7 +1168,14 @@ onBeforeUnmount(() => {
             <header class="em-detail-head">
               <div class="em-detail-topline">
                 <div class="em-tags">
-                  <span class="em-object-chip" :style="{ '--em-dot': subjectColor(selectedGroup?.subject || '') }"><i></i>{{ selectedBusinessObject }}</span>
+                  <RouterLink
+                    v-if="selectedObjectRef"
+                    class="em-object-chip is-link"
+                    :style="{ '--em-dot': subjectColor(selectedGroup?.subject || '') }"
+                    :to="{ path: '/business', query: { tab: 'object', asset: String(selectedObjectRef.id) } }"
+                    :title="`查看业务对象：${selectedBusinessObject}`"
+                  ><i></i>{{ selectedBusinessObject }}</RouterLink>
+                  <span v-else class="em-object-chip" :style="{ '--em-dot': subjectColor(selectedGroup?.subject || '') }"><i></i>{{ selectedBusinessObject }}</span>
                   <span v-if="isCoreEntity(selectedEntity)" class="em-core-badge">核心实体</span>
                   <code>{{ selectedEntity.code }}</code>
                 </div>
@@ -1166,7 +1196,18 @@ onBeforeUnmount(() => {
               <div class="em-purpose"><span>目的</span><p>{{ selectedPurpose }}</p></div>
             </header>
             <dl class="em-facts">
-              <div><dt>所属业务对象</dt><dd>{{ selectedBusinessObject }}</dd></div>
+              <div>
+                <dt>所属业务对象</dt>
+                <dd>
+                  <RouterLink
+                    v-if="selectedObjectRef"
+                    class="em-object-fact-link"
+                    :to="{ path: '/business', query: { tab: 'object', asset: String(selectedObjectRef.id) } }"
+                    :title="`查看业务对象：${selectedBusinessObject}`"
+                  >{{ selectedBusinessObject }}</RouterLink>
+                  <template v-else>{{ selectedBusinessObject }}</template>
+                </dd>
+              </div>
               <div><dt>实施方式</dt><dd>{{ entityMode(selectedEntity) }}</dd></div>
               <div><dt>来源标记</dt><dd>{{ entityAction(selectedEntity) }}</dd></div>
               <div><dt>直接关系</dt><dd>{{ relationsLoading ? '…' : relationRows.length }} 个</dd></div>
@@ -1253,6 +1294,8 @@ onBeforeUnmount(() => {
       tools-only
     />
     <ModelRowPreview v-if="previewRow" :row="previewRow" @close="previewRow = null" @go="goEntityPreview" />
+    <ModelEditDrawer v-model="manualOpen" model="ENTITY" :asset="manualAsset" :historical="historical" />
+    <ModelStandbyDrawer v-model="standbyOpen" title="实体模型 · 备用与待发布" :types="['ENTITY']" :editor="editor" />
   </div>
 </template>
 
@@ -1350,6 +1393,12 @@ onBeforeUnmount(() => {
 .em-card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; }
 .em-object-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 1px 7px; border-radius: 999px; background: #f3f6fa; color: #50677f; font-size: 10.5px; line-height: 1.7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .em-object-chip i { flex: none; width: 6px; height: 6px; border-radius: 2px; background: var(--em-dot, #748398); }
+.em-object-chip.is-link { text-decoration: none; cursor: pointer; transition: background-color 0.16s ease, color 0.16s ease; }
+.em-object-chip.is-link:hover { background: #e8f1fa; color: #2c5a86; }
+.em-object-chip.is-link:focus-visible { outline: 2px solid rgba(79, 123, 181, 0.45); outline-offset: 1px; }
+.em-object-fact-link { color: #2f5f88; text-decoration: none; border-bottom: 1px dashed #9bb6cf; transition: color 0.16s ease, border-color 0.16s ease; }
+.em-object-fact-link:hover { color: #a33d30; border-bottom-color: #b44b3d; }
+.em-object-fact-link:focus-visible { outline: 2px solid rgba(79, 123, 181, 0.45); outline-offset: 1px; border-radius: 2px; }
 .em-card-core { flex: none; padding: 1px 6px; border-radius: 4px; background: #fff1ea; color: #ae4f2e; font-size: 10px; font-weight: 600; }
 .em-card strong { font-size: 14px; line-height: 1.45; color: #20364c; }
 .em-card p { margin: 0; color: #6c7f94; font-size: 11.5px; line-height: 1.7; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; min-height: 39px; }

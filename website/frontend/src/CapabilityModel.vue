@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Download, ListTree, Plus, Search, Upload, X, Pencil, Trash2 } from 'lucide-vue-next'
 import { ApiError, api, errorText, segment, type Asset } from './api'
@@ -12,11 +12,14 @@ import BusinessMap from './BusinessMap.vue'
 import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import CapabilityCpc from './CapabilityCpc.vue'
 import ModelBar from './ModelBar.vue'
+import ModelEditDrawer from './ModelEditDrawer.vue'
 import ModelPdsList, { type PdsListRow } from './ModelPdsList.vue'
 import ModelSelect from './ModelSelect.vue'
 import ModelSearchWindow from './ModelSearchWindow.vue'
 import ModelRowPreview from './ModelRowPreview.vue'
+import ModelStandbyDrawer from './ModelStandbyDrawer.vue'
 import { PDS_SEARCH_FIELDS, matchesModelSearch, type SearchCondition, type SearchField } from './modelSearch'
+import { domainRoute, resolveReferenceAsset } from './modelReference'
 import Pagination from './Pagination.vue'
 import RequirementModel from './RequirementModel.vue'
 import { BUSINESS_COMPONENTS, businessComponentByName } from './businessComponents'
@@ -31,6 +34,9 @@ const route = useRoute(), router = useRouter()
 
 const workspace = ref<CapabilityWorkspace>({ capabilities: [], requirements: [], domains: [] })
 const loading = ref(true), error = ref('')
+const manualOpen = ref(false)
+const manualAsset = shallowRef<Asset>()
+const standbyOpen = ref(false)
 type CapabilityViewMode = 'overview' | 'directory' | 'requirements'
 const viewMode = ref<CapabilityViewMode>('directory')
 const l1Filter = ref(''), l2Filter = ref('')
@@ -55,6 +61,8 @@ const dirTree = ref<InstanceType<typeof DirectoryTree> | null>(null)
 const toolsRef = ref<InstanceType<typeof BusinessMap> | null>(null)
 const requirementViewRef = ref<InstanceType<typeof RequirementModel> | null>(null)
 const detailBusy = ref(false), detailError = ref('')
+const jumpBusy = ref(''), jumpNotice = ref('')
+let activityJumpTicket = 0
 let ticket = 0
 let request: AbortController | undefined
 
@@ -337,10 +345,50 @@ const displayDirRows = computed(() => dimension.value === 'hierarchy' ? dirRows.
 const displayDirSelectedId = computed(() => dimension.value === 'hierarchy' ? dirSelectedId.value : businessComponentDirSelectedId.value)
 function selectComponentDirectoryNode(a: Asset) {
   if (a.type !== 'BUSINESS_COMPONENT') return
-  if (BUSINESS_COMPONENTS.some((component) => component.name === a.name)) selectedComponentName.value = a.name
+  if (BUSINESS_COMPONENTS.some((component) => component.name === a.name)) openBusinessComponent(a.name)
 }
 function openBusinessComponent(name: string) {
+  if (!businessComponentByName.has(name)) return
   selectedComponentName.value = name
+  viewMode.value = 'directory'
+  dimension.value = 'component'
+  const nextQuery: Record<string, any> = { ...route.query, dimension: 'component', component: name }
+  delete nextQuery.asset
+  void router.replace({ query: nextQuery })
+}
+function openCapabilityComponent(name: string) {
+  jumpNotice.value = ''
+  const names = resolvedComponentNames(name)
+  if (!names.length) {
+    jumpNotice.value = `未找到业务组件：${name}`
+    return
+  }
+  if (names.length > 1) {
+    jumpNotice.value = `“${name}”对应多个业务组件：${names.join('、')}`
+    return
+  }
+  openBusinessComponent(names[0])
+}
+async function openCapabilityActivity(name: string) {
+  if (jumpBusy.value) return
+  const ticket = ++activityJumpTicket
+  jumpNotice.value = ''
+  jumpBusy.value = `activity:${name}`
+  try {
+    const asset = await resolveReferenceAsset(name, { type: 'PROCESS', level: 'L3' }, {
+      topic: selectedCapability.value?.domain || '',
+    })
+    if (ticket !== activityJumpTicket) return
+    if (!asset) {
+      jumpNotice.value = `未找到与当前领域匹配的流程活动：${name}`
+      return
+    }
+    await router.push({ path: '/business', query: { tab: 'process', asset: String(asset.id) } })
+  } catch (failure) {
+    if (ticket === activityJumpTicket) jumpNotice.value = errorText(failure)
+  } finally {
+    if (ticket === activityJumpTicket) jumpBusy.value = ''
+  }
 }
 watch(componentCategoryFilter, () => {
   if (componentGroupFilter.value && !componentGroupFilterOptions.value.some((option) => option.value === componentGroupFilter.value)) {
@@ -406,7 +454,11 @@ async function runTools(action: (tools: InstanceType<typeof BusinessMap>) => voi
   const tools = await waitForTools()
   if (tools) action(tools)
 }
-function createCapability() { void runTools((tools) => tools.createBusinessObject()) }
+function createCapability() {
+  if (!canEdit.value) return
+  manualAsset.value = undefined
+  manualOpen.value = true
+}
 function createCapabilityFromTemplate() { void runTools((tools) => tools.openTemplates()) }
 async function fullCapabilityAsset(cap: CapabilityRecord): Promise<Asset> {
   return api<Asset>(`/modeling/assets/${segment(cap.id)}?version=${segment(String(cap.version))}`, { timeout: 60000 })
@@ -417,7 +469,8 @@ async function openEditCapability(cap: CapabilityRecord) {
   detailError.value = ''
   try {
     const asset = await fullCapabilityAsset(cap)
-    await runTools((tools) => tools.editBusinessObject(asset))
+    manualAsset.value = asset
+    manualOpen.value = true
   } catch (failure) { detailError.value = errorText(failure) }
   finally { detailBusy.value = false }
 }
@@ -447,7 +500,10 @@ watch(routeAsset, (id) => {
 function selectCapability(cap: CapabilityRecord) {
   selectedId.value = String(cap.id)
   detailError.value = ''
-  void router.replace({ query: { ...route.query, asset: String(cap.id) } })
+  const nextQuery: Record<string, any> = { ...route.query, asset: String(cap.id) }
+  delete nextQuery.dimension
+  delete nextQuery.component
+  void router.replace({ query: nextQuery })
 }
 function clearAssetQuery() {
   const next = { ...route.query }
@@ -461,6 +517,10 @@ function backToList() {
 }
 function backToComponentList() {
   selectedComponentName.value = ''
+  const nextQuery: Record<string, any> = { ...route.query, dimension: 'component' }
+  delete nextQuery.component
+  delete nextQuery.asset
+  void router.replace({ query: nextQuery })
 }
 function resetListFilters() {
   domainFilter.value = ''
@@ -550,17 +610,31 @@ function setViewMode(mode: CapabilityViewMode) {
   if (viewMode.value === mode && !selectedId.value) return
   const previous = viewMode.value
   viewMode.value = mode
+  const nextQuery: Record<string, any> = { ...route.query }
+  let queryChanged = false
   if (mode !== 'directory' && dimension.value === 'component') {
     dimension.value = 'hierarchy'
     selectedComponentName.value = ''
+    delete nextQuery.dimension
+    delete nextQuery.component
+    queryChanged = true
   }
-  if (selectedId.value) backToList()
+  if (selectedId.value) {
+    selectedId.value = ''
+    detailError.value = ''
+    if (Object.hasOwn(nextQuery, 'asset')) {
+      delete nextQuery.asset
+      queryChanged = true
+    }
+  }
   if (previous === 'requirements' && mode !== 'requirements'
     && requirements.value.some((req) => String(req.id) === routeAsset.value)) {
-    const next = { ...route.query }
-    delete next.asset
-    void router.replace({ query: next })
+    if (Object.hasOwn(nextQuery, 'asset')) {
+      delete nextQuery.asset
+      queryChanged = true
+    }
   }
+  if (queryChanged) void router.replace({ query: nextQuery })
 }
 async function setDimension(next: CapabilityDimension) {
   if (dimension.value === next) return
@@ -569,11 +643,16 @@ async function setDimension(next: CapabilityDimension) {
   selectedComponentName.value = ''
   detailError.value = ''
   viewMode.value = 'directory'
-  if (typeof route.query.asset === 'string') {
-    const nextQuery = { ...route.query }
-    delete nextQuery.asset
-    void router.replace({ query: nextQuery })
+  const nextQuery = { ...route.query }
+  if (next === 'component') {
+    nextQuery.dimension = 'component'
+  } else {
+    delete nextQuery.dimension
+    delete nextQuery.component
   }
+  delete nextQuery.component
+  delete nextQuery.asset
+  void router.replace({ query: nextQuery })
   await nextTick()
   dirTree.value?.clearSearch()
   dirTree.value?.collapseAll()
@@ -581,6 +660,7 @@ async function setDimension(next: CapabilityDimension) {
 async function openCapabilityFromComponent(cap: CapabilityRecord) {
   dimension.value = 'hierarchy'
   selectedComponentName.value = ''
+  viewMode.value = 'directory'
   await nextTick()
   selectCapability(cap)
   await nextTick()
@@ -639,13 +719,18 @@ watch(() => props.baseline, () => {
 }, { immediate: true })
 watch(() => props.refreshKey, () => { void loadWorkspace(true) })
 watch(() => [route.query.dimension, route.query.component], () => {
-  if (route.query.dimension !== 'component' || typeof route.query.component !== 'string') return
-  if (!businessComponentByName.has(route.query.component)) return
+  if (route.query.dimension !== 'component') return
   viewMode.value = 'directory'
   dimension.value = 'component'
-  selectedComponentName.value = route.query.component
+  const component = typeof route.query.component === 'string' ? route.query.component : ''
+  selectedComponentName.value = component && businessComponentByName.has(component) ? component : ''
   detailError.value = ''
 }, { immediate: true })
+watch([selectedId, dimension], () => {
+  activityJumpTicket += 1
+  jumpBusy.value = ''
+  jumpNotice.value = ''
+})
 onBeforeUnmount(() => { ticket += 1; request?.abort() })
 </script>
 
@@ -674,6 +759,7 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
           <button type="button" class="button" :disabled="!canEdit" @click="createCapabilityFromTemplate">
             <ListTree :size="14" aria-hidden="true" />从模板新建
           </button>
+          <button v-if="canEdit" type="button" class="button" @click="standbyOpen = true">备用与待发布</button>
           <RouterLink v-if="canEdit" class="button" to="/imports"><Upload :size="14" aria-hidden="true" />导入清单</RouterLink>
           <button v-else type="button" class="button" disabled><Upload :size="14" aria-hidden="true" />导入清单</button>
           <button type="button" class="button" @click="exportCapabilities">
@@ -722,7 +808,7 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
         :swap-key="dimension"
         :context-menu="dimension === 'hierarchy'"
         :empty-text="dimension === 'hierarchy' ? '暂无能力目录数据。' : '暂无业务组件目录数据。'"
-        :search-placeholder="dimension === 'hierarchy' ? '查找能力、分组或编码' : '查找组件、分组或分类'"
+        :search-placeholder="dimension === 'hierarchy' ? '搜索能力或分组' : '搜索组件或分类'"
         @select="selectDirNode"
         @open-detail="selectDirNode"
         @locate="locateDirNode"
@@ -750,7 +836,13 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
             <header class="cp-detail-head">
               <div class="cp-detail-topline">
                 <div class="cp-tags">
-                  <span class="cp-domain-chip"><i aria-hidden="true"></i>{{ selectedCapability.domain || '未归领域' }}</span>
+                  <RouterLink
+                    v-if="selectedCapability.domain"
+                    class="cp-domain-chip cp-domain-link"
+                    :to="domainRoute(selectedCapability.domain)"
+                    :title="`查看业务领域：${selectedCapability.domain}`"
+                  ><i aria-hidden="true"></i>{{ selectedCapability.domain }}</RouterLink>
+                  <span v-else class="cp-domain-chip"><i aria-hidden="true"></i>未归领域</span>
                   <span class="cp-level">{{ selectedCapability.level || 'L3' }} 业务能力</span>
                   <span class="cp-status" :class="statusClass(selectedCapability)">{{ selectedCapability.implementationStatus || '未标注' }}</span>
                   <code>{{ selectedCapability.code }}</code>
@@ -766,7 +858,18 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
               <p v-if="detailError" class="inline-error cp-detail-error" role="alert">{{ detailError }}</p>
             </header>
             <dl class="cp-facts">
-              <div><dt>所属业务领域</dt><dd>{{ selectedCapability.domain || '未归领域' }}</dd></div>
+              <div>
+                <dt>所属业务领域</dt>
+                <dd>
+                  <RouterLink
+                    v-if="selectedCapability.domain"
+                    class="cp-domain-fact-link"
+                    :to="domainRoute(selectedCapability.domain)"
+                    :title="`查看业务领域：${selectedCapability.domain}`"
+                  >{{ selectedCapability.domain }}</RouterLink>
+                  <template v-else>未归领域</template>
+                </dd>
+              </div>
               <div><dt>实施状态</dt><dd><span class="cp-status" :class="statusClass(selectedCapability)">{{ selectedCapability.implementationStatus || '未标注' }}</span></dd></div>
               <div><dt>来源依据</dt><dd>{{ selectedCapability.sourceBasis || '—' }}</dd></div>
               <div><dt>关联高阶需求</dt><dd>{{ selectedRequirements.length }} 项</dd></div>
@@ -789,14 +892,34 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
               </div>
               <div class="cp-owner-col">
                 <h3>承载组件</h3>
-                <div v-if="selectedComponents.length" class="cp-tag-list is-soft"><span v-for="name in selectedComponents" :key="name">{{ name }}</span></div>
+                <div v-if="selectedComponents.length" class="cp-tag-list is-soft">
+                  <button
+                    v-for="name in selectedComponents"
+                    :key="name"
+                    type="button"
+                    class="cp-ref-tag"
+                    :title="`查看业务组件：${name}`"
+                    @click="openCapabilityComponent(name)"
+                  >{{ name }}</button>
+                </div>
                 <p v-else class="cp-muted">—</p>
                 <template v-if="selectedActivities.length">
                   <h3 class="cp-owner-second">承载环节</h3>
-                  <div class="cp-tag-list is-soft"><span v-for="name in selectedActivities" :key="name">{{ name }}</span></div>
+                  <div class="cp-tag-list is-soft">
+                    <button
+                      v-for="name in selectedActivities"
+                      :key="name"
+                      type="button"
+                      class="cp-ref-tag"
+                      :disabled="jumpBusy === `activity:${name}`"
+                      :title="`查看流程活动：${name}`"
+                      @click="openCapabilityActivity(name)"
+                    >{{ name }}</button>
+                  </div>
                 </template>
               </div>
             </section>
+            <p v-if="jumpNotice" class="inline-error cp-jump-notice" role="alert">{{ jumpNotice }}</p>
             <section v-if="selectedSiblings.length" class="cp-siblings">
               <header class="cp-section-head">
                 <h3>同组能力 <small>{{ selectedSiblings.length }} 项</small></h3>
@@ -892,7 +1015,7 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
               v-model="componentQuery"
               v-model:conditions="componentSearchConditions"
               :fields="businessComponentSearchFields"
-              placeholder="日常检索：组件名称、分类、分组、说明或关联能力"
+              placeholder="搜索名称或分类"
             />
             <div class="cp-toolbar cp-component-toolbar">
               <label class="cp-domain-filter">
@@ -955,7 +1078,7 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
             <header class="cp-list-head">
               <div><h2>{{ scopeTitle }}</h2><span>{{ filteredCapabilities.length }} 项三级能力</span></div>
             </header>
-            <ModelSearchWindow v-model="query" v-model:conditions="searchConditions" :fields="PDS_SEARCH_FIELDS" placeholder="日常检索：能力编号、名称、PDS或职责" />
+            <ModelSearchWindow v-model="query" v-model:conditions="searchConditions" :fields="PDS_SEARCH_FIELDS" placeholder="搜索名称或编号" />
             <div class="cp-toolbar">
               <div class="segmented cp-status-filter" role="group" aria-label="按实施状态筛选">
                 <button type="button" :aria-pressed="statusFilter === 'ALL'" @click="statusFilter = 'ALL'">全部 <b>{{ scopedCounts.all }}</b></button>
@@ -998,6 +1121,8 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
       tools-only
     />
     <ModelRowPreview v-if="previewRow" :row="previewRow" @close="previewRow = null" @go="goCapabilityPreview" />
+    <ModelEditDrawer v-model="manualOpen" model="CAPABILITY" :asset="manualAsset" :historical="historical" />
+    <ModelStandbyDrawer v-model="standbyOpen" title="能力模型 · 备用与待发布" :types="['CAPABILITY']" :editor="editor" />
   </div>
 </template>
 
@@ -1171,6 +1296,18 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
 .cp-tag-list { display: flex; flex-wrap: wrap; gap: 5px; }
 .cp-tag-list span { padding: 2px 7px; border: 1px solid #e0e9f1; border-radius: 5px; background: #f7fafc; color: #48647d; font-size: 11px; line-height: 1.6; }
 .cp-tag-list.is-soft span { border-color: #e8e4db; background: #fcfaf6; color: #716858; }
+.cp-tag-list .cp-ref-tag { padding: 2px 7px; border: 1px solid #e0e9f1; border-radius: 5px; background: #f7fafc; color: #365f85; font: inherit; font-size: 11px; line-height: 1.6; cursor: pointer; transition: color 0.14s ease, border-color 0.14s ease, background-color 0.14s ease; }
+.cp-tag-list.is-soft .cp-ref-tag { border-color: #e8e4db; background: #fcfaf6; color: #6b5b45; }
+.cp-tag-list .cp-ref-tag:hover { border-color: #b7cddd; background: #f3f9fe; color: #9b3d30; }
+.cp-tag-list .cp-ref-tag:focus-visible { outline: 2px solid rgba(79, 123, 181, 0.45); outline-offset: 1px; }
+.cp-tag-list .cp-ref-tag:disabled { opacity: 0.55; cursor: wait; }
+.cp-domain-link { color: #365f85; text-decoration: none; }
+.cp-domain-link:hover { color: #9b3d30; }
+.cp-domain-link:focus-visible { outline: 2px solid rgba(79, 123, 181, 0.45); outline-offset: 1px; border-radius: 2px; }
+.cp-domain-fact-link { color: #2f5f88; text-decoration: none; border-bottom: 1px dashed #9bb6cf; }
+.cp-domain-fact-link:hover { color: #9b3d30; border-bottom-color: #b44b3d; }
+.cp-domain-fact-link:focus-visible { outline: 2px solid rgba(79, 123, 181, 0.45); outline-offset: 1px; border-radius: 2px; }
+.cp-jump-notice { margin: 0 17px 14px; }
 .cp-muted { margin: 0; color: #8b9aab; font-size: 11.5px; }
 .cp-dimension-toggle-wrap { flex: 0 0 100%; padding: 5px 12px 2px; box-sizing: border-box; }
 .cp-dimension-toggle { display: flex; width: 100%; }

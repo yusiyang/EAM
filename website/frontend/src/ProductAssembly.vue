@@ -5,6 +5,7 @@ import type { Asset } from './api'
 import { buildProductStructureModel, type ProductStructureSelection } from './productStructureModel'
 import { PRODUCT_STRUCTURE_SEED, type AssemblyTabKey } from './data/productStructureSeed'
 import Pagination from './Pagination.vue'
+import ModelSelect, { type ModelSelectOption } from './ModelSelect.vue'
 import ProductStructureDetailContent from './ProductStructureDetailContent.vue'
 import ProductStructureList, { type StructureListRow } from './ProductStructureList.vue'
 
@@ -53,6 +54,19 @@ function hit(needle: string, ...fields: (string | undefined)[]): boolean {
 
 const componentOptions = PRODUCT_STRUCTURE_SEED.components
 const conditionTypeOptions = [...new Set(PRODUCT_STRUCTURE_SEED.conditions.map((item) => item.valueType).filter(Boolean))]
+const componentSelectOptions = computed<ModelSelectOption[]>(() => [
+  { value: '', label: '全部产品组件' },
+  ...componentOptions.map((item) => ({ value: item.id, label: item.name })),
+])
+const kindSelectOptions = computed<ModelSelectOption[]>(() => [
+  { value: '', label: '全部条件类型' },
+  ...conditionTypeOptions.map((item) => ({ value: item, label: plain(item) })),
+])
+const infoTypeSelectOptions: ModelSelectOption[] = [
+  { value: '', label: '全部信息类型' },
+  { value: '产品属性', label: '产品属性' },
+  { value: '关系信息', label: '关系信息' },
+]
 
 const filteredComponents = computed(() =>
   PRODUCT_STRUCTURE_SEED.components.filter((item) =>
@@ -110,9 +124,9 @@ const listFiltersActive = computed(
     (tab.value === 'infos' && !!infoTypeFilter.value),
 )
 const searchPlaceholder = computed(() => {
-  if (tab.value === 'components') return '检索组件名称、目的、定义或范围'
-  if (tab.value === 'conditions') return '检索条件名称、所属组件或 PDS'
-  return '检索属性或关系名称、类型或 PDS'
+  if (tab.value === 'components') return '搜索组件'
+  if (tab.value === 'conditions') return '搜索条件'
+  return '搜索属性或关系'
 })
 const emptyText = computed(() => {
   if (tab.value === 'components') return '没有符合条件的组件，请调整检索条件。'
@@ -239,19 +253,33 @@ defineExpose({ focus })
               <Search :size="14" aria-hidden="true" />
               <input v-model.trim="query" type="search" :placeholder="searchPlaceholder" :aria-label="searchPlaceholder" />
             </label>
-            <select v-if="tab === 'conditions'" v-model="componentFilter" aria-label="按产品组件筛选">
-              <option value="">全部产品组件</option>
-              <option v-for="item in componentOptions" :key="item.id" :value="item.id">{{ item.name }}</option>
-            </select>
-            <select v-if="tab === 'conditions'" v-model="kindFilter" aria-label="按条件类型筛选">
-              <option value="">全部条件类型</option>
-              <option v-for="item in conditionTypeOptions" :key="item" :value="item">{{ plain(item) }}</option>
-            </select>
-            <select v-if="tab === 'infos'" v-model="infoTypeFilter" aria-label="按信息类型筛选">
-              <option value="">全部信息类型</option>
-              <option value="产品属性">产品属性</option>
-              <option value="关系信息">关系信息</option>
-            </select>
+            <span v-if="tab === 'conditions'" class="pa-filter-select">
+              <ModelSelect
+                variant="field"
+                :model-value="componentFilter"
+                :options="componentSelectOptions"
+                aria-label="按产品组件筛选"
+                @update:model-value="componentFilter = String($event)"
+              />
+            </span>
+            <span v-if="tab === 'conditions'" class="pa-filter-select">
+              <ModelSelect
+                variant="field"
+                :model-value="kindFilter"
+                :options="kindSelectOptions"
+                aria-label="按条件类型筛选"
+                @update:model-value="kindFilter = String($event)"
+              />
+            </span>
+            <span v-if="tab === 'infos'" class="pa-filter-select">
+              <ModelSelect
+                variant="field"
+                :model-value="infoTypeFilter"
+                :options="infoTypeSelectOptions"
+                aria-label="按信息类型筛选"
+                @update:model-value="infoTypeFilter = String($event)"
+              />
+            </span>
             <button v-if="listFiltersActive" type="button" class="pa-clear" @click="clearListFilters">清除筛选</button>
           </div>
 
@@ -377,6 +405,7 @@ defineExpose({ focus })
 .pa-toolbar p { margin: 3px 0 0; color: #8291a2; font-size: 11.5px; line-height: 1.6; }
 .pa-total { flex: none; color: #7b8b9d; font-size: 11.5px; line-height: 28px; }
 .pa-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.pa-filter-select { display: inline-flex; width: 190px; max-width: 100%; }
 .pa-search {
   display: flex;
   align-items: center;

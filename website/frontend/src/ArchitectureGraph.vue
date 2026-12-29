@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { api, BASE, download, errorText, loadGraph, sameId, user, type Asset, type GraphData } from './api'
+import { assetDetailRoute } from './modelReference'
 import { domainLabels, label, matches, useResource } from './ui'
 import Topology from './Topology.vue'
 import ResourceState from './ResourceState.vue'
@@ -144,6 +145,7 @@ const edges = computed(() =>
   data.value.edges.filter((edge) => assets.value.has(String(edge.sourceId)) && assets.value.has(String(edge.targetId))),
 )
 const selected = computed(() => assets.value.get(focus.value))
+const selectedRoute = computed(() => selected.value ? assetDetailRoute(selected.value) : null)
 const neighbors = computed(() =>
   edges.value
     .filter((edge) => sameId(edge.sourceId, focus.value) || sameId(edge.targetId, focus.value))
@@ -242,7 +244,7 @@ function select(node: Asset) {
         <div class="controls">
           <template v-if="selected">
             <button class="button" @click="focus = ''">返回全景</button>
-            <RouterLink class="link" :to="{ path: '/modeling', query: { asset: focus } }">{{ selected.name }} · 查看详情</RouterLink>
+            <RouterLink v-if="selectedRoute" class="link" :to="selectedRoute">{{ selected.name }} · 查看详情</RouterLink>
           </template>
           <template v-else>
             <select

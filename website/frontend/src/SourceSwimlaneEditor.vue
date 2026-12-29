@@ -856,7 +856,7 @@ watch([lanes, nodes, edges], () => emit('change', flow.value), { deep: true })
           <p class="swe-edge-info">{{ nodeName(selectedEdge.from) }} → {{ nodeName(selectedEdge.to) }}</p>
           <label class="swe-field">
             <span>连线标签（可留空）</span>
-            <input v-model="selectedEdge.label" maxlength="40" placeholder="如：是 / 否 / 条件" />
+            <input v-model="selectedEdge.label" maxlength="40" placeholder="如是 否 条件" />
           </label>
           <div class="swe-move-row">
             <button type="button" class="button swe-danger" @click="deleteSelection"><Trash2 :size="13" />删除连线</button>

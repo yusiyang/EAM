@@ -103,7 +103,7 @@ async function archive(keys: string[]) {
       <div v-if="creating" class="controls">
         <select v-model="kind" aria-label="申请类别"><option value="ACCESS">跨组织资产查阅</option><option value="ACCOUNT">账号调整</option></select>
         <input v-model="subject" maxlength="200" :placeholder="kind === 'ACCESS' ? '目标组织及资产范围' : '账号及调整事项'">
-        <textarea v-model="reason" maxlength="2000" placeholder="申请理由，请勿填写密码或凭证"></textarea>
+        <textarea v-model="reason" maxlength="2000" placeholder="申请理由 勿填密码"></textarea>
         <button class="button" :disabled="!subject.trim() || !reason.trim()" @click="request(true)">保存草稿</button>
         <button class="button primary" :disabled="!subject.trim() || !reason.trim()" @click="request(false)">提交申请</button>
         <small>由本组织其他管理员审批。通过后仍需按原权限流程办理，不会自动授权或修改账号。</small>

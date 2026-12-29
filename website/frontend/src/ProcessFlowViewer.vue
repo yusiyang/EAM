@@ -2597,7 +2597,7 @@ onBeforeUnmount(() => {
                 <div class="edit-route" :title="editEdgeRouteText">{{ editEdgeRouteText }}</div>
                 <label class="edit-field">
                   <span>标签</span>
-                  <input type="text" :value="editEdgeLabel" placeholder="分支 / 条件文字（可留空）" @change="onEdgeLabelInput" @keydown.enter="blurTarget" />
+                  <input type="text" :value="editEdgeLabel" placeholder="分支条件文字" @change="onEdgeLabelInput" @keydown.enter="blurTarget" />
                 </label>
                 <button v-if="editEdgeHasManual" type="button" class="edit-link-btn" @click="resetEdgeRoute(editSel?.id || '')">恢复自动走线</button>
               </template>

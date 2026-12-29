@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch,
 import { Download, Search } from 'lucide-vue-next'
 import ResourceState from './ResourceState.vue'
 import ModelBar from './ModelBar.vue'
+import ModelSelect, { type ModelSelectOption } from './ModelSelect.vue'
 import { matches } from './ui'
 import { api, errorText, isData, user, type Asset } from './api'
 import { draft } from './businessModel'
@@ -95,6 +96,24 @@ const activities = computed(() => {
   for (const task of domainTasks.value) counts.set(task.activity, (counts.get(task.activity) ?? 0) + 1)
   return [...counts.entries()].map(([name, count]) => ({ name, count }))
 })
+const domainSelectOptions = computed<ModelSelectOption[]>(() =>
+  domains.value.map((item) => ({ value: item.name, label: `${item.name} · ${item.tasks} 个任务` })),
+)
+const activitySelectOptions = computed<ModelSelectOption[]>(() => [
+  { value: '', label: `全部活动（${activities.value.length}）` },
+  ...activities.value.map((item) => ({ value: item.name, label: `${item.name}（${item.count}）` })),
+])
+const editTaskSelectOptions = computed<ModelSelectOption[]>(() => [
+  { value: '', label: '选择任务' },
+  ...(fixture.value?.tasks ?? []).map((task) => ({
+    value: task.key,
+    label: `${task.domain} · ${task.name} · ${task.code}`,
+  })),
+])
+const editEntitySelectOptions = computed<ModelSelectOption[]>(() => [
+  { value: '', label: '选择实体' },
+  ...(fixture.value?.entities ?? []).map((entity) => ({ value: entity.id, label: `${entity.name} · ${entity.code}` })),
+])
 
 const opSet = computed(() => new Set(allowed.value))
 const scopeTasks = computed(() => domainTasks.value.filter(task => (!activity.value || task.activity === activity.value)
@@ -300,15 +319,26 @@ function exportCsv() {
       <template v-if="fixture">
         <section class="panel">
           <div class="filter crud-filters">
-            <select v-model="domain" aria-label="业务领域">
-              <option v-for="item in domains" :key="item.name" :value="item.name">{{ item.name }} · {{ item.tasks }} 个任务</option>
-            </select>
-            <select v-model="activity" aria-label="所属活动">
-              <option value="">全部活动（{{ activities.length }}）</option>
-              <option v-for="item in activities" :key="item.name" :value="item.name">{{ item.name }}（{{ item.count }}）</option>
-            </select>
-            <div class="search"><Search :size="16" /><input v-model="entityQuery" type="search" aria-label="筛选业务实体" placeholder="筛选实体名称、编码或业务对象"></div>
-            <div class="search"><Search :size="16" /><input v-model="taskQuery" type="search" aria-label="筛选流程任务" placeholder="筛选任务名称、序号或角色"></div>
+            <span class="crud-filter-select">
+              <ModelSelect
+                variant="field"
+                :model-value="domain"
+                :options="domainSelectOptions"
+                aria-label="业务领域"
+                @update:model-value="domain = String($event)"
+              />
+            </span>
+            <span class="crud-filter-select">
+              <ModelSelect
+                variant="field"
+                :model-value="activity"
+                :options="activitySelectOptions"
+                aria-label="所属活动"
+                @update:model-value="activity = String($event)"
+              />
+            </span>
+            <div class="search"><Search :size="16" /><input v-model="entityQuery" type="search" aria-label="筛选业务实体" placeholder="搜索实体或业务对象"></div>
+            <div class="search"><Search :size="16" /><input v-model="taskQuery" type="search" aria-label="筛选流程任务" placeholder="筛选任务或角色"></div>
             <div class="op-filter" role="group" aria-label="操作类型筛选">
               <button v-for="op in ops" :key="op.code" type="button" class="op-toggle" :aria-pressed="allowed.includes(op.code)" @click="toggleOp(op.code)">
                 <span class="op" :class="`op-${op.code.toLowerCase()}`">{{ op.code }}</span>{{ op.name }}
@@ -359,8 +389,8 @@ function exportCsv() {
       </template>
     </ResourceState>
     <el-dialog v-model="editorOpen" title="维护任务与实体对接" class="workspace-dialog">
-      <label class="field">流程任务<select v-model="editTask"><option value="">选择任务</option><option v-for="t in fixture?.tasks" :key="t.key" :value="t.key">{{t.domain}} · {{t.name}} · {{t.code}}</option></select></label>
-      <label class="field">业务实体<select v-model="editEntity"><option value="">选择实体</option><option v-for="e in fixture?.entities" :key="e.id" :value="e.id">{{e.name}} · {{e.code}}</option></select></label>
+      <label class="field">流程任务<ModelSelect variant="field" :model-value="editTask" :options="editTaskSelectOptions" aria-label="流程任务" @update:model-value="editTask = String($event)" /></label>
+      <label class="field">业务实体<ModelSelect variant="field" :model-value="editEntity" :options="editEntitySelectOptions" aria-label="业务实体" @update:model-value="editEntity = String($event)" /></label>
       <div class="button-row"><label v-for="o in ops" :key="o.code"><input v-model="editOps" type="checkbox" :value="o.code">{{o.name}}</label></div>
       <p class="muted">取消全部勾选会移除该任务对实体的标注，评审生效后更新矩阵。</p><p v-if="saveError" class="inline-error">{{saveError}}</p>
       <button class="button primary" :disabled="saving||!editTask||!editEntity" @click="saveCell">保存任务草稿并进入评审</button>
@@ -456,4 +486,5 @@ function exportCsv() {
 .crud-detail dd { margin: 0; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
 .crud-detail dd small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
 .crud-detail-ops { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
+.crud-filter-select { display: inline-flex; width: 210px; max-width: 100%; }
 </style>

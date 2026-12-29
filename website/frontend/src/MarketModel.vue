@@ -59,11 +59,13 @@ import DirectoryTree, { type DirGroup, type DirMeta, type DirRow } from './Direc
 import FieldEditor from './FieldEditor.vue'
 import MarketCpcSvg from './MarketCpcSvg.vue'
 import MarketDetail from './MarketDetail.vue'
+import ModelEditDrawer from './ModelEditDrawer.vue'
 import ModelBar from './ModelBar.vue'
 import ModelPdsList, { type PdsListRow } from './ModelPdsList.vue'
 import ModelSelect from './ModelSelect.vue'
 import ModelSearchWindow from './ModelSearchWindow.vue'
 import ModelRowPreview from './ModelRowPreview.vue'
+import ModelStandbyDrawer from './ModelStandbyDrawer.vue'
 import { PDS_SEARCH_FIELDS, matchesModelSearch, type SearchCondition } from './modelSearch'
 import Operations from './Operations.vue'
 import Pagination from './Pagination.vue'
@@ -444,6 +446,12 @@ const partial = ref('')
 const batchScope = ref('')
 const batchOpen = ref(false)
 const batchResults = ref<{ code: string; id?: string; error?: string }[]>([])
+const manualOpen = ref(false)
+const manualAsset = shallowRef<Asset>()
+const manualParentCode = ref('')
+const manualParentOverride = ref(false)
+const manualMarketClass = ref('')
+const standbyOpen = ref(false)
 
 type RelatedLink = { id: string | number; name: string; type: string }
 const extraRelated = shallowRef<RelatedLink[]>([])
@@ -519,8 +527,20 @@ function openDrawer(a?: Asset) {
   }
 }
 function create(p?: Asset) {
-  openDrawer()
-  form.value = hierarchy(p)
+  if (!props.editor) return
+  manualAsset.value = undefined
+  manualParentCode.value = p?.code || ''
+  manualParentOverride.value = false
+  manualMarketClass.value = p ? classOf(p) : selected.value ? classOf(selected.value) : props.marketCategory || markets[0]
+  manualOpen.value = true
+}
+function editManual(a: Asset) {
+  if (!props.editor || !a || !props.types.includes(a.type)) return
+  manualAsset.value = a
+  manualParentCode.value = ''
+  manualParentOverride.value = false
+  manualMarketClass.value = classOf(a)
+  manualOpen.value = true
 }
 function openInline(a: Asset) {
   inlineAsset.value = a
@@ -560,8 +580,11 @@ function move(item: Asset | undefined, p?: Asset) {
     failure.value = '该分类带有下级节点，移动会改变下级层次，请先调整下级节点后再移动。'
     return
   }
-  openDrawer(item)
-  form.value = { ...form.value, ...hierarchy(p, classOf(item)) }
+  manualAsset.value = item
+  manualParentCode.value = p?.code || ''
+  manualParentOverride.value = true
+  manualMarketClass.value = classOf(item)
+  manualOpen.value = true
 }
 
 function outgoing(row: Draft, base: Asset | undefined, values: Data) {
@@ -1765,6 +1788,7 @@ watch(
         <template v-if="editor && (!selected || classOf(selected) !== '未分类')">
           <button type="button" class="button primary" @click="create()">新增{{ label(kind) }}</button>
           <button type="button" class="button" @click="templates = true">从模板新建</button>
+          <button type="button" class="button" @click="standbyOpen = true">备用与待发布</button>
           <RouterLink class="button" to="/imports">导入清单</RouterLink>
         </template>
         <button
@@ -1874,6 +1898,9 @@ watch(
           >
             <template #actions>
               <button type="button" class="button" @click="openDrawer(selected)">完整属性与关联</button>
+              <button v-if="editor && classOf(selected) !== '未分类'" type="button" class="button" @click="editManual(selected)">
+                编辑{{ label(kind) }}
+              </button>
               <button v-if="editor && classOf(selected) !== '未分类'" type="button" class="button" @click="create(selected)">
                 新增下级
               </button>
@@ -1896,7 +1923,7 @@ watch(
               <span class="list-head-sub">{{ list.length }} 项</span>
             </div>
           </div>
-          <ModelSearchWindow v-model="filter" v-model:conditions="searchConditions" :fields="PDS_SEARCH_FIELDS" placeholder="日常检索：市场分类编号、名称或PDS" />
+          <ModelSearchWindow v-model="filter" v-model:conditions="searchConditions" :fields="PDS_SEARCH_FIELDS" placeholder="搜索名称或编号" />
           <div class="filter list-filter market-list-filters">
             <ModelSelect v-if="!activeCategory" v-model="marketClassFilter" class="model-filter-select" :options="marketClassFilterOptions" aria-label="按市场分类筛选" />
             <ModelSelect v-model="marketLevelFilter" class="model-filter-select" :options="marketLevelFilterOptions" aria-label="按市场层级筛选" />
@@ -1932,7 +1959,7 @@ watch(
               <input
                 v-model="cpcQuery"
                 type="search"
-                placeholder="查找分类名称或编码"
+                placeholder="搜索名称或编码"
                 aria-label="查找分类节点"
                 @keydown.enter.prevent="jumpToMatch"
                 @keydown.esc="cpcQuery = ''"
@@ -2302,17 +2329,11 @@ watch(
 
     <el-drawer v-model="dialog" :title="(editing ? '查看与变更' : '新增') + label(kind)" size="min(680px,95vw)">
       <div class="drawer-form">
-        <label class="field">编码<input v-model.trim="code" :disabled="!!editing || !editor" /></label>
-        <label class="field">名称<input v-model="name" :disabled="!editor" /></label>
-        <FieldEditor v-model="form" :fields="fields" :disabled="!editor" />
+        <label class="field">编码<input v-model.trim="code" disabled /></label>
+        <label class="field">名称<input v-model="name" disabled /></label>
+        <FieldEditor v-model="form" :fields="fields" disabled />
         <p v-if="failure" class="inline-error" role="alert">{{ failure }}</p>
-        <RouterLink v-if="partial && !busy" class="link" :to="{ path: '/modeling', query: { draft: partial } }">
-          草稿已创建，更新未确认，请核对草稿
-        </RouterLink>
         <div v-if="editor" class="button-row">
-          <button type="button" class="button primary" :disabled="!code || !name.trim() || busy" @click="save">
-            保存草稿并进入评审
-          </button>
           <button v-if="editing" type="button" class="button" @click="retire = !retire">申请退役</button>
         </div>
         <Transition name="fade-slide">
@@ -2364,6 +2385,16 @@ watch(
     <el-dialog v-model="templates" title="选择已发布模板" width="min(960px,95vw)">
       <BusinessLibrary v-if="templates" :graph="graph" :editor="editor" :scenario="false" :picker="types" />
     </el-dialog>
+    <ModelEditDrawer
+      v-model="manualOpen"
+      model="MARKET"
+      :asset="manualAsset"
+      :market-parent-code="manualParentCode"
+      :market-parent-override="manualParentOverride"
+      :market-class="manualMarketClass"
+      :historical="historical"
+    />
+    <ModelStandbyDrawer v-model="standbyOpen" title="市场模型 · 备用与待发布" :types="['MARKET']" :editor="editor" />
     <ModelRowPreview v-if="previewRow" :row="previewRow" @close="previewRow = null" @go="goMarketPreview" />
   </div>
 </template>

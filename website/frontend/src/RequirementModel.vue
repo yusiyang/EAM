@@ -8,6 +8,7 @@ import {
   type CapabilityRecord, type CapabilityRequirement, type CapabilityWorkspace,
 } from './capabilityModel'
 import { saveJson } from './businessModel'
+import { domainRoute } from './modelReference'
 import ModelBar from './ModelBar.vue'
 import Pagination from './Pagination.vue'
 import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
@@ -329,7 +330,7 @@ defineExpose({ exportRequirements })
         :readonly="requirementDirExpandOnly"
         :expand-only="requirementDirExpandOnly"
         empty-text="暂无高阶需求目录数据。"
-        search-placeholder="查找高阶需求名称或编码"
+        search-placeholder="搜索名称或编码"
         @select="selectRequirementDirNode"
       />
       <main class="requirement-dir-main">
@@ -358,7 +359,15 @@ defineExpose({ exportRequirements })
           </header>
           <dl class="rp-facts">
             <div><dt>优先级</dt><dd><span class="rp-priority" :class="priorityClass(selectedRequirement.priority)">{{ selectedRequirement.priority || '未分级' }}优先级</span></dd></div>
-            <div><dt>业务领域</dt><dd><div v-if="selectedDomains.length" class="rp-inline-tags"><span v-for="name in selectedDomains" :key="name">{{ name }}</span></div><template v-else>—</template></dd></div>
+            <div>
+              <dt>业务领域</dt>
+              <dd>
+                <div v-if="selectedDomains.length" class="rp-inline-tags">
+                  <RouterLink v-for="name in selectedDomains" :key="name" :to="domainRoute(name)" :title="`查看业务领域：${name}`">{{ name }}</RouterLink>
+                </div>
+                <template v-else>—</template>
+              </dd>
+            </div>
             <div><dt>数智化方向</dt><dd>{{ selectedRequirement.digitalDirection || '—' }}</dd></div>
             <div><dt>提出部门</dt><dd><div v-if="selectedDepartments.length" class="rp-inline-tags"><span v-for="name in selectedDepartments" :key="name">{{ name }}</span></div><template v-else>—</template></dd></div>
           </dl>
@@ -394,7 +403,7 @@ defineExpose({ exportRequirements })
           <header class="rp-list-head">
             <div><h2>{{ embedded ? '高阶需求清单' : '需求清单' }}</h2><span>{{ filteredRequirements.length }} 项高阶需求</span></div>
           </header>
-          <ModelSearchWindow v-if="embedded" v-model="query" v-model:conditions="searchConditions" :fields="requirementSearchFields" placeholder="日常检索：需求编号、名称、痛点、描述、目标、领域或部门" />
+          <ModelSearchWindow v-if="embedded" v-model="query" v-model:conditions="searchConditions" :fields="requirementSearchFields" placeholder="搜索需求名称或编号" />
           <div class="rp-toolbar">
             <div class="segmented rp-priority-filter" role="group" aria-label="按优先级筛选">
               <button type="button" :aria-pressed="priorityFilter === 'ALL'" @click="priorityFilter = 'ALL'">全部 <b>{{ scopedPriorityCounts.ALL }}</b></button>
@@ -404,7 +413,7 @@ defineExpose({ exportRequirements })
             </div>
             <label class="rp-select"><span>数智方向</span><ModelSelect v-model="directionFilter" :options="requirementDirectionFilterOptions" aria-label="按数智方向筛选" /></label>
             <label class="rp-select"><span>业务领域</span><ModelSelect v-model="domainFilter" :options="requirementDomainFilterOptions" aria-label="按业务领域筛选" /></label>
-            <label v-if="!embedded" class="rp-search"><Search :size="14" aria-hidden="true" /><input v-model="query" type="search" placeholder="搜索需求、痛点、目标、能力或提出部门" aria-label="搜索高阶需求" /><button v-if="query" type="button" aria-label="清空搜索" @click="query = ''"><X :size="12" aria-hidden="true" /></button></label>
+            <label v-if="!embedded" class="rp-search"><Search :size="14" aria-hidden="true" /><input v-model="query" type="search" placeholder="搜索需求或痛点" aria-label="搜索高阶需求" /><button v-if="query" type="button" aria-label="清空搜索" @click="query = ''"><X :size="12" aria-hidden="true" /></button></label>
           </div>
           <ModelPdsList
             v-if="embedded"
@@ -523,6 +532,9 @@ defineExpose({ exportRequirements })
 .rp-facts dd { margin: 4px 0 0; color: #2e445a; font-size: 12.5px; line-height: 1.6; }
 .rp-inline-tags { display: flex; flex-wrap: wrap; gap: 4px; }
 .rp-inline-tags span { padding: 1px 6px; border: 1px solid #e1e8f0; border-radius: 4px; background: #f8fafc; color: #48647d; font-size: 11px; line-height: 1.6; }
+.rp-inline-tags a { padding: 1px 6px; border: 1px solid #e1e8f0; border-radius: 4px; background: #f8fafc; color: #365f85; font-size: 11px; line-height: 1.6; text-decoration: none; transition: color 0.14s ease, border-color 0.14s ease, background-color 0.14s ease; }
+.rp-inline-tags a:hover { border-color: #b7cddd; background: #f3f9fe; color: #9b3d30; }
+.rp-inline-tags a:focus-visible { outline: 2px solid rgba(79, 123, 181, 0.45); outline-offset: 1px; }
 .rp-detail-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-bottom: 1px solid #edf1f6; }
 .rp-prose { padding: 15px 17px 16px; min-width: 0; }
 .rp-prose + .rp-prose { border-left: 1px solid #edf1f6; }

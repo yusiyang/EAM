@@ -14,11 +14,12 @@ import FilteredLedger from './FilteredLedger.vue'
 import ReportLibrary from './ReportLibrary.vue'
 import ReportStudio from './ReportStudio.vue'
 import ReportTrends from './ReportTrends.vue'
+import ArchitectureGraph from '../ArchitectureGraph.vue'
 
 const route = useRoute(), refresh = ref(0)
 const tab = computed(() => String(route.query.tab || 'summary'))
 const scheduledExport = computed(() => tab.value === 'report-schedules' && route.query.view === 'export')
-const headings: Record<string,string> = { summary: titles[629], designer: titles[636], 'report-schedules': titles[641], health: titles[646], progress: titles[651], risks: titles[656], compliance: titles[898], dimensions: titles[930], trends: titles[935], regions: titles[940], 'report-dashboards': '已保存看板' }
+const headings: Record<string,string> = { summary: titles[629], designer: titles[636], 'report-schedules': titles[641], health: titles[646], progress: titles[651], risks: titles[656], compliance: titles[898], dimensions: titles[930], trends: titles[935], regions: titles[940], 'report-dashboards': '已保存看板', matrix: '关系矩阵' }
 const kind = ref('assets'), exporting = ref(false), notice = ref(''), failure = ref('')
 const kinds = { assets:'资产存量',changes:'变更工单',baselines:'发布基线',risks:'风险台账',summary:'治理概览' }
 const assets = ref<Asset[]>([]), changes = ref<RecordRow[]>([]), risks = ref<RecordRow[]>([]), records = ref<RecordRow[]>([])
@@ -68,6 +69,7 @@ async function download() { exporting.value = true; failure.value = ''; notice.v
 <template>
   <header class="page-heading"><h1>{{ scheduledExport ? titles[945] : headings[tab] || headings.summary }}</h1><button class="button" :disabled="busy" @click="load"><RefreshCw :size="16" />刷新</button></header>
   <ResourceState v-if="busy || error" :busy="busy" :error="error" @retry="load" />
+  <ArchitectureGraph v-else-if="tab === 'matrix'" :matrix="true" :refresh="refresh" />
   <template v-else-if="['designer','report-dashboards','report-schedules'].includes(tab)">
     <section v-if="scheduledExport" class="panel padded">
       <div class="button-row"><select v-model="kind" aria-label="报表类型"><option v-for="(item,key) in kinds" :key="key" :value="key">{{ item }}</option></select>

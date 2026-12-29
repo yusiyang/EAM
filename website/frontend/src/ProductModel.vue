@@ -30,10 +30,12 @@ import BusinessLibrary from './BusinessLibrary.vue'
 import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import FieldEditor from './FieldEditor.vue'
 import ModelBar from './ModelBar.vue'
+import ModelEditDrawer from './ModelEditDrawer.vue'
 import ModelPdsList, { type PdsListRow } from './ModelPdsList.vue'
 import ModelSelect from './ModelSelect.vue'
 import ModelSearchWindow from './ModelSearchWindow.vue'
 import ModelRowPreview from './ModelRowPreview.vue'
+import ModelStandbyDrawer from './ModelStandbyDrawer.vue'
 import { PDS_SEARCH_FIELDS, matchesModelSearch, type SearchCondition } from './modelSearch'
 import Operations from './Operations.vue'
 import Pagination from './Pagination.vue'
@@ -994,6 +996,11 @@ const dialog = ref(false)
 const retire = ref(false)
 const templates = ref(false)
 const partial = ref('')
+const manualOpen = ref(false)
+const manualAsset = shallowRef<Asset>()
+const manualLine = ref('')
+const manualGroup = ref('')
+const standbyOpen = ref(false)
 const currentLine = computed(() => String(form.value.productLine || '').trim())
 const currentGroup = computed(() => String(form.value.productGroup || '').trim())
 const groupOptions = computed(() => groupsForLine(currentLine.value))
@@ -1110,8 +1117,19 @@ function openDrawer(a?: Asset) {
   }
 }
 function create(target?: Asset) {
-  openDrawer()
-  form.value = newProductDefaults(target)
+  if (!canEdit.value) return
+  const defaults = newProductDefaults(target)
+  manualAsset.value = undefined
+  manualLine.value = String(defaults.productLine || '')
+  manualGroup.value = String(defaults.productGroup || '')
+  manualOpen.value = true
+}
+function editManual(a: Asset) {
+  if (!canEdit.value || !a || a.type !== 'PRODUCT') return
+  manualAsset.value = a
+  manualLine.value = productLineOf(a)
+  manualGroup.value = productGroupOf(a)
+  manualOpen.value = true
 }
 function openInline(a: Asset) {
   if (!canEdit.value || a.type !== 'PRODUCT') return
@@ -1156,15 +1174,10 @@ function move(item: Asset | undefined, p?: Asset) {
   }
   const current = parentOf(item)
   if (current && sameId(current.id, p.id)) return
-  openDrawer(item)
-  const line = lineOfCategory(p)
-  form.value = {
-    ...form.value,
-    productLine: line || productLineOf(item),
-    productGroup: p.name,
-    parentName: p.name,
-    parentCode: '',
-  }
+  manualAsset.value = item
+  manualLine.value = lineOfCategory(p) || productLineOf(item)
+  manualGroup.value = p.name
+  manualOpen.value = true
 }
 function outgoing(row: Draft) {
   return (row.relations || []).map((r) => ({ ...r }))
@@ -1251,6 +1264,7 @@ onBeforeUnmount(() => {
         <template v-if="canEdit">
           <button type="button" class="button primary" @click="create()">新增基础产品</button>
           <button type="button" class="button" @click="templates = true">从模板新建</button>
+          <button type="button" class="button" @click="standbyOpen = true">备用与待发布</button>
           <RouterLink class="button" to="/imports">导入清单</RouterLink>
         </template>
         <button type="button" class="button" :disabled="!exportRows.length" @click="saveJson('产品清单', exportRows)">
@@ -1281,7 +1295,7 @@ onBeforeUnmount(() => {
         :can-drag="dirCanDrag"
         :readonly="dirReadonly"
         empty-text="暂无产品目录数据。"
-        search-placeholder="查找产品、产品组或编码"
+        search-placeholder="搜索产品或产品组"
         add-label="新增基础产品"
         @select="selectNode"
         @open-detail="openDrawer"
@@ -1315,6 +1329,7 @@ onBeforeUnmount(() => {
             <template #actions>
               <template v-if="!isCategory(selected)">
                 <button type="button" class="button" @click="openDrawer(selected)">完整属性与关联</button>
+                <button v-if="canEdit" type="button" class="button" @click="editManual(selected)">编辑基础产品</button>
                 <RouterLink class="button" :to="{ path: '/governance', query: { tab: 'baselines', asset: selected.id } }">
                   追溯基线
                 </RouterLink>
@@ -1342,7 +1357,7 @@ onBeforeUnmount(() => {
               <span class="list-head-sub">{{ list.length }} 项</span>
             </div>
           </div>
-          <ModelSearchWindow v-model="filter" v-model:conditions="searchConditions" :fields="PDS_SEARCH_FIELDS" placeholder="日常检索：产品编号、名称或PDS" />
+          <ModelSearchWindow v-model="filter" v-model:conditions="searchConditions" :fields="PDS_SEARCH_FIELDS" placeholder="搜索名称或编号" />
           <div class="filter list-filter product-list-filters">
             <ModelSelect v-model="productLineFilter" class="model-filter-select" :options="productLineFilterSelectOptions" aria-label="按产品线筛选" />
             <ModelSelect v-model="productGroupFilter" class="model-filter-select" :options="productGroupFilterSelectOptions" aria-label="按产品组筛选" />
@@ -1385,14 +1400,14 @@ onBeforeUnmount(() => {
           <button type="button" class="button" @click="jumpProductToDirectory">跳转到产品目录</button>
         </div>
         <div class="form-grid">
-          <label class="field">产品编码<input v-model.trim="code" :disabled="!!editing || !canEdit" /></label>
-          <label class="field">产品名称<input v-model="name" :disabled="!canEdit" /></label>
+          <label class="field">产品编码<input v-model.trim="code" disabled /></label>
+          <label class="field">产品名称<input v-model="name" disabled /></label>
           <label class="field"
             >所属产品线
             <ModelSelect
               :model-value="currentLine"
               :options="lineSelectOptions"
-              :disabled="!canEdit"
+              :disabled="true"
               aria-label="所属产品线"
               @change="onLineChange(String($event))"
             />
@@ -1402,21 +1417,15 @@ onBeforeUnmount(() => {
             <ModelSelect
               :model-value="currentGroup"
               :options="groupSelectOptions"
-              :disabled="!canEdit"
+              :disabled="true"
               aria-label="所属产品组"
               @change="onGroupChange(String($event))"
             />
           </label>
         </div>
-        <FieldEditor v-model="form" :fields="fields" :disabled="!canEdit" />
+        <FieldEditor v-model="form" :fields="fields" :disabled="true" />
         <p v-if="failure" class="inline-error" role="alert">{{ failure }}</p>
-        <RouterLink v-if="partial && !busy" class="link" :to="{ path: '/modeling', query: { draft: partial } }">
-          草稿已创建，更新未确认，请核对草稿
-        </RouterLink>
         <div v-if="canEdit" class="button-row">
-          <button type="button" class="button primary" :disabled="!code || !name.trim() || busy" @click="save">
-            保存草稿并进入评审
-          </button>
           <button v-if="editing" type="button" class="button" @click="retire = !retire">申请退役</button>
         </div>
         <Transition name="fade-slide">
@@ -1446,6 +1455,15 @@ onBeforeUnmount(() => {
     <el-dialog v-model="templates" title="选择已发布模板" width="min(960px,95vw)">
       <BusinessLibrary v-if="templates" :graph="graph" :editor="editor" :scenario="false" :picker="types" />
     </el-dialog>
+    <ModelEditDrawer
+      v-model="manualOpen"
+      model="PRODUCT"
+      :asset="manualAsset"
+      :product-line="manualLine"
+      :product-group="manualGroup"
+      :historical="historical"
+    />
+    <ModelStandbyDrawer v-model="standbyOpen" title="产品模型 · 备用与待发布" :types="['PRODUCT']" :editor="editor" />
     <ModelRowPreview v-if="previewRow" :row="previewRow" @close="previewRow = null" @go="goProductPreview" />
   </div>
 </template>

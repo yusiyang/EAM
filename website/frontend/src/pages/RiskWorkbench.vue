@@ -205,7 +205,7 @@ watch(() => route.query.risk, id => {
         <label>{{ batch.length > 1 ? '工单编码前缀' : '工单编码' }}<input v-model.trim="form.code" required pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" :maxlength="batch.length > 1 ? 63-String(batch.length).length : 64"></label>
         <label v-if="batch.length === 1">工单名称<input v-model.trim="form.name" required></label>
         <label>责任人<input v-model.trim="form.owner" required></label><label>截止日期<input v-model="form.due" required type="date"></label>
-        <label>整改措施<textarea v-model.trim="form.action" :required="batch.length === 1" placeholder="留空按每条风险的建议分别下发" /></label>
+        <label>整改措施<textarea v-model.trim="form.action" :required="batch.length === 1" placeholder="留空按建议下发" /></label>
       </template>
       <div class="dialog-actions"><button type="button" class="button" @click="dialog=false">取消</button><button class="button primary">{{ saving ? '提交中…' : closing ? '确认销项' : '提交整改' }}</button></div>
     </fieldset></form>

@@ -16,6 +16,7 @@ import {
 } from './api'
 import type { Field } from './fields'
 import { label, matches, useResource } from './ui'
+import ModelSelect, { type ModelSelectOption } from './ModelSelect.vue'
 const props = defineProps<{
   draft: Draft | null
   dirty: boolean
@@ -31,6 +32,10 @@ const props = defineProps<{
   diagramError?: string
 }>()
 const emit = defineEmits<{ patch: [data: Data]; bind: [asset: Asset, kind: string] }>()
+const relationKindOptions: ModelSelectOption[] = ['DEPENDS_ON', 'PART_OF', 'HOSTS', 'SUPPORTS', 'RELATES_TO', 'CALLS'].map((value) => ({
+  value,
+  label: label(value),
+}))
 const source = useResource<GraphData>({ nodes: [], edges: [] }),
   schemas = useResource<RecordRow[]>([])
 void source.load(() => api('/modeling/graph?compact=true'))
@@ -176,14 +181,13 @@ function bind(id: string) {
   </div>
   <details>
     <summary>拖拽关联与资源绑定</summary>
-    <input v-model="query" placeholder="搜索全域，默认列技术资源" aria-label="关联资产检索" /><select
-      v-model="kind"
+    <input v-model="query" placeholder="搜索资产名称或编号" aria-label="关联资产检索" /><ModelSelect
+      variant="field"
+      :model-value="kind"
+      :options="relationKindOptions"
       aria-label="绑定类型"
-    >
-      <option v-for="k in ['DEPENDS_ON', 'PART_OF', 'HOSTS', 'SUPPORTS', 'RELATES_TO', 'CALLS']" :key="k" :value="k">
-        {{ label(k) }}
-      </option>
-    </select>
+      @update:model-value="kind = String($event)"
+    />
     <div class="resources">
       <button
         v-for="a in resources"

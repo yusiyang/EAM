@@ -56,7 +56,7 @@ async function save(openAfter = true) {
         </label>
         <label class="field">
           <span>资产编码 <span class="required-mark">*</span></span>
-          <input v-model.trim="code" maxlength="64" required :disabled="busy" placeholder="如 DATA-001，字母数字开头" />
+          <input v-model.trim="code" maxlength="64" required :disabled="busy" placeholder="如 DATA-001" />
         </label>
         <label class="field span-all">
           <span>资产名称 <span class="required-mark">*</span></span>

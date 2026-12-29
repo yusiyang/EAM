@@ -17,6 +17,7 @@ import { label, matches, time } from './ui'
 import Operations from './Operations.vue'
 import RecordData from './RecordData.vue'
 import BpmnEditor from './BpmnEditor.vue'
+import ModelSelect, { type ModelSelectOption } from './ModelSelect.vue'
 const props = defineProps<{ graph: GraphData; scenario: boolean; editor: boolean; picker?: string[] }>()
 const router = useRouter(),
   collection = props.scenario ? 'business-scenarios' : 'business-templates'
@@ -48,6 +49,25 @@ const visible = computed(() =>
   ),
 )
 const refOf = (a: Asset) => `${a.id}:${a.version}`
+const templateSelectOptions = computed<ModelSelectOption[]>(() =>
+  templates.value.filter((t) => t.status === 'PUBLISHED').map((r) => ({ value: String(r.id), label: r.name || r.code || String(r.id) })),
+)
+function graphNodes() {
+  return props.graph.nodes.filter((a) => types.includes(a.type))
+}
+const assetSelectOptions = computed<ModelSelectOption[]>(() =>
+  graphNodes().map((a) => ({ value: refOf(a), label: `${label(a.type)} · ${a.name} v${a.version}` })),
+)
+const sourceSelectOptions = computed<ModelSelectOption[]>(() => {
+  const list = assetSelectOptions.value.slice()
+  if (source.value && !props.graph.nodes.some((a) => refOf(a) === source.value)) {
+    list.push({ value: source.value, label: source.value })
+  }
+  return list
+})
+const templateValue = computed(() => String(data.value.templateId ?? ''))
+function pickTemplate(value: string | number | boolean) { data.value = { ...data.value, templateId: String(value) } }
+function pickSource(value: string | number | boolean) { source.value = String(value) }
 async function read(path: string) {
   const out: RecordRow[] = []
   for (;;) {
@@ -265,11 +285,7 @@ function picture() {
         ><label>板块<input required v-model.trim="data.businessDomain" /></label
         ><label>目标<input required v-model.trim="data.objective" /></label>
         <label
-          >关联模板<select required v-model="data.templateId">
-            <option v-for="r in templates.filter((t) => t.status === 'PUBLISHED')" :key="r.id" :value="r.id">
-              {{ r.name }}
-            </option>
-          </select></label
+          >关联模板<ModelSelect variant="field" :model-value="templateValue" :options="templateSelectOptions" aria-label="关联模板" @update:model-value="pickTemplate($event)" /></label
         >
         <label
           >参与资产（可多选，保留版本）<select multiple v-model="selected" size="9">
@@ -284,12 +300,7 @@ function picture() {
       </template>
       <template v-else-if="mode !== 'reuse'"
         ><label
-          >来源资产<select v-model="source" required>
-            <option v-for="a in graph.nodes.filter((a) => types.includes(a.type))" :key="a.id" :value="refOf(a)">
-              {{ label(a.type) }} · {{ a.name }} v{{ a.version }}
-            </option>
-            <option v-if="source && !graph.nodes.some((a) => refOf(a) === source)" :value="source">{{ source }}</option>
-          </select></label
+          >来源资产<ModelSelect variant="field" :model-value="source" :options="sourceSelectOptions" aria-label="来源资产" @update:model-value="pickSource($event)" /></label
         ><label>模板版本<input required v-model.trim="data.version" /></label
         ><label>适用范围标签<input required v-model.trim="scope" /></label
       ></template>

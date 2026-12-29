@@ -15,6 +15,7 @@ import BpmnEditor from './BpmnEditor.vue'
 import Pagination from './Pagination.vue'
 import RelationPanel from './RelationPanel.vue'
 import ProcessFlowViewer from './ProcessFlowViewer.vue'
+import ModelSelect, { type ModelSelectOption } from './ModelSelect.vue'
 
 interface VersionRow { version: number; name: string; status: string; createdAt: string }
 
@@ -49,7 +50,7 @@ const processFlowModel = computed(() => {
   const flow = hasFlow(attrs.flow) ? attrs.flow : processBpmnFlow.value
   return flow ? { ...attrs, flow } : attrs
 })
-const search = ref(''), type = ref(''), selected = ref('')
+const search = ref(typeof route.query.keyword === 'string' ? route.query.keyword : ''), type = ref(''), selected = ref('')
 const diffAsset = ref(''), diffA = ref(''), diffB = ref(''), diffRows = ref<{ key: string; before: unknown; after: unknown }[]>([])
 const diffBusy = ref(false), diffError = ref('')
 const ddlOpen = ref(false), ddlSql = ref(''), ddlDialect = ref('postgresql'), ddlBusy = ref(false), ddlError = ref('')
@@ -58,6 +59,26 @@ const versionsForDiff = ref<VersionRow[]>([])
 
 const filtered = computed(() => assets.data.value.items || [])
 const types = computed(() => availableTypes.value.length ? availableTypes.value : props.types)
+const typeSelectOptions = computed<ModelSelectOption[]>(() => [
+  { value: '', label: '全部类型' },
+  ...types.value.map((item) => ({ value: item, label: label(item) })),
+])
+const diffAssetOptions = computed<ModelSelectOption[]>(() => [
+  { value: '', label: '选择资产' },
+  ...filtered.value.map((asset) => ({ value: String(asset.id), label: asset.name })),
+])
+const diffVersionOptions = computed<ModelSelectOption[]>(() => [
+  { value: '', label: '选择版本' },
+  ...versionsForDiff.value.map((row) => ({ value: String(row.version), label: `v${row.version}` })),
+])
+const ddlDialectOptions: ModelSelectOption[] = [
+  { value: 'postgresql', label: 'PostgreSQL' },
+  { value: 'mysql', label: 'MySQL' },
+]
+function pickDdlDialect(value: string | number | boolean) {
+  ddlDialect.value = String(value)
+  openDdl()
+}
 const model = computed(() => detail.data.value)
 const fields = computed(() => fieldLabels(assetFields(model.value?.domain ?? props.domain, model.value?.type ?? '')))
 const newLink = computed(() => ({ path: '/modeling', query: { new: '1', domain: props.domain, ...(props.newType ? { type: props.newType } : {}) } }))
@@ -85,6 +106,9 @@ async function loadPaged() {
 watch([search, type], () => {
   window.clearTimeout(searchTimer.value)
   searchTimer.value = window.setTimeout(() => { page.value = 1; void loadPaged() }, 250)
+})
+watch(() => route.query.keyword, (value) => {
+  if (typeof value === 'string' && value !== search.value) search.value = value
 })
 void load()
 watch([diffA, diffB], () => { diffRows.value = []; diffDone.value = false; diffError.value = '' })
@@ -152,8 +176,8 @@ async function runDiff() {
     <div v-if="types.length || selected" :class="{ 'asset-grid': types.length, 'has-detail': selected && types.length }">
       <section v-if="types.length" class="panel asset-ledger">
         <div class="filter">
-          <div class="search"><Search :size="16" /><input v-model="search" aria-label="搜索资产" placeholder="搜索资产编码、名称或责任人"></div>
-          <select v-model="type" aria-label="资产类型"><option value="">全部类型</option><option v-for="item in types" :key="item" :value="item">{{ label(item) }}</option></select>
+          <div class="search"><Search :size="16" /><input v-model="search" aria-label="搜索资产" placeholder="搜索名称或编号"></div>
+          <span class="fv-type-select"><ModelSelect variant="field" :model-value="type" :options="typeSelectOptions" aria-label="资产类型" @update:model-value="type = String($event)" /></span>
           <RouterLink v-if="types.length && canEdit" :to="newLink" class="button primary"><Plus :size="15" />新建{{ newType ? label(newType) : '资产' }}</RouterLink>
         </div>
         <ResourceState :busy="assets.busy.value" :error="assets.error.value" :empty="!filtered.length" message="暂无已生效资产" @retry="load">
@@ -223,9 +247,9 @@ async function runDiff() {
     <section v-if="diff || types.length" class="panel">
       <div class="panel-heading"><div><h2>版本对比</h2><p>选择同一资产的两个版本，比较字段与关系差异。</p></div></div>
       <div class="padded diff-controls">
-        <label class="field"><span>资产</span><select v-model="diffAsset"><option value="">选择资产</option><option v-for="asset in filtered" :key="asset.id" :value="String(asset.id)">{{ asset.name }}</option></select></label>
-        <label class="field"><span>基准版本</span><select v-model="diffA"><option value="">选择版本</option><option v-for="row in versionsForDiff" :key="row.version" :value="String(row.version)">v{{ row.version }}</option></select></label>
-        <label class="field"><span>对比版本</span><select v-model="diffB"><option value="">选择版本</option><option v-for="row in versionsForDiff" :key="row.version" :value="String(row.version)">v{{ row.version }}</option></select></label>
+        <label class="field"><span>资产</span><ModelSelect variant="field" :model-value="diffAsset" :options="diffAssetOptions" aria-label="资产" @update:model-value="diffAsset = String($event)" /></label>
+        <label class="field"><span>基准版本</span><ModelSelect variant="field" :model-value="diffA" :options="diffVersionOptions" aria-label="基准版本" @update:model-value="diffA = String($event)" /></label>
+        <label class="field"><span>对比版本</span><ModelSelect variant="field" :model-value="diffB" :options="diffVersionOptions" aria-label="对比版本" @update:model-value="diffB = String($event)" /></label>
         <button class="button primary" :disabled="!diffAsset || !diffA || !diffB || diffBusy" @click="runDiff">{{ diffBusy ? '对比中…' : '开始对比' }}</button>
       </div>
       <p v-if="diffError" class="padded inline-error" role="alert">{{ diffError }}</p>
@@ -234,7 +258,7 @@ async function runDiff() {
     </section>
   </section>
   <el-dialog v-model="ddlOpen" title="生成数据库 DDL" class="workspace-dialog">
-    <div class="dialog-actions ddl-head"><select v-model="ddlDialect" aria-label="数据库方言" @change="openDdl"><option value="postgresql">PostgreSQL</option><option value="mysql">MySQL</option></select><button class="button" :disabled="!ddlSql" @click="downloadDdl">下载 SQL</button></div>
+    <div class="dialog-actions ddl-head"><span class="fv-dialect-select"><ModelSelect variant="field" :model-value="ddlDialect" :options="ddlDialectOptions" aria-label="数据库方言" @update:model-value="pickDdlDialect($event)" /></span><button class="button" :disabled="!ddlSql" @click="downloadDdl">下载 SQL</button></div>
     <p v-if="ddlError" class="inline-error" role="alert">{{ ddlError }}</p>
     <pre v-if="ddlBusy" class="muted">正在生成…</pre><pre v-else-if="ddlSql" class="ddl-sql">{{ ddlSql }}</pre>
   </el-dialog>
@@ -264,4 +288,6 @@ async function runDiff() {
 .feature-head p { color: var(--muted); font-size: 13px; margin-top: 2px; }
 .diff-controls { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
 .diff-controls .field { min-width: 170px; }
+.fv-type-select { display: inline-flex; width: 190px; max-width: 100%; }
+.fv-dialect-select { display: inline-flex; width: 150px; max-width: 100%; }
 </style>

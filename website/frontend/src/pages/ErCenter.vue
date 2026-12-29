@@ -310,7 +310,7 @@ onBeforeUnmount(stopPolling)
           <p v-else-if="!groupedIssues.length" class="muted">当前没有待处理问题。</p>
         </div>
         <div v-else-if="batchTab === 'candidates'" class="padded">
-          <div class="filter-inline"><div class="search"><Search :size="16" /><input v-model="candidateKeyword" aria-label="搜索候选" placeholder="搜索名称、稳定键或目标ID" /></div><select v-model="candidateKind"><option value="">全部类型</option><option v-for="kind in candidateKinds" :key="kind" :value="kind">{{ kind }}</option></select><span class="muted">共 {{ candTotal }} 条候选（分页加载，不修改正式资产）</span></div>
+          <div class="filter-inline"><div class="search"><Search :size="16" /><input v-model="candidateKeyword" aria-label="搜索候选" placeholder="搜索名称或编号" /></div><select v-model="candidateKind"><option value="">全部类型</option><option v-for="kind in candidateKinds" :key="kind" :value="kind">{{ kind }}</option></select><span class="muted">共 {{ candTotal }} 条候选（分页加载，不修改正式资产）</span></div>
           <div v-if="candLoading" class="muted padded">正在加载候选数据…</div>
           <div class="table-scroll er-table"><table><thead><tr><th>类型</th><th>名称</th><th>建议动作</th><th>状态</th><th>目标资产</th><th>来源摘要</th></tr></thead><tbody><tr v-for="candidate in candidates" :key="candidate.id"><td>{{ candidate.kind }}</td><td>{{ candidate.name }}</td><td>{{ label(candidate.action) }}</td><td><span class="chip" :class="stateClass(candidate.state)">{{ label(candidate.state) }}</span></td><td><code v-if="candidate.targetId">{{ String(candidate.targetId).slice(0, 12) }}…</code><span v-else class="muted">—</span></td><td class="muted">{{ candidate.proposed?.cardinality ? `基数 ${candidate.proposed.cardinality}` : candidate.proposed?.pk !== undefined ? `${candidate.proposed.pk ? 'PK ' : ''}${candidate.proposed.fk ? 'FK' : ''}` : '' }}</td></tr></tbody></table></div>
           <Pagination :page="candPage" :page-size="candPageSize" :total="candTotal" @update:page="value => { candPage = value }" @update:page-size="value => { candPageSize = value; candPage = 1 }" />
@@ -334,7 +334,7 @@ onBeforeUnmount(stopPolling)
   <section v-else class="panel">
     <div class="filter">
       <div class="search"><Search :size="16" /><input v-model="keyword" aria-label="搜索" :placeholder="tab === 'diagrams' ? '搜索图纸名称、专题' : '搜索名称或属性'" /></div>
-      <input v-if="['attributes','keys','relations','mappings'].includes(tab)" v-model="entityFilter" class="entity-filter" aria-label="实体ID过滤" placeholder="按实体/资产 ID 精确过滤" />
+      <input v-if="['attributes','keys','relations','mappings'].includes(tab)" v-model="entityFilter" class="entity-filter" aria-label="实体ID过滤" placeholder="按 ID 精确过滤" />
       <button class="button icon-button" aria-label="刷新列表" @click="loadList"><RefreshCw :size="16" /></button>
     </div>
     <div v-if="tab === 'diagrams'" class="diagram-cards">

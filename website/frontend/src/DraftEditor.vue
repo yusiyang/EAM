@@ -22,6 +22,7 @@ import { api, newId, ApiError, errorText, getList, isData, sameId, segment, user
 import { domainTypes, fieldLabels } from './fields'
 import { differences, domainLabels, label, text, time, useResource } from './ui'
 import FieldEditor from './FieldEditor.vue'
+import ModelSelect, { type ModelSelectOption } from './ModelSelect.vue'
 import BpmnEditor from './BpmnEditor.vue'
 import ProcessFlowViewer from './ProcessFlowViewer.vue'
 import ErEditor from './ErEditor.vue'
@@ -41,7 +42,7 @@ const showSourceFlow = ref(false)
 const domainKeys = Object.keys(domainLabels) as Domain[]
 const domain = ref<Domain>(domainKeys.find(key => key === route.query.domain) || 'BUSINESS')
 const type = ref(typeof route.query.type === 'string' ? route.query.type : domainTypes[domain.value][0])
-const code = ref(''), name = ref(''), attributes = ref<Data>({}), relations = ref<Relation[]>([])
+const code = ref(id.value || assetId.value ? '' : newId()), name = ref(''), attributes = ref<Data>({}), relations = ref<Relation[]>([])
 const reason = ref(''), project = ref(projectIdInRoute.value), projectChange = ref(!!projectIdInRoute.value)
 const processAssetId = computed(() => draft.value?.assetId || assetId.value || '')
 import { importedFlow } from './bpmnLayout'
@@ -54,14 +55,23 @@ const relationTarget = ref(''), relationType = ref('DEPENDS_ON')
 const targets = ref<Asset[]>([]), targetSearch = ref(''), targetLoading = ref(false), relationNames = ref<Record<string, string>>({}), originalRelations = ref<Relation[]>([])
 let targetTimer: number | undefined
 const relationTypes = ['DEPENDS_ON', 'CALLS', 'PROVIDES', 'WRITES', 'READS', 'SUPPORTS', 'HOSTS', 'RELATES_TO', 'PART_OF', 'FLOWS_TO', 'MAPS_TO', 'SEQUENCE', 'PARALLEL', 'EXCLUSIVE']
+const relationTypeSelectOptions = computed<ModelSelectOption[]>(() => relationTypes.map((item) => ({ value: item, label: label(item) })))
+const targetSelectOptions = computed<ModelSelectOption[]>(() => [
+  { value: '', label: targetLoading.value ? '加载中…' : targets.value.length ? '选择已生效资产' : '没有匹配资产' },
+  ...targets.value.map((item) => ({ value: String(item.id), label: `${item.name} · ${item.code}` })),
+])
 const feedback = ref(''), failure = ref(''), checking = ref(false), busy = ref(false), submitOpen = ref(false), conflict = ref<Draft | null>(null)
 const conflictLoading = ref(false), needsRebase = ref(false), allowNavigation = ref(false)
 const change = ref<RecordRow | null>(null)
-const savedForm = ref<Data>({ domain: domain.value, type: type.value, code: '', name: '', attributes: {}, relations: [] })
+const savedForm = ref<Data>({ domain: domain.value, type: type.value, code: code.value, name: '', attributes: {}, relations: [] })
 const canEdit = computed(() => ['ADMIN','DESIGNER'].includes(user.value?.role || ''))
 const knownFields = computed(() => modelFields(domain.value,type.value))
 const labels = computed(() => ({ ...fieldLabels(knownFields.value), name: '名称', relations: '出向关系' } as Record<string, string>))
 const types = computed(() => [...new Set([...domainTypes[domain.value], type.value])])
+const domainSelectOptions = computed<ModelSelectOption[]>(() =>
+  domainKeys.map((entry) => ({ value: entry, label: domainLabels[entry] })),
+)
+const typeSelectOptions = computed<ModelSelectOption[]>(() => types.value.map((entry) => ({ value: entry, label: label(entry) })))
 const locked = computed(() => !canEdit.value || (!!draft.value && draft.value.status !== 'DRAFT'))
 const form = computed<Data>(() => ({ domain: domain.value, type: type.value, code: code.value.trim(), name: name.value.trim(), attributes: attributes.value, relations: relations.value }))
 const dirty = computed(() => !locked.value && differences(savedForm.value, form.value).length > 0)
@@ -69,6 +79,10 @@ const parentOptions = computed(() => ({ parentCode: Object.fromEntries(targets.v
   .filter(node => node.domain === domain.value && node.type === type.value)
   .map(node => [node.code, `${node.code} · ${node.name}`])) }))
 const eligibleProjects = computed(() => projects.data.value.filter(row => ['ACTIVE', 'IMPLEMENTING', 'IN_PROGRESS'].includes(row.status || '')))
+const projectSelectOptions = computed<ModelSelectOption[]>(() => [
+  { value: '', label: '选择项目' },
+  ...eligibleProjects.value.map((item) => ({ value: String(item.id), label: `${item.code} · ${item.name}` })),
+])
 const sourceRelations = computed(() => originalRelations.value)
 const delta = computed(() => differences({ name: original.value?.name, ...original.value?.attributes, relations: sourceRelations.value }, { name: name.value.trim(), ...attributes.value, relations: relations.value }))
 const serverDelta = computed(() => conflict.value ? differences({ name: name.value, ...attributes.value, relations: relations.value }, { name: conflict.value.name, ...conflict.value.attributes, relations: conflict.value.relations || [] }) : [])
@@ -170,6 +184,8 @@ async function loadDraft() {
 void loadDraft()
 void loadTargets()
 function changeDomain() { type.value = domainTypes[domain.value][0] }
+function pickDomain(value: string | number | boolean) { domain.value = String(value) as Domain; changeDomain() }
+function pickType(value: string | number | boolean) { type.value = String(value) }
 function addRelation() {
   if (!relationTarget.value) return
   if (relations.value.some(row => sameId(row.targetId, relationTarget.value) && row.type === relationType.value)) { failure.value = '此目标和关系类型已存在。'; return }
@@ -181,6 +197,12 @@ watch(form, () => { checking.value = false; feedback.value = '' }, { flush: 'syn
 function valid(checkDiagram = true) {
   if (!name.value.trim() || !code.value.trim()) { failure.value = '请填写资产编码和名称。'; return false }
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(code.value.trim())) { failure.value = '资产编码最多 64 位，须以字母或数字开头，可包含点、横线及下划线。'; return false }
+  for (const field of knownFields.value) {
+    if (!field.required || field.readonly) continue
+    const value = attributes.value[field.key]
+    const empty = value == null || (typeof value === 'string' && !value.trim()) || (Array.isArray(value) && !value.length)
+    if (empty) { failure.value = `请填写“${field.label}”。`; return false }
+  }
   if (relations.value.length > 200) { failure.value = '单项资产最多保存 200 条出向关系。'; return false }
   const diagramError = checkDiagram && diagram.value?.validate()
   if (diagramError) { failure.value = diagramError; return false }
@@ -301,10 +323,10 @@ watch(projectChange, enabled => { if (!enabled) project.value = '' })
     <div v-if="needsRebase" class="feedback warning"><span>参考基线已经变化。更新后请核对当前版本与草稿的差异。</span><button class="button" :disabled="busy || !!conflict" @click="save(true)">更新参考基线</button></div>
     <div v-if="conflictLoading" class="feedback info" role="status">正在读取最新修订…</div>
     <section v-if="conflict" class="panel conflict-panel"><div class="panel-heading"><div><h2>修订冲突</h2><p>本地修订 {{ draft?.revision }} · 服务端修订 {{ conflict.revision }}</p></div></div><div class="table-scroll"><table><thead><tr><th>字段</th><th>本地</th><th>服务端</th></tr></thead><tbody><tr v-for="row in serverDelta" :key="row.key"><td>{{ labels[row.key] || row.key }}</td><td>{{ text(row.before) }}</td><td>{{ text(row.after) }}</td></tr></tbody></table></div><div class="dialog-actions"><button class="button" @click="resolveConflict(false)">使用服务端版本</button><button v-if="['DRAFT', 'EDITABLE', 'RETURNED'].includes(conflict.status)" class="button primary" @click="resolveConflict(true)">在新修订上保留本地修改</button></div></section>
-    <div class="draft-grid"><section class="panel"><div class="panel-heading"><h2>资产属性</h2><RouterLink v-if="change" class="link" :to="{ path: '/governance', query: { change: change.id } }">查看关联工单</RouterLink></div><form class="detail-body" @submit.prevent="save()"><div class="form-grid"><label class="field"><span>架构域</span><select v-model="domain" :disabled="!!draft || !!assetId || busy" @change="changeDomain"><option v-for="entry in domainKeys" :key="entry" :value="entry">{{ domainLabels[entry] }}</option></select></label><label class="field"><span>资产类型</span><select v-model="type" :disabled="!!draft || !!assetId || busy"><option v-for="entry in types" :key="entry" :value="entry">{{ label(entry) }}</option></select></label><label class="field"><span>资产编码</span><input v-model="code" maxlength="64" required :disabled="!!draft || !!assetId || busy"></label><label class="field"><span>名称</span><input v-model="name" maxlength="200" required :disabled="locked || busy"></label></div><FieldEditor v-model="attributes" :fields="knownFields" :suggestions="parentOptions" :disabled="locked || busy" /></form></section>
+    <div class="draft-grid"><section class="panel"><div class="panel-heading"><h2>资产属性</h2><RouterLink v-if="change" class="link" :to="{ path: '/governance', query: { change: change.id } }">查看关联工单</RouterLink></div><form class="detail-body" @submit.prevent="save()"><div class="form-grid"><label class="field"><span>架构域</span><ModelSelect variant="field" :model-value="domain" :options="domainSelectOptions" :disabled="!!draft || !!assetId || busy" aria-label="架构域" @update:model-value="pickDomain($event)" /></label><label class="field"><span>资产类型</span><ModelSelect variant="field" :model-value="type" :options="typeSelectOptions" :disabled="!!draft || !!assetId || busy" aria-label="资产类型" @update:model-value="pickType($event)" /></label><label class="field"><span>资产编码</span><input v-model="code" maxlength="64" required :disabled="!!draft || !!assetId || busy"></label><label class="field"><span>名称</span><input v-model="name" maxlength="200" required :disabled="locked || busy"></label></div><FieldEditor v-model="attributes" :fields="knownFields" :suggestions="parentOptions" :disabled="locked || busy" /></form></section>
     <section class="panel"><div class="panel-heading"><div><h2>出向关系</h2><p>关系从当前资产指向目标资产。</p></div><GitBranch :size="18" class="muted" /></div><div class="detail-body">
       <ModelGuidance v-if="!locked" :draft="draft" :dirty="dirty" :disabled="busy" :domain="domain" :type="type" :code="code" :name="name" :fields="knownFields" :asset-id="processAssetId" :attributes="attributes" :relations="relations" :diagram-error="diagram?.validate()" @patch="attributes={...attributes,...$event}" @bind="(a,kind)=>{relationNames[String(a.id)]=a.name;relationTarget=String(a.id);relationType=kind;addRelation()}" />
-      <form v-if="!locked" class="relation-form" @submit.prevent="addRelation"><label class="field"><span>搜索目标资产</span><input v-model="targetSearch" placeholder="输入名称或编码搜索，分页加载" /></label><label class="field"><span>目标资产</span><select v-model="relationTarget" :disabled="busy || !targets.length" required><option value="">{{ targetLoading ? '加载中…' : targets.length ? '选择已生效资产' : '没有匹配资产' }}</option><option v-for="item in targets" :key="item.id" :value="String(item.id)">{{ item.name }} · {{ item.code }}</option></select></label><label class="field"><span>关系类型</span><select v-model="relationType" :disabled="busy"><option v-for="item in relationTypes" :key="item" :value="item">{{ label(item) }}</option></select></label><button class="button" :disabled="!relationTarget || busy"><Plus :size="16" />添加关系</button></form>
+      <form v-if="!locked" class="relation-form" @submit.prevent="addRelation"><label class="field"><span>搜索目标资产</span><input v-model="targetSearch" placeholder="搜索名称或编号" /></label><label class="field"><span>目标资产</span><ModelSelect variant="field" :model-value="relationTarget" :options="targetSelectOptions" :disabled="busy || !targets.length" aria-label="目标资产" @update:model-value="relationTarget = String($event)" /></label><label class="field"><span>关系类型</span><ModelSelect variant="field" :model-value="relationType" :options="relationTypeSelectOptions" :disabled="busy" aria-label="关系类型" @update:model-value="relationType = String($event)" /></label><button class="button" :disabled="!relationTarget || busy"><Plus :size="16" />添加关系</button></form>
       <ul v-if="relations.length" class="compact-list relation-list"><li v-for="(item, index) in relations" :key="`${item.type}:${item.targetId}`"><div><strong>{{ relationText(item) }}</strong><small>{{ label(item.type) }}</small></div><button v-if="!locked" class="icon-button" :disabled="busy" :aria-label="`删除到 ${relationText(item)} 的关系`" @click="relations = relations.filter((_, i) => i !== index)"><Trash2 :size="16" /></button></li></ul><p v-else class="muted">暂无出向关系。</p></div>
     </section></div>
     <section v-if="type === 'ENTITY' || type === 'PROCESS'" class="panel">
@@ -333,8 +355,8 @@ watch(projectChange, enabled => { if (!enabled) project.value = '' })
     </section>
   </ResourceState>
   <el-dialog v-model="submitOpen" :title="change ? '重新提交评审' : '提交变更评审'" class="workspace-dialog" :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy">
-    <form @submit.prevent="submit"><p v-if="failure" class="feedback danger" role="alert">{{ failure }}</p><label class="field"><span>变更原因</span><textarea v-model="reason" maxlength="2000" required rows="3" placeholder="描述变更目的、影响和实施依据"></textarea></label><label class="checkbox"><input v-model="projectChange" type="checkbox" :disabled="!!projectIdInRoute">属于项目实施变更</label>
-    <div v-if="projectChange" class="project-picker"><ResourceState :busy="projects.busy.value" :error="projects.error.value" @retry="loadProjects"><label class="field"><span>关联项目</span><select v-model="project" required><option value="">选择项目</option><option v-for="item in eligibleProjects" :key="item.id" :value="String(item.id)">{{ item.code }} · {{ item.name }}</option></select><small v-if="!eligibleProjects.length" class="muted">没有处于实施阶段的可用项目。</small></label></ResourceState></div>
+    <form @submit.prevent="submit"><p v-if="failure" class="feedback danger" role="alert">{{ failure }}</p><label class="field"><span>变更原因</span><textarea v-model="reason" maxlength="2000" required rows="3" placeholder="变更原因"></textarea></label><label class="checkbox"><input v-model="projectChange" type="checkbox" :disabled="!!projectIdInRoute">属于项目实施变更</label>
+    <div v-if="projectChange" class="project-picker"><ResourceState :busy="projects.busy.value" :error="projects.error.value" @retry="loadProjects"><label class="field"><span>关联项目</span><ModelSelect variant="field" :model-value="project" :options="projectSelectOptions" :disabled="busy || projects.busy.value" aria-label="关联项目" @update:model-value="project = String($event)" /><small v-if="!eligibleProjects.length" class="muted">没有处于实施阶段的可用项目。</small></label></ResourceState></div>
     <h3>变更差异</h3><div v-if="delta.length" class="table-scroll diff-table"><table><thead><tr><th>字段</th><th>生效值</th><th>草稿值</th></tr></thead><tbody><tr v-for="row in delta" :key="row.key"><td>{{ labels[row.key] || row.key }}</td><td>{{ text(row.before) }}</td><td>{{ text(row.after) }}</td></tr></tbody></table></div><p v-else class="muted">当前无属性或关系差异。</p>
     <div class="dialog-actions"><button type="button" class="button" :disabled="busy" @click="submitOpen = false">返回编辑</button><button class="button primary" :disabled="busy || !!conflict || needsRebase || (projectChange && (projects.busy.value || !project))">{{ busy ? '正在提交…' : '确认提交' }}</button></div></form>
   </el-dialog>

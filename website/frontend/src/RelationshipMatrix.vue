@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ArrowLeftRight, Download } from 'lucide-vue-next'
-import type { Asset, Edge, GraphData, Id } from './api'
+import type { Asset, Edge, GraphData } from './api'
+import { assetDetailRoute } from './modelReference'
 import { label, matches } from './ui'
 
 const props = defineProps<GraphData>()
@@ -16,7 +17,7 @@ const rowPage = ref(0), colPage = ref(0), pageSize = 15
 const detail = ref<{ row: Asset; col: Asset }>()
 const dimensions = computed(() => reversed.value ? [...presets[preset.value]].reverse() : presets[preset.value])
 const types = computed(() => [...new Set(props.edges.map(edge => edge.type))].sort())
-const destination = (id: Id) => ({ path: '/modeling', query: { asset: String(id) } })
+const destination = (asset: Asset) => assetDetailRoute(asset)
 const match = (node: Asset, query: string) => matches([node.name, node.code, label(node.type), label(node.domain)], query)
 function axis(key: string, query: string) {
   return props.nodes.filter(node => (key === 'PROCESS' || key === 'CAPABILITY' || key === 'ENTITY'
@@ -111,8 +112,8 @@ function download() {
     <template v-if="mode !== 'isolated'">
       <select v-model="preset" aria-label="分析维度" @change="reset"><option v-for="(pair, i) in presets" :key="i" :value="i">{{ pair.map(label).join(' × ') }}</option></select>
       <button class="button" @click="swap"><ArrowLeftRight :size="15" />交换行列</button>
-      <input v-model="rowQuery" type="search" :aria-label="`行筛选 ${label(dimensions[0])}`" :placeholder="`行 · ${label(dimensions[0])}名称或编码`">
-      <input v-model="colQuery" type="search" :aria-label="`列筛选 ${label(dimensions[1])}`" :placeholder="`列 · ${label(dimensions[1])}名称或编码`">
+      <input v-model="rowQuery" type="search" :aria-label="`行筛选 ${label(dimensions[0])}`" :placeholder="'行名称或编码'">
+      <input v-model="colQuery" type="search" :aria-label="`列筛选 ${label(dimensions[1])}`" :placeholder="'列名称或编码'">
       <select v-model="relation" aria-label="关系类型"><option value="">全部关系类型</option><option v-for="type in types" :key="type" :value="type">{{ label(type) }}</option></select>
       <select v-model="direction" aria-label="关系方向"><option value="both">双向</option><option value="out">行 → 列</option><option value="in">行 ← 列</option></select>
     </template>
@@ -122,18 +123,18 @@ function download() {
   <p v-if="tooLarge" class="padded inline-error">矩阵较大，请缩小筛选范围后导出。</p>
   <template v-if="mode === 'matrix'">
     <div v-if="detail" class="filters-row detail" role="status">
-      <RouterLink class="link" :to="destination(detail.row.id)">{{ detail.row.name }}</RouterLink>
+      <RouterLink class="link" :to="destination(detail.row)">{{ detail.row.name }}</RouterLink>
       <span v-for="edge in links(detail.row, detail.col)" :key="edge.id">{{ describe(detail.row, edge) }}</span>
       <span v-if="!links(detail.row, detail.col).length">筛选范围内无直接关系</span>
-      <RouterLink class="link" :to="destination(detail.col.id)">{{ detail.col.name }}</RouterLink>
+      <RouterLink class="link" :to="destination(detail.col)">{{ detail.col.name }}</RouterLink>
       <button class="link" @click="detail = undefined">关闭</button>
     </div>
     <div v-if="rows.length && cols.length" class="table-scroll grid-scroll">
       <table><thead><tr><th>{{ label(dimensions[0]) }} / {{ label(dimensions[1]) }}</th>
-        <th v-for="col in slicePage(cols, colPage)" :key="col.id"><RouterLink class="link" :to="destination(col.id)">{{ col.name }}</RouterLink><small>{{ col.code }}</small></th>
+        <th v-for="col in slicePage(cols, colPage)" :key="col.id"><RouterLink class="link" :to="destination(col)">{{ col.name }}</RouterLink><small>{{ col.code }}</small></th>
       </tr></thead><tbody>
         <tr v-for="row in slicePage(rows, rowPage)" :key="row.id">
-          <th scope="row"><RouterLink class="link" :to="destination(row.id)">{{ row.name }}</RouterLink><small>{{ row.code }}</small></th>
+          <th scope="row"><RouterLink class="link" :to="destination(row)">{{ row.name }}</RouterLink><small>{{ row.code }}</small></th>
           <td v-for="col in slicePage(cols, colPage)" :key="col.id">
             <button class="cell" :class="{ linked: links(row,col).length }" :aria-label="`${row.name} 与 ${col.name} 的关系`" @click="detail = {row, col}">
               {{ links(row,col).map(edge => describe(row,edge)).join(' · ') || '—' }}
@@ -148,7 +149,7 @@ function download() {
     <p class="padded muted">{{ mode === 'isolated' ? '在全图中没有任何可见入边或出边的资产，独立于矩阵筛选。' : '当前行列、类型和方向筛选下，未与对侧资产建立直接关系。' }}</p>
     <div class="table-scroll"><table><thead><tr><th>资产</th><th>架构域</th><th>类型</th><th>分析结果</th></tr></thead><tbody>
       <tr v-for="item in slicePage(issues, rowPage)" :key="item.node.id">
-        <td><RouterLink class="link" :to="destination(item.node.id)">{{ item.node.name }}</RouterLink><small>{{ item.node.code }}</small></td>
+        <td><RouterLink class="link" :to="destination(item.node)">{{ item.node.name }}</RouterLink><small>{{ item.node.code }}</small></td>
         <td>{{ label(item.node.domain) }}</td><td>{{ label(item.node.type) }}</td><td>{{ item.other ? `${item.side} · 缺少${label(item.other)}关联` : '全图孤立' }}</td>
       </tr>
       <tr v-if="!issues.length"><td colspan="4">当前范围未发现此类资产。</td></tr>

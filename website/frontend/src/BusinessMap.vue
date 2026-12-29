@@ -879,7 +879,7 @@ defineExpose({
         </section>
         <section class="panel">
           <div class="filter">
-            <input v-model="filter" type="search" placeholder="筛选名称、编码、属性" aria-label="筛选表格" /><span
+            <input v-model="filter" type="search" placeholder="筛选名称或编码" aria-label="筛选表格" /><span
               >{{ list.length }} 项</span
             >
           </div>

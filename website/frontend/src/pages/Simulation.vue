@@ -540,7 +540,7 @@ function exportSnapshot(r: Run) {
       </div>
       <form v-if="canRun" class="padded form-grid" @submit.prevent="start">
         <label class="field"
-          >改造需求<input v-model="requirement" required maxlength="120" placeholder="同一需求使用相同名称或编号"
+          >改造需求<input v-model="requirement" required maxlength="120" placeholder="需求名称或编号"
         /></label>
         <label class="field"
           >遍历深度（0 为全部，最多 1000 项影响）<input v-model.number="depth" required type="number" min="0" max="10"
@@ -635,7 +635,7 @@ function exportSnapshot(r: Run) {
         <h2>{{ tab === 832 ? '参数历史' : tab === 847 ? '选择同一需求的方案' : '推演台账' }} · {{ visible.length }}</h2>
       </div>
       <div class="controls">
-        <input v-model="search" type="search" aria-label="检索推演" placeholder="资产、需求、方案、工单或基线" />
+        <input v-model="search" type="search" aria-label="检索推演" placeholder="搜索资产或需求" />
         <select v-model="kind" aria-label="改造类型">
           <option value="">全部改造类型</option>
           <option v-for="v in types" :key="v">{{ v }}</option>
@@ -819,7 +819,7 @@ function exportSnapshot(r: Run) {
             </select></label
           >
           <label class="field span-all"
-            >对比结论<textarea v-model="reason" required maxlength="500" placeholder="说明风险和业务干扰的取舍" />
+            >对比结论<textarea v-model="reason" required maxlength="500" placeholder="风险与业务取舍" />
           </label>
           <div class="dialog-actions span-all">
             <button class="button primary" :disabled="busy || !chosen || !tickets.length">保存结论并绑定工单</button>
@@ -853,7 +853,7 @@ function exportSnapshot(r: Run) {
         >
         <template v-if="editor && !report.caseId && (acceptance || binding(report)?.status === 'RELEASED')">
           <label class="field"
-            >实施凭据及复盘<textarea v-model="evidence" maxlength="1500" placeholder="确认全部目标已实施，填写验收记录引用和处置经验" />
+            >实施凭据及复盘<textarea v-model="evidence" maxlength="1500" placeholder="验收记录引用和处置经验" />
           </label>
           <button
             class="button"

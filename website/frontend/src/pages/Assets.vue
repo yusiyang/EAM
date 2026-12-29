@@ -110,7 +110,7 @@ async function restore(row: VersionRow) {
       <div class="panel-heading"><div><h2>{{ domainLabels[domain] }}台账</h2><p v-if="!business">{{ hints[domain] }}</p><p v-else>仅显示当前已生效资产</p></div><RouterLink :to="{ path: '/modeling', query: { domain } }" class="button"><Network :size="16" />查看拓扑</RouterLink></div>
       <div v-if="business" class="type-filter" aria-label="业务分类"><button :aria-pressed="!type" @click="type = ''; level = ''">全部</button><button v-for="value in bizTypes" :key="value" :aria-pressed="type === value" @click="type = value; level = ''">{{ label(value) }}</button></div>
       <div class="filter">
-        <div class="search"><Search :size="16" /><input v-model="search" aria-label="搜索资产" placeholder="搜索资产编码、名称或责任人"></div>
+        <div class="search"><Search :size="16" /><input v-model="search" aria-label="搜索资产" placeholder="搜索名称或编号"></div>
         <select v-if="types.length" v-model="type" aria-label="资产类型" @change="level = ''"><option value="">全部类型</option><option v-for="value in types" :key="value" :value="value">{{ label(value) }}</option></select>
         <select v-if="type === 'PROCESS' || type === 'CAPABILITY'" v-model="level" aria-label="模型层级"><option value="">全部层级</option><option v-for="value in ['L1', 'L2', 'L3', 'L4']" :key="value">{{ value }}</option></select>
         <select v-model="status" aria-label="资产状态"><option value="">全部状态</option><option v-for="value in statusOptions" :key="value" :value="value">{{ label(value) }}</option></select>

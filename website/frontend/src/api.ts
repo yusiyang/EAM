@@ -24,7 +24,8 @@ export async function loadGraph(query: string, options: { refresh?: boolean; sig
   }
   return graph
 }
-export interface Draft extends Data { id: Id; assetId?: Id; revision: number; domain: Domain; type: string; code: string; name: string; attributes: Data; status: string; relations?: Edge[] }
+export interface DraftRelation extends Edge { relationKey?: string | null; sourceRelationId?: string | null; name?: string | null; rawType?: string | null; metadataJson?: string | null }
+export interface Draft extends Data { id: Id; assetId?: Id; revision: number; domain: Domain; type: string; code: string; name: string; attributes: Data; status: string; baseVersion?: number | null; relations?: DraftRelation[] }
 export interface RecordRow extends Data { id: Id; code?: string; name?: string; status?: string; description?: string; data?: Data; revision?: number; updatedAt?: string }
 export interface Overview { assetCount: number; pendingCount: number; baselineCount: number; riskCount: number; counts?: Data; recent?: RecordRow[]; asOf?: string }
 
@@ -169,6 +170,38 @@ export async function uploadImport(files: File[], fields: Record<string, string>
     throw new ApiError(response.status, payload, message)
   }
   return await response.json() as Data
+}
+export interface AttachmentInfo { id: string; fileName: string; mediaType: string; sizeBytes: number; sha256?: string; createdAt?: string }
+/** 上传模型编辑所需的外部源图/附件（服务端限制 5MB，PNG/JPG/JPEG/PDF）。 */
+export async function uploadAttachment(file: File, timeout = 120000) {
+  const form = new FormData()
+  form.append('file', file, file.name)
+  const headers = new Headers({ Accept: 'application/json' })
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  let response: Response
+  try {
+    response = await fetch(`${BASE}/attachments`, { method: 'POST', headers, body: form, signal: AbortSignal.timeout(timeout) })
+  } catch {
+    throw new Error('附件上传超时或网络不可用，请重试。')
+  }
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({})) as Data
+    const message = typeof payload.message === 'string' ? payload.message : `附件上传失败（${response.status}）`
+    throw new ApiError(response.status, payload, message)
+  }
+  return await response.json() as AttachmentInfo
+}
+export async function fetchAttachmentBlob(id: string, timeout = 60000) {
+  const headers = new Headers({ Accept: '*/*' })
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  let response: Response
+  try {
+    response = await fetch(`${BASE}/attachments/${encodeURIComponent(id)}/download`, { headers, signal: AbortSignal.timeout(timeout) })
+  } catch {
+    throw new Error('附件读取超时或网络不可用，请重试。')
+  }
+  if (!response.ok) throw new Error(response.status === 404 ? '附件不存在或当前账号无权访问。' : `附件读取失败（${response.status}）。`)
+  return await response.blob()
 }
 export async function downloadAuthorized(path: string, name: string) {
   const headers = new Headers({ Accept: '*/*' })

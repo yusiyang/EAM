@@ -32,6 +32,7 @@ import {
   X,
 } from 'lucide-vue-next'
 import { ApiError, api, download, errorText, sameId, segment, type Asset, type Data } from './api'
+import AttachmentImage from './AttachmentImage.vue'
 import { businessTarget, draft } from './businessModel'
 import {
   fetchDomainWorkspace,
@@ -48,10 +49,14 @@ import { DOMAIN_THEMES, UNASSIGNED_DOMAIN_THEME, domainThemeByName, domainThemeN
 import BpmnEditor from './BpmnEditor.vue'
 import FieldEditor from './FieldEditor.vue'
 import ModelBar from './ModelBar.vue'
+import ModelEditDrawer from './ModelEditDrawer.vue'
 import ModelPdsList, { type PdsListRow } from './ModelPdsList.vue'
 import ModelSearchWindow from './ModelSearchWindow.vue'
 import ModelSelect from './ModelSelect.vue'
 import ModelRowPreview from './ModelRowPreview.vue'
+import ModelReferenceValue from './ModelReferenceValue.vue'
+import ModelStandbyDrawer from './ModelStandbyDrawer.vue'
+import { variantOfAsset, type ManualModel, type ProcessVariant } from './manualEdit'
 import { PDS_SEARCH_FIELDS, matchesModelSearch, type SearchCondition } from './modelSearch'
 import ProcessFlowViewer from './ProcessFlowViewer.vue'
 import SourceImagePreview from './SourceImagePreview.vue'
@@ -694,6 +699,9 @@ async function locateAsset(assetId: string) {
     if (asset.type === 'PROCESS') {
       const level = levelOf(asset)
       if (level === 'L2' || level === 'L3' || level === 'L4') {
+        previewOpen.value = false
+        locateError.value = ''
+        domainPage.value = 'directory'
         syncQuery({ scenario: topic, process: String(asset.id), view: viewParam.value })
       } else {
         syncQuery({ scenario: topic, view: viewParam.value })
@@ -951,6 +959,7 @@ const splitDomainValues = (value?: string) => Array.from(new Set(String(value ||
 const currentDomainRoles = computed(() => splitDomainValues(currentDomain.value?.executiveRole))
 const currentDomainSystems = computed(() => splitDomainValues(currentDomain.value?.systems))
 const currentDomainDepartments = computed(() => splitDomainValues(currentDomain.value?.departments))
+const domainRoleByName = computed(() => new Map((detail.value?.roles || []).map((role) => [role.name, role])))
 const scenarioOrder = computed(() => detail.value?.order || scenarios.value.find((item) => item.topic === scenarioParam.value)?.order || '')
 const activeScenarioSummary = computed(() => scenarios.value.find((item) => item.topic === scenarioParam.value) || null)
 
@@ -2187,6 +2196,45 @@ type PreviewState = PreviewAssetState | PreviewNodeState
 const preview = ref<PreviewState | null>(null)
 const previewSeq = ref(0)
 const editingId = ref('')
+const manualOpen = ref(false)
+const manualModel = ref<ManualModel>('PROCESS')
+const manualAsset = ref<Asset | undefined>()
+const manualVariant = ref<ProcessVariant | undefined>()
+const manualTopic = ref('')
+const manualParentId = ref('')
+const standbyOpen = ref(false)
+
+function openManualCreate(model: ManualModel, variant?: ProcessVariant, topic = '', parentId = '') {
+  if (!canEdit.value) return
+  manualModel.value = model
+  manualAsset.value = undefined
+  manualVariant.value = variant
+  manualTopic.value = topic
+  manualParentId.value = parentId
+  manualOpen.value = true
+}
+
+function createProcessNode() {
+  openManualCreate('PROCESS', 'VALUE_STREAM', inWorkbench.value ? scenarioTitle.value : '')
+}
+
+function createValueStream() {
+  openManualCreate('PROCESS', 'VALUE_STREAM', scenarioTitle.value)
+}
+
+function createActivity() {
+  if (!selectedAsset.value) return
+  openManualCreate('PROCESS', 'ACTIVITY', scenarioTitle.value, String(selectedAsset.value.id))
+}
+
+function createTask() {
+  if (!selectedActivity.value) return
+  openManualCreate('PROCESS', 'TASK', scenarioTitle.value, String(selectedActivity.value.id))
+}
+
+function createBusinessRole() {
+  openManualCreate('BUSINESS_ROLE', undefined, scenarioTitle.value || currentDomain.value?.name || '')
+}
 
 function openPreview(state: PreviewState) {
   preview.value = state
@@ -2469,9 +2517,13 @@ async function editAsset(asset: Asset) {
     const full = await loadFull(asset, false)
     const latest = full
     if (!latest) throw new Error(fullError.value || '无法读取流程资产最新版本。')
-    const created = await draft('PROCESS', latest.code, latest.name, latest.attributes || {}, latest)
+    manualModel.value = 'PROCESS'
+    manualAsset.value = latest
+    manualVariant.value = variantOfAsset(latest)
+    manualTopic.value = String(latest.attributes?.topic || latest.attributes?.domainName || scenarioTitle.value || '')
+    manualParentId.value = ''
+    manualOpen.value = true
     previewOpen.value = false
-    await router.push({ path: '/modeling', query: { draft: String(created.id) } })
   } catch (error) {
     editError.value = errorText(error)
   } finally {
@@ -2495,12 +2547,7 @@ const domainFieldList = assetFields('BUSINESS', 'DOMAIN')
 
 function openDomainDialog() {
   if (!canEdit.value) return
-  domainCode.value = ''
-  domainName.value = ''
-  domainForm.value = {}
-  domainError.value = ''
-  domainBusy.value = false
-  domainOpen.value = true
+  openManualCreate('DOMAIN')
 }
 
 async function createDomain() {
@@ -2567,7 +2614,12 @@ async function openEditDomain(domain?: DomainRecord) {
   domainToolError.value = ''
   try {
     const asset = await fullDomainAsset(domain)
-    await runDomainTools((tools) => tools.editBusinessObject(asset))
+    manualModel.value = 'DOMAIN'
+    manualAsset.value = asset
+    manualVariant.value = undefined
+    manualTopic.value = ''
+    manualParentId.value = ''
+    manualOpen.value = true
   } catch (failure) { domainToolError.value = errorText(failure) }
   finally { domainToolBusy.value = false }
 }
@@ -2642,7 +2694,10 @@ async function openRetireDomain(domain?: DomainRecord) {
             </template>
             <template #actions>
               <button v-if="canEdit" type="button" class="button primary" @click="openDomainDialog"><Plus :size="14" aria-hidden="true" />新增领域</button>
+              <button v-if="canEdit" type="button" class="button" @click="createProcessNode"><Plus :size="14" aria-hidden="true" />新增流程资产</button>
+              <button v-if="canEdit" type="button" class="button" @click="createBusinessRole"><Users :size="14" aria-hidden="true" />新增业务角色</button>
               <button v-if="canEdit" type="button" class="button" @click="createDomainFromTemplate">从模板新建</button>
+              <button v-if="canEdit" type="button" class="button" @click="standbyOpen = true">备用与待发布</button>
               <RouterLink v-if="canEdit" class="button" to="/imports">导入清单</RouterLink>
             </template>
           </ModelBar>
@@ -2663,7 +2718,7 @@ async function openRetireDomain(domain?: DomainRecord) {
               :selected-id="overviewThemeSelectedId"
               :meta="overviewDirMeta"
               empty-text="当前基线暂无领域流程。"
-              search-placeholder="查找主题域、领域或编码"
+              search-placeholder="搜索领域或编码"
               :context-menu="false"
               @select="selectOverviewDomain"
             />
@@ -2683,7 +2738,7 @@ async function openRetireDomain(domain?: DomainRecord) {
             </section>
           </template>
           <template v-else>
-          <ModelSearchWindow v-model="overviewQuery" v-model:conditions="searchConditions" :fields="PDS_SEARCH_FIELDS" placeholder="日常检索：领域名称、主题域、编号或PDS" />
+          <ModelSearchWindow v-model="overviewQuery" v-model:conditions="searchConditions" :fields="PDS_SEARCH_FIELDS" placeholder="搜索名称或编号" />
           <div class="panel pm-toolbar">
             <ModelSelect v-model="overviewTypeFilter" class="model-filter-select" :options="overviewTypeFilterOptions" aria-label="按主题域筛选" />
             <div class="pm-filter-chips" role="group" aria-label="按源图覆盖筛选领域">
@@ -2831,6 +2886,12 @@ async function openRetireDomain(domain?: DomainRecord) {
               <button v-if="canEdit" type="button" class="link" :disabled="domainToolBusy" @click="openEditDomain(currentDomain)">
                 <Pencil :size="12" aria-hidden="true" />编辑领域
               </button>
+              <button v-if="canEdit" type="button" class="link" @click="createValueStream">
+                <Plus :size="12" aria-hidden="true" />新增价值流
+              </button>
+              <button v-if="canEdit" type="button" class="link" @click="createBusinessRole">
+                <Users :size="12" aria-hidden="true" />新增角色
+              </button>
               <button v-if="canEdit" type="button" class="link pm-domain-retire" :disabled="domainToolBusy" @click="openRetireDomain(currentDomain)">申请退役</button>
             </div>
           </header>
@@ -2853,17 +2914,32 @@ async function openRetireDomain(domain?: DomainRecord) {
             <div class="pm-domain-extra-row is-three">
               <div>
                 <span>执行角色</span>
-                <div v-if="currentDomainRoles.length" class="pm-domain-tags"><i v-for="name in currentDomainRoles" :key="name">{{ name }}</i></div>
+                <div v-if="currentDomainRoles.length" class="pm-domain-tags">
+                  <i v-for="name in currentDomainRoles" :key="name">
+                    <button
+                      v-if="domainRoleByName.has(name)"
+                      type="button"
+                      class="pm-domain-role-link"
+                      :title="`查看业务角色：${name}`"
+                      @click="openAssetPreview(domainRoleByName.get(name)!)"
+                    >{{ name }}</button>
+                    <template v-else>{{ name }}</template>
+                  </i>
+                </div>
                 <p v-else>—</p>
               </div>
               <div>
                 <span>相关部门</span>
-                <div v-if="currentDomainDepartments.length" class="pm-domain-tags"><i v-for="name in currentDomainDepartments" :key="name">{{ name }}</i></div>
+                <div v-if="currentDomainDepartments.length" class="pm-domain-tags">
+                  <i v-for="name in currentDomainDepartments" :key="name"><ModelReferenceValue field-key="departments" :value="name" /></i>
+                </div>
                 <p v-else>—</p>
               </div>
               <div>
                 <span>关联系统</span>
-                <div v-if="currentDomainSystems.length" class="pm-domain-tags is-soft"><i v-for="name in currentDomainSystems" :key="name">{{ name }}</i></div>
+                <div v-if="currentDomainSystems.length" class="pm-domain-tags is-soft">
+                  <i v-for="name in currentDomainSystems" :key="name"><ModelReferenceValue field-key="systems" :value="name" /></i>
+                </div>
                 <p v-else>—</p>
               </div>
             </div>
@@ -3003,7 +3079,7 @@ async function openRetireDomain(domain?: DomainRecord) {
             <div class="pm-list-tools">
               <label class="search pm-list-search">
                 <Search :size="15" />
-              <input v-model="listQuery" type="search" placeholder="搜索名称、编码、序号、角色、价值流或说明" aria-label="搜索流程清单" />
+              <input v-model="listQuery" type="search" placeholder="搜索名称、编号或角色" aria-label="搜索流程清单" />
               </label>
               <div class="segmented pm-list-types" role="group" aria-label="按类型筛选">
                 <button type="button" :aria-pressed="listType === 'all'" @click="listType = 'all'">全部</button>
@@ -3087,7 +3163,7 @@ async function openRetireDomain(domain?: DomainRecord) {
               :historical="true"
               :meta="dirMeta"
               empty-text="当前领域暂无流程节点。"
-              search-placeholder="查找价值流、活动或任务"
+              search-placeholder="搜索价值流或活动"
               @select="onTreeSelect"
               @locate="onTreeSelect"
               @open-detail="onTreeOpenDetail"
@@ -3108,7 +3184,10 @@ async function openRetireDomain(domain?: DomainRecord) {
                       <h3>{{ selectedAsset.name }}</h3>
                       <span v-if="selectedAsset.attributes.orderNo" class="pm-chip">{{ selectedAsset.attributes.orderNo }}</span>
                       <button v-if="canEdit" type="button" class="button pm-edit-btn" :disabled="isEditing(selectedAsset)" @click="editAsset(selectedAsset)">
-                        <Pencil :size="14" />{{ isEditing(selectedAsset) ? '正在创建草稿…' : '编辑价值流' }}
+                        <Pencil :size="14" />{{ isEditing(selectedAsset) ? '正在打开编辑窗口…' : '编辑价值流' }}
+                      </button>
+                      <button v-if="canEdit" type="button" class="button pm-edit-btn" @click="createActivity">
+                        <Plus :size="14" />新增活动
                       </button>
                     </div>
                     <p class="pm-code-line">
@@ -3123,7 +3202,7 @@ async function openRetireDomain(domain?: DomainRecord) {
                       <dl v-if="selectedFields.primary.length" class="pm-def-grid">
                         <div v-for="row in selectedFields.primary" :key="row.key" class="pm-def-row">
                           <dt>{{ row.label }}</dt>
-                          <dd>{{ row.value }}</dd>
+                          <dd><ModelReferenceValue :field-key="row.key" :value="row.value" :topic="scenarioTitle" /></dd>
                         </div>
                       </dl>
                       <p v-else class="pm-muted-note">该价值流暂未维护定义、目的与范围等属性。</p>
@@ -3132,7 +3211,7 @@ async function openRetireDomain(domain?: DomainRecord) {
                         <dl class="pm-def-grid">
                           <div v-for="row in selectedFields.extra" :key="row.key" class="pm-def-row">
                             <dt>{{ row.label }}</dt>
-                            <dd>{{ row.value }}</dd>
+                            <dd><ModelReferenceValue :field-key="row.key" :value="row.value" :topic="scenarioTitle" /></dd>
                           </div>
                         </dl>
                       </details>
@@ -3208,7 +3287,10 @@ async function openRetireDomain(domain?: DomainRecord) {
                       </span>
                       <span v-if="selectedActivity.attributes.hasModelDiagram" class="pm-quality is-info">含模型图</span>
                       <button v-if="canEdit" type="button" class="button pm-edit-btn" :disabled="isEditing(selectedActivity)" @click="editAsset(selectedActivity)">
-                        <Pencil :size="14" />{{ isEditing(selectedActivity) ? '正在创建草稿…' : '编辑活动' }}
+                        <Pencil :size="14" />{{ isEditing(selectedActivity) ? '正在打开编辑窗口…' : '编辑活动' }}
+                      </button>
+                      <button v-if="canEdit" type="button" class="button pm-edit-btn" @click="createTask">
+                        <Plus :size="14" />新增任务
                       </button>
                     </div>
                     <p class="pm-code-line">
@@ -3282,6 +3364,17 @@ async function openRetireDomain(domain?: DomainRecord) {
                               </ul>
                             </section>
                           </div>
+                        </div>
+                        <div v-if="selectedActivity.attributes.sourceImageAttachmentId" class="pm-uploaded-source">
+                          <p class="pm-local-source-note">
+                            <Info :size="14" aria-hidden="true" />
+                            <span>已上传源泳道图（正式附件）：{{ selectedActivity.attributes.sourceImageFileName || '源泳道图' }}</span>
+                            <button type="button" class="link" @click="editAsset(selectedActivity)">替换或移除</button>
+                          </p>
+                          <AttachmentImage
+                            :attachment-id="String(selectedActivity.attributes.sourceImageAttachmentId)"
+                            :alt="String(selectedActivity.attributes.sourceImageFileName || selectedActivity.name)"
+                          />
                         </div>
                         <SourceImagePreview
                           v-if="selectedSupplementImage"
@@ -3370,7 +3463,7 @@ async function openRetireDomain(domain?: DomainRecord) {
                         <dl v-if="selectedFields.primary.length" class="pm-def-grid">
                           <div v-for="row in selectedFields.primary" :key="row.key" class="pm-def-row">
                             <dt>{{ row.label }}</dt>
-                            <dd>{{ row.value }}</dd>
+                            <dd><ModelReferenceValue :field-key="row.key" :value="row.value" :topic="scenarioTitle" /></dd>
                           </div>
                         </dl>
                         <p v-else class="pm-muted-note">该活动暂未维护属性字段。</p>
@@ -3379,7 +3472,7 @@ async function openRetireDomain(domain?: DomainRecord) {
                           <dl class="pm-def-grid">
                             <div v-for="row in selectedFields.extra" :key="row.key" class="pm-def-row">
                               <dt>{{ row.label }}</dt>
-                              <dd>{{ row.value }}</dd>
+                              <dd><ModelReferenceValue :field-key="row.key" :value="row.value" :topic="scenarioTitle" /></dd>
                             </div>
                           </dl>
                         </details>
@@ -3390,7 +3483,7 @@ async function openRetireDomain(domain?: DomainRecord) {
                         <template v-if="selectedActivityTasks.length">
                           <label class="search pm-task-search">
                             <Search :size="14" />
-                            <input v-model="taskFilter" type="search" placeholder="筛选任务：名称、序号、角色或操作方式" aria-label="筛选关联 L4 任务" />
+                            <input v-model="taskFilter" type="search" placeholder="筛选任务" aria-label="筛选关联 L4 任务" />
                           </label>
                           <ul v-if="filteredActivityTasks.length" class="pm-task-list">
                             <li v-for="task in filteredActivityTasks" :key="task.id">
@@ -3432,7 +3525,7 @@ async function openRetireDomain(domain?: DomainRecord) {
                         <Workflow :size="14" />查看所属活动泳道图
                       </button>
                       <button v-if="canEdit" type="button" class="button pm-edit-btn" :disabled="isEditing(selectedTask)" @click="editAsset(selectedTask)">
-                        <Pencil :size="14" />{{ isEditing(selectedTask) ? '正在创建草稿…' : '编辑任务' }}
+                        <Pencil :size="14" />{{ isEditing(selectedTask) ? '正在打开编辑窗口…' : '编辑任务' }}
                       </button>
                     </div>
                     <p class="pm-code-line">
@@ -3452,7 +3545,7 @@ async function openRetireDomain(domain?: DomainRecord) {
                       <dl v-if="selectedFields.primary.length" class="pm-def-grid">
                         <div v-for="row in selectedFields.primary" :key="row.key" class="pm-def-row">
                           <dt>{{ row.label }}</dt>
-                          <dd>{{ row.value }}</dd>
+                          <dd><ModelReferenceValue :field-key="row.key" :value="row.value" :topic="scenarioTitle" /></dd>
                         </div>
                       </dl>
                       <p v-else class="pm-muted-note">该任务暂未维护任务目的、参与角色等属性。</p>
@@ -3466,7 +3559,7 @@ async function openRetireDomain(domain?: DomainRecord) {
                         <dl class="pm-def-grid">
                           <div v-for="row in selectedFields.extra" :key="row.key" class="pm-def-row">
                             <dt>{{ row.label }}</dt>
-                            <dd>{{ row.value }}</dd>
+                            <dd><ModelReferenceValue :field-key="row.key" :value="row.value" :topic="scenarioTitle" /></dd>
                           </div>
                         </dl>
                       </details>
@@ -3631,7 +3724,7 @@ async function openRetireDomain(domain?: DomainRecord) {
                   </div>
                   <small>{{ [preview.task.attributes.orderNo ? `序号 ${preview.task.attributes.orderNo}` : '', preview.task.code].filter(Boolean).join(' · ') }}</small>
                   <dl v-if="preview.taskSummary.length" class="pp-summary pp-summary-compact">
-                    <div v-for="row in preview.taskSummary" :key="row.key"><dt>{{ row.label }}</dt><dd>{{ row.value }}</dd></div>
+                    <div v-for="row in preview.taskSummary" :key="row.key"><dt>{{ row.label }}</dt><dd><ModelReferenceValue :field-key="row.key" :value="row.value" :topic="scenarioTitle" /></dd></div>
                   </dl>
                 </button>
               </template>
@@ -3671,14 +3764,14 @@ async function openRetireDomain(domain?: DomainRecord) {
             <section class="pp-sec">
               <div class="pp-sec-head"><span class="pp-ico"><Layers :size="14" /></span><h4>关键属性</h4><span v-if="preview.fields.length" class="pp-sec-tag">{{ preview.fields.length }} 项</span></div>
               <dl v-if="preview.fields.length" class="pp-summary">
-                <div v-for="row in preview.fields" :key="row.key"><dt>{{ row.label }}</dt><dd>{{ row.value }}</dd></div>
+                <div v-for="row in preview.fields" :key="row.key"><dt>{{ row.label }}</dt><dd><ModelReferenceValue :field-key="row.key" :value="row.value" :topic="scenarioTitle" /></dd></div>
               </dl>
               <p v-else class="pp-muted">该资产暂无可展示的属性字段。</p>
             </section>
             <section v-if="preview.extra.length" class="pp-sec">
               <div class="pp-sec-head"><span class="pp-ico"><ListTree :size="14" /></span><h4>其他字段</h4><span class="pp-sec-tag">{{ preview.extra.length }} 项</span></div>
               <dl class="pp-summary">
-                <div v-for="row in preview.extra" :key="row.key"><dt>{{ row.label }}</dt><dd>{{ row.value }}</dd></div>
+                <div v-for="row in preview.extra" :key="row.key"><dt>{{ row.label }}</dt><dd><ModelReferenceValue :field-key="row.key" :value="row.value" :topic="scenarioTitle" /></dd></div>
               </dl>
             </section>
           </template>
@@ -3689,7 +3782,7 @@ async function openRetireDomain(domain?: DomainRecord) {
           <div class="pp-foot-actions">
             <button type="button" class="button pp-cancel" @click="closePreview">关闭</button>
             <button v-if="previewEditTarget" type="button" class="button" :disabled="Boolean(editingId)" @click="editFromPreview">
-              <Pencil :size="14" />{{ editingId ? '正在创建草稿…' : previewEditLabel }}
+              <Pencil :size="14" />{{ editingId ? '正在打开编辑窗口…' : previewEditLabel }}
             </button>
             <button v-if="previewGoLabel" type="button" class="button primary pp-go" @click="goFromPreview">
               <ListTree :size="14" />{{ previewGoLabel }}
@@ -3795,7 +3888,7 @@ async function openRetireDomain(domain?: DomainRecord) {
         <div class="pm-domain-actions">
           <button type="button" class="button" :disabled="domainBusy" @click="domainOpen = false">取消</button>
           <button type="button" class="button primary" :disabled="domainBusy || !domainCode.trim() || !domainName.trim()" @click="createDomain">
-            {{ domainBusy ? '正在创建草稿…' : '创建领域草稿' }}
+            {{ domainBusy ? '正在打开编辑窗口…' : '创建领域草稿' }}
           </button>
         </div>
       </template>
@@ -3824,6 +3917,16 @@ async function openRetireDomain(domain?: DomainRecord) {
       :relations="false"
       tools-only
     />
+    <ModelEditDrawer
+      v-model="manualOpen"
+      :model="manualModel"
+      :asset="manualAsset"
+      :variant="manualVariant"
+      :topic="manualTopic"
+      :parent-id="manualParentId"
+      :historical="historical"
+    />
+    <ModelStandbyDrawer v-model="standbyOpen" title="流程模型 · 备用与待发布" :types="['PROCESS', 'DOMAIN', 'BUSINESS_ROLE']" :editor="editor" />
     <ModelRowPreview v-if="previewRow" :row="previewRow" @close="previewRow = null" @go="goOverviewPreview" />
   </div>
 </template>
@@ -6585,6 +6688,9 @@ button.pm-crumb:hover {
   line-height: 1.55;
 }
 .pm-domain-tags.is-soft i { border-color: #e8e4db; background: #fcfaf6; color: #716858; }
+.pm-domain-tags .pm-domain-role-link { padding: 0; border: 0; background: none; color: #365f85; font: inherit; font-size: inherit; line-height: inherit; text-align: left; text-decoration: underline dotted; text-underline-offset: 2px; cursor: pointer; }
+.pm-domain-tags .pm-domain-role-link:hover { color: #9b3d30; }
+.pm-domain-tags .pm-domain-role-link:focus-visible { outline: 2px solid rgba(79, 123, 181, 0.45); outline-offset: 1px; border-radius: 2px; }
 @media (max-width: 900px) {
   .pm-domain-meaning, .pm-domain-extra-row.is-two, .pm-domain-extra-row.is-three { grid-template-columns: minmax(0, 1fr); }
 }
@@ -6759,4 +6865,5 @@ button.pm-crumb:hover {
   padding: 8px 12px;
 }
 .pm-context-state { min-height: 220px; }
+.pm-uploaded-source { display: grid; gap: 8px; margin-bottom: 10px; }
 </style>

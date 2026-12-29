@@ -5,6 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { Bell, Building2, ChevronDown, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Plus, X } from 'lucide-vue-next'
 import { modules, type NavChild, type NavModule } from './navigation'
 import { api, apiBusy, logout, user } from './api'
+import { assetDetailRoute } from './modelReference'
 import logo from './cnpc.png?inline'
 import { recents } from './recents'
 import { domainLabels, roleLabel } from './ui'
@@ -195,7 +196,6 @@ const orgLabel = computed(() => {
   if (!org) return '当前机构'
   return String(org).endsWith('0001') ? '集团总部' : String(org).slice(0, 8)
 })
-const assetLink = (item: { id: string }) => `/modeling?asset=${encodeURIComponent(item.id)}`
 const domainName = (domain: string) => domainLabels[domain as keyof typeof domainLabels] || domain
 
 let pendingAt = 0
@@ -336,7 +336,7 @@ async function signOut() {
 
         <section v-if="recents.length" class="nav-section recent-section">
           <div class="nav-section-head"><span>最近访问</span></div>
-          <RouterLink v-for="item in recents.slice(0, 6)" :key="item.id" :to="assetLink(item)" class="rail-recent" @click="railOpen = false">
+          <RouterLink v-for="item in recents.slice(0, 6)" :key="item.id" :to="assetDetailRoute(item)" class="rail-recent" @click="railOpen = false">
             <span>{{ item.name }}</span><small>{{ domainName(item.domain) }}</small>
           </RouterLink>
         </section>

@@ -173,7 +173,7 @@ function reset() { source.value = ''; failure.value = ''; results.value.clear() 
     <p>仅创建新草稿，跳过错误行，不覆盖正式版本。属性填 JSON 对象，责任人和描述列优先。</p>
     <p class="muted">关系目标须已发布，填写编码或 APPLICATION:APP-01。多条关系按顺序用分号分隔，如 SUPPORTS;CALLS。</p>
     <div class="button-row"><input type="file" accept=".csv,text/csv" aria-label="选择 CSV 文件" :disabled="busy || !!results.size" @change="pick"><button class="button" @click="template">下载模板</button></div>
-    <textarea v-model="source" rows="4" aria-label="CSV 内容" :disabled="busy || !!results.size" placeholder="粘贴带表头的 UTF-8 CSV 或选择文件" @input="failure = ''"></textarea>
+    <textarea v-model="source" rows="4" aria-label="CSV 内容" :disabled="busy || !!results.size" placeholder="粘贴 CSV 或选择文件" @input="failure = ''"></textarea>
     <p v-if="failure || preview.error" role="alert" class="problem">{{ failure || preview.error }}</p>
     <template v-if="preview.rows.length">
       <progress v-if="valid.length" :value="results.size" :max="valid.length" aria-label="已处理行数"/><button class="link" @click="exportLog">下载校验与执行日志</button>

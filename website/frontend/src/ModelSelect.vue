@@ -14,7 +14,9 @@ const props = withDefaults(defineProps<{
   options: ModelSelectOption[]
   placeholder?: string
   disabled?: boolean
-}>(), { modelValue: '', placeholder: '', disabled: false })
+  variant?: 'default' | 'field'
+  invalid?: boolean
+}>(), { modelValue: '', placeholder: '', disabled: false, variant: 'default', invalid: false })
 const emit = defineEmits<{
   'update:modelValue': [value: string | number | boolean]
   change: [value: string | number | boolean]
@@ -33,13 +35,13 @@ const selectedLabel = computed(() => {
 function updatePosition() {
   const rect = triggerRef.value?.getBoundingClientRect()
   if (!rect) return
-  const width = Math.max(rect.width, 160)
+  const width = Math.round(rect.width)
   const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
   const spaceBelow = window.innerHeight - rect.bottom
   const above = spaceBelow < 240 && rect.top > spaceBelow
   menuStyle.value = {
     left: `${left}px`,
-    minWidth: `${Math.round(rect.width)}px`,
+    width: `${width}px`,
     maxHeight: `${Math.max(140, Math.min(320, (above ? rect.top : spaceBelow) - 18))}px`,
     ...(above ? { bottom: `${Math.round(window.innerHeight - rect.top + 6)}px` } : { top: `${Math.round(rect.bottom + 6)}px` }),
   }
@@ -67,32 +69,40 @@ function onDocumentPointerDown(event: PointerEvent) {
   if (hostRef.value?.contains(target) || menuRef.value?.contains(target)) return
   close()
 }
-function onViewportChange() { close() }
+function onViewportChange() {
+  if (open.value) updatePosition()
+}
+function onWindowResize() { close() }
 
 watch(open, (isOpen) => {
   if (isOpen) {
-    window.addEventListener('scroll', onViewportChange, true)
-    window.addEventListener('resize', onViewportChange)
-    void nextTick(() => {
-      const selected = menuRef.value?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]:not(:disabled)')
-      const first = menuRef.value?.querySelector<HTMLElement>('[role="option"]:not(:disabled)')
-      ;(selected || first)?.focus()
-    })
-  } else {
-    window.removeEventListener('scroll', onViewportChange, true)
-    window.removeEventListener('resize', onViewportChange)
+      window.addEventListener('scroll', onViewportChange, true)
+      window.addEventListener('resize', onWindowResize)
+      void nextTick(() => {
+        const selected = menuRef.value?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]:not(:disabled)')
+        const first = menuRef.value?.querySelector<HTMLElement>('[role="option"]:not(:disabled)')
+        ;(selected || first)?.focus({ preventScroll: true })
+      })
+    } else {
+      window.removeEventListener('scroll', onViewportChange, true)
+      window.removeEventListener('resize', onWindowResize)
   }
 })
 onMounted(() => document.addEventListener('pointerdown', onDocumentPointerDown, true))
 onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', onDocumentPointerDown, true)
   window.removeEventListener('scroll', onViewportChange, true)
-  window.removeEventListener('resize', onViewportChange)
+  window.removeEventListener('resize', onWindowResize)
 })
 </script>
 
 <template>
-  <span ref="hostRef" class="model-select-host" :class="{ 'is-open': open, 'is-disabled': disabled }" @keydown.esc.stop="close">
+  <span
+    ref="hostRef"
+    class="model-select-host"
+    :class="{ 'is-open': open, 'is-disabled': disabled, 'is-field': variant === 'field', 'is-invalid': invalid }"
+    @keydown.esc.stop="close"
+  >
     <button
       ref="triggerRef"
       type="button"
@@ -155,6 +165,25 @@ onBeforeUnmount(() => {
 .model-select-chevron.is-open { color: #315d89; transform: rotate(180deg); }
 .model-select-trigger:disabled { cursor: not-allowed; opacity: 0.56; }
 .model-select-host.is-open .model-select-trigger { border-color: #a8c2db !important; box-shadow: 0 0 0 2px rgba(79, 123, 181, 0.1); }
+.model-select-host.is-field { display: flex; width: 100%; }
+.model-select-host.is-field .model-select-trigger {
+  height: 34px;
+  padding: 0 30px 0 10px;
+  border: 1px solid #d8e1eb;
+  border-radius: 8px;
+  background: #fff;
+  color: #22384e;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.4;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+}
+.model-select-host.is-field .model-select-trigger:hover { border-color: #b9cddf; }
+.model-select-host.is-field .model-select-trigger:focus-visible { outline: 0; border-color: #94b4d3; box-shadow: 0 0 0 3px rgba(79, 123, 181, 0.13); }
+.model-select-host.is-field.is-open .model-select-trigger { border-color: #9ebbd8; background: #fbfdff; box-shadow: 0 0 0 3px rgba(79, 123, 181, 0.1); }
+.model-select-host.is-field .model-select-chevron { right: 10px; color: #7b91a7; }
+.model-select-host.is-invalid .model-select-trigger,
+.model-select-host.is-invalid.is-open .model-select-trigger { border-color: #dc9f99 !important; background: #fffafa; box-shadow: 0 0 0 3px rgba(192, 57, 43, 0.09); }
 .model-select-menu {
   position: fixed;
   z-index: 2600;
