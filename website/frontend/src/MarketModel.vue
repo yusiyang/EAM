@@ -61,6 +61,8 @@ import MarketCpcSvg from './MarketCpcSvg.vue'
 import MarketDetail from './MarketDetail.vue'
 import ModelEditDrawer from './ModelEditDrawer.vue'
 import ModelBar from './ModelBar.vue'
+import ModelAddDrawer, { type ModelAddOption } from './ModelAddDrawer.vue'
+import ModelImportDrawer from './ModelImportDrawer.vue'
 import ModelPdsList, { type PdsListRow } from './ModelPdsList.vue'
 import ModelSelect from './ModelSelect.vue'
 import ModelSearchWindow from './ModelSearchWindow.vue'
@@ -452,6 +454,8 @@ const manualParentCode = ref('')
 const manualParentOverride = ref(false)
 const manualMarketClass = ref('')
 const standbyOpen = ref(false)
+const addOpen = ref(false)
+const importOpen = ref(false)
 
 type RelatedLink = { id: string | number; name: string; type: string }
 const extraRelated = shallowRef<RelatedLink[]>([])
@@ -533,6 +537,18 @@ function create(p?: Asset) {
   manualParentOverride.value = false
   manualMarketClass.value = p ? classOf(p) : selected.value ? classOf(selected.value) : props.marketCategory || markets[0]
   manualOpen.value = true
+}
+
+const createOptions: ModelAddOption[] = [
+  { key: 'blank', title: '新增市场', description: '新建市场分类并维护上级分类与业务定义', icon: Plus },
+  { key: 'template', title: '从模板新建', description: '选择已发布模板快速创建', icon: ListTree },
+]
+
+async function chooseCreate(key: string) {
+  addOpen.value = false
+  await nextTick()
+  if (key === 'template') templates.value = true
+  else create()
 }
 function editManual(a: Asset) {
   if (!props.editor || !a || !props.types.includes(a.type)) return
@@ -1786,10 +1802,9 @@ watch(
       <template #actions>
       <template v-if="view === 'tree'">
         <template v-if="editor && (!selected || classOf(selected) !== '未分类')">
-          <button type="button" class="button primary" @click="create()">新增{{ label(kind) }}</button>
-          <button type="button" class="button" @click="templates = true">从模板新建</button>
+          <button type="button" class="button primary" @click="addOpen = true"><Plus :size="14" aria-hidden="true" />新增</button>
           <button type="button" class="button" @click="standbyOpen = true">备用与待发布</button>
-          <RouterLink class="button" to="/imports">导入清单</RouterLink>
+          <button type="button" class="button" @click="importOpen = true">导入清单</button>
         </template>
         <button
           v-if="editor && checked.length"
@@ -1874,7 +1889,7 @@ watch(
           <div v-if="legacy" class="data-note">
             <Info :size="14" aria-hidden="true" />
             <span>当前分类节点缺少「上级」归属关系，已按层级平铺显示；使用含「上级」列的清单模板重新导入即可呈现上下级树。</span>
-            <RouterLink class="link" to="/imports">前往导入</RouterLink>
+            <button type="button" class="link" @click="importOpen = true">前往导入</button>
           </div>
         </template>
       </DirectoryTree>
@@ -1950,10 +1965,6 @@ watch(
       <section class="panel cpc-panel" aria-label="CPC 分层分类树形图">
         <div class="cpc-bar">
           <template v-if="cpcDrawable">
-            <label class="cpc-root-select">
-              <span>分类</span>
-              <ModelSelect :model-value="cpcRootKey" :options="cpcRootOptions" aria-label="选择 CPC 根分类" @change="selectCpcRoot" />
-            </label>
             <label class="search cpc-search">
               <Search :size="15" aria-hidden="true" />
               <input
@@ -2385,6 +2396,8 @@ watch(
     <el-dialog v-model="templates" title="选择已发布模板" width="min(960px,95vw)">
       <BusinessLibrary v-if="templates" :graph="graph" :editor="editor" :scenario="false" :picker="types" />
     </el-dialog>
+    <ModelAddDrawer v-model="addOpen" :options="createOptions" @select="chooseCreate" />
+    <ModelImportDrawer v-model="importOpen" model-label="市场" model-type="MARKET" />
     <ModelEditDrawer
       v-model="manualOpen"
       model="MARKET"
@@ -2477,23 +2490,23 @@ watch(
   overflow: hidden;
 }
 .list-panel-head {
-  padding: 14px 12px 0;
+  padding: 15px 7px 0;
 }
 .list-head {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  padding-bottom: 8px;
-  border-bottom: 1px dashed #e8ebf0;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #edf1f6;
 }
 .list-head h4 {
   margin: 0;
-  font-size: 14px;
-  font-weight: 700;
+  font-size: 16px;
+  font-weight: 600;
   color: #23272e;
   position: relative;
   padding-left: 10px;
-  line-height: 20px;
+  line-height: 22px;
 }
 .list-head h4::before {
   content: '';

@@ -10,6 +10,7 @@ import {
   Layers,
   ListTree,
   Network,
+  Plus,
   Search,
   X,
 } from 'lucide-vue-next'
@@ -30,6 +31,8 @@ import BusinessLibrary from './BusinessLibrary.vue'
 import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import FieldEditor from './FieldEditor.vue'
 import ModelBar from './ModelBar.vue'
+import ModelAddDrawer, { type ModelAddOption } from './ModelAddDrawer.vue'
+import ModelImportDrawer from './ModelImportDrawer.vue'
 import ModelEditDrawer from './ModelEditDrawer.vue'
 import ModelPdsList, { type PdsListRow } from './ModelPdsList.vue'
 import ModelSelect from './ModelSelect.vue'
@@ -995,6 +998,8 @@ const failure = ref('')
 const dialog = ref(false)
 const retire = ref(false)
 const templates = ref(false)
+const addOpen = ref(false)
+const importOpen = ref(false)
 const partial = ref('')
 const manualOpen = ref(false)
 const manualAsset = shallowRef<Asset>()
@@ -1123,6 +1128,18 @@ function create(target?: Asset) {
   manualLine.value = String(defaults.productLine || '')
   manualGroup.value = String(defaults.productGroup || '')
   manualOpen.value = true
+}
+
+const createOptions: ModelAddOption[] = [
+  { key: 'blank', title: '新增基础产品', description: '新建基础产品并维护所属产品线与产品组', icon: Plus },
+  { key: 'template', title: '从模板新建', description: '选择已发布模板快速创建', icon: ListTree },
+]
+
+async function chooseCreate(key: string) {
+  addOpen.value = false
+  await nextTick()
+  if (key === 'template') templates.value = true
+  else create()
 }
 function editManual(a: Asset) {
   if (!canEdit.value || !a || a.type !== 'PRODUCT') return
@@ -1262,10 +1279,9 @@ onBeforeUnmount(() => {
       <template #actions>
       <template v-if="view === 'tree'">
         <template v-if="canEdit">
-          <button type="button" class="button primary" @click="create()">新增基础产品</button>
-          <button type="button" class="button" @click="templates = true">从模板新建</button>
+          <button type="button" class="button primary" @click="addOpen = true"><Plus :size="14" aria-hidden="true" />新增</button>
           <button type="button" class="button" @click="standbyOpen = true">备用与待发布</button>
-          <RouterLink class="button" to="/imports">导入清单</RouterLink>
+          <button type="button" class="button" @click="importOpen = true">导入清单</button>
         </template>
         <button type="button" class="button" :disabled="!exportRows.length" @click="saveJson('产品清单', exportRows)">
           导出筛选清单 · {{ exportRows.length }}
@@ -1455,6 +1471,8 @@ onBeforeUnmount(() => {
     <el-dialog v-model="templates" title="选择已发布模板" width="min(960px,95vw)">
       <BusinessLibrary v-if="templates" :graph="graph" :editor="editor" :scenario="false" :picker="types" />
     </el-dialog>
+    <ModelAddDrawer v-model="addOpen" :options="createOptions" @select="chooseCreate" />
+    <ModelImportDrawer v-model="importOpen" model-label="产品" model-type="PRODUCT" />
     <ModelEditDrawer
       v-model="manualOpen"
       model="PRODUCT"
@@ -1475,9 +1493,6 @@ onBeforeUnmount(() => {
   gap: 12px;
   align-content: start;
   min-width: 0;
-}
-.product-toolbar {
-  align-items: center;
 }
 .product-toolbar .segmented button {
   white-space: nowrap;
@@ -1529,23 +1544,23 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 .list-panel-head {
-  padding: 14px 12px 0;
+  padding: 15px 7px 0;
 }
 .list-head {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  padding-bottom: 8px;
-  border-bottom: 1px dashed #e8ebf0;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #edf1f6;
 }
 .list-head h4 {
   margin: 0;
-  font-size: 14px;
-  font-weight: 700;
+  font-size: 16px;
+  font-weight: 600;
   color: #23272e;
   position: relative;
   padding-left: 10px;
-  line-height: 20px;
+  line-height: 22px;
 }
 .list-head h4::before {
   content: '';

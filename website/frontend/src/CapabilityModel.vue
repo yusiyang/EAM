@@ -12,6 +12,8 @@ import BusinessMap from './BusinessMap.vue'
 import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import CapabilityCpc from './CapabilityCpc.vue'
 import ModelBar from './ModelBar.vue'
+import ModelAddDrawer, { type ModelAddOption } from './ModelAddDrawer.vue'
+import ModelImportDrawer from './ModelImportDrawer.vue'
 import ModelEditDrawer from './ModelEditDrawer.vue'
 import ModelPdsList, { type PdsListRow } from './ModelPdsList.vue'
 import ModelSelect from './ModelSelect.vue'
@@ -37,6 +39,8 @@ const loading = ref(true), error = ref('')
 const manualOpen = ref(false)
 const manualAsset = shallowRef<Asset>()
 const standbyOpen = ref(false)
+const addOpen = ref(false)
+const importOpen = ref(false)
 type CapabilityViewMode = 'overview' | 'directory' | 'requirements'
 const viewMode = ref<CapabilityViewMode>('directory')
 const l1Filter = ref(''), l2Filter = ref('')
@@ -460,6 +464,25 @@ function createCapability() {
   manualOpen.value = true
 }
 function createCapabilityFromTemplate() { void runTools((tools) => tools.openTemplates()) }
+
+const createOptions = computed<ModelAddOption[]>(() => [
+  { key: 'blank', title: '新增能力', description: '新建业务能力并维护责任组件与承载环节', icon: Plus },
+  {
+    key: 'template',
+    title: '从模板新建',
+    description: loading.value ? '正在读取能力数据，请稍候' : capabilities.value.length ? '选择已发布模板快速创建' : '暂无可用于模板新建的能力',
+    icon: ListTree,
+    disabled: loading.value || !capabilities.value.length,
+  },
+])
+
+async function chooseCreate(key: string) {
+  addOpen.value = false
+  await nextTick()
+  if (key === 'template') createCapabilityFromTemplate()
+  else createCapability()
+}
+
 async function fullCapabilityAsset(cap: CapabilityRecord): Promise<Asset> {
   return api<Asset>(`/modeling/assets/${segment(cap.id)}?version=${segment(String(cap.version))}`, { timeout: 60000 })
 }
@@ -746,21 +769,20 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
       </template>
       <template #actions>
         <template v-if="viewMode === 'requirements'">
-          <RouterLink v-if="canEdit" class="button primary" :to="newRequirementLink"><Plus :size="14" aria-hidden="true" />新建高阶需求</RouterLink>
-          <button v-else type="button" class="button primary" disabled><Plus :size="14" aria-hidden="true" />新建高阶需求</button>
+          <RouterLink v-if="canEdit" class="button primary" :to="newRequirementLink"><Plus :size="14" aria-hidden="true" />新增</RouterLink>
+          <button v-else type="button" class="button primary" disabled><Plus :size="14" aria-hidden="true" />新增</button>
+          <button v-if="canEdit" type="button" class="button" @click="importOpen = true"><Upload :size="14" aria-hidden="true" />导入清单</button>
+          <button v-else type="button" class="button" disabled><Upload :size="14" aria-hidden="true" />导入清单</button>
           <button type="button" class="button" @click="requirementViewRef?.exportRequirements()">
             <Download :size="14" aria-hidden="true" />导出需求清单
           </button>
         </template>
         <template v-else>
-          <button type="button" class="button primary" :disabled="!canEdit" @click="createCapability">
-            <Plus :size="14" aria-hidden="true" />新增能力
-          </button>
-          <button type="button" class="button" :disabled="!canEdit" @click="createCapabilityFromTemplate">
-            <ListTree :size="14" aria-hidden="true" />从模板新建
+          <button type="button" class="button primary" :disabled="!canEdit" @click="addOpen = true">
+            <Plus :size="14" aria-hidden="true" />新增
           </button>
           <button v-if="canEdit" type="button" class="button" @click="standbyOpen = true">备用与待发布</button>
-          <RouterLink v-if="canEdit" class="button" to="/imports"><Upload :size="14" aria-hidden="true" />导入清单</RouterLink>
+          <button v-if="canEdit" type="button" class="button" @click="importOpen = true"><Upload :size="14" aria-hidden="true" />导入清单</button>
           <button v-else type="button" class="button" disabled><Upload :size="14" aria-hidden="true" />导入清单</button>
           <button type="button" class="button" @click="exportCapabilities">
             <Download :size="14" aria-hidden="true" />导出清单
@@ -1121,6 +1143,12 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
       tools-only
     />
     <ModelRowPreview v-if="previewRow" :row="previewRow" @close="previewRow = null" @go="goCapabilityPreview" />
+    <ModelAddDrawer v-model="addOpen" :options="createOptions" @select="chooseCreate" />
+    <ModelImportDrawer
+      v-model="importOpen"
+      :model-label="viewMode === 'requirements' ? '高阶需求' : '能力'"
+      :model-type="viewMode === 'requirements' ? 'HIGH_REQUIREMENT' : 'CAPABILITY'"
+    />
     <ModelEditDrawer v-model="manualOpen" model="CAPABILITY" :asset="manualAsset" :historical="historical" />
     <ModelStandbyDrawer v-model="standbyOpen" title="能力模型 · 备用与待发布" :types="['CAPABILITY']" :editor="editor" />
   </div>
@@ -1219,9 +1247,9 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
 .cp-map-group-note { color: #8b9caf; font-size: 9.5px; line-height: 1.35; }
 .cp-map-group-note.is-todo { color: #aa7535; }
 .cp-list { overflow: hidden; }
-.cp-list-head { padding: 15px 17px 10px; }
+.cp-list-head { padding: 15px 17px 11px; border-bottom: 1px solid #edf1f6; }
 .cp-list-head > div { display: flex; align-items: baseline; gap: 8px; }
-.cp-list-head h2 { margin: 0; color: #20364c; font-size: 16px; }
+.cp-list-head h2 { margin: 0; color: #20364c; font-size: 16px; font-weight: 600; line-height: 1.4; }
 .cp-list-head span { color: #8a99aa; font-size: 11.5px; }
 .cp-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 0 16px 12px; border-bottom: 1px solid #edf1f6; }
 .cp-domain-filter { display: inline-flex; align-items: center; gap: 5px; flex: none; color: #7a8da1; font-size: 11.5px; white-space: nowrap; }

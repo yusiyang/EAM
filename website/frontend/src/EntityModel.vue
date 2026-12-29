@@ -8,6 +8,8 @@ import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import EntityErSource from './EntityErSource.vue'
 import { domainErTarget, domainForErTopic } from './domainEr'
 import ModelBar from './ModelBar.vue'
+import ModelAddDrawer, { type ModelAddOption } from './ModelAddDrawer.vue'
+import ModelImportDrawer from './ModelImportDrawer.vue'
 import ModelEditDrawer from './ModelEditDrawer.vue'
 import ModelPdsList, { type PdsListRow } from './ModelPdsList.vue'
 import ModelSelect from './ModelSelect.vue'
@@ -43,6 +45,8 @@ const UNASSIGNED_SUBJECT = '未归属'
 const manualOpen = ref(false)
 const manualAsset = shallowRef<Asset>()
 const standbyOpen = ref(false)
+const addOpen = ref(false)
+const importOpen = ref(false)
 const UNASSIGNED_DOMAIN_KEY = '__unassigned_entity_domain__'
 type EntityDirectoryMode = 'data' | 'business'
 const SUBJECT_COLORS: Record<string, string> = {
@@ -849,6 +853,24 @@ function createEntity() {
 function createEntityFromTemplate() {
   void runTools((tools) => tools.openTemplates())
 }
+
+const createOptions = computed<ModelAddOption[]>(() => [
+  { key: 'blank', title: '新增实体', description: '新建实体备用记录，再配置属性与关系', icon: Plus },
+  {
+    key: 'template',
+    title: '从模板新建',
+    description: loading.value ? '正在读取实体数据，请稍候' : entities.value.length ? '选择已发布模板快速创建' : '暂无可用于模板新建的实体',
+    icon: ListTree,
+    disabled: loading.value || !entities.value.length,
+  },
+])
+
+async function chooseCreate(key: string) {
+  addOpen.value = false
+  await nextTick()
+  if (key === 'template') createEntityFromTemplate()
+  else createEntity()
+}
 async function editSelectedEntity() {
   if (!canEdit.value || !selectedId.value) return
   const entity = await loadDetail(selectedId.value)
@@ -1003,14 +1025,11 @@ onBeforeUnmount(() => {
     <ModelBar :metrics="entityMetrics" :readonly="historical">
       <template #actions>
       <div class="em-actions" role="group" aria-label="实体维护">
-        <button type="button" class="button primary em-action-create" :disabled="!canEdit" @click="createEntity">
-          <Plus :size="14" aria-hidden="true" />新增实体
-        </button>
-        <button type="button" class="button" :disabled="!canEdit || !entities.length" @click="createEntityFromTemplate">
-          <ListTree :size="14" aria-hidden="true" />从模板新建
+        <button type="button" class="button primary em-action-create" :disabled="!canEdit" @click="addOpen = true">
+          <Plus :size="14" aria-hidden="true" />新增
         </button>
         <button v-if="canEdit" type="button" class="button" @click="standbyOpen = true">备用与待发布</button>
-        <RouterLink v-if="canEdit" class="button" to="/imports"><Upload :size="14" aria-hidden="true" />导入清单</RouterLink>
+        <button v-if="canEdit" type="button" class="button" @click="importOpen = true"><Upload :size="14" aria-hidden="true" />导入清单</button>
         <button v-else type="button" class="button" disabled><Upload :size="14" aria-hidden="true" />导入清单</button>
         <button type="button" class="button" @click="exportEntities">
           <Download :size="14" aria-hidden="true" />导出清单
@@ -1294,6 +1313,8 @@ onBeforeUnmount(() => {
       tools-only
     />
     <ModelRowPreview v-if="previewRow" :row="previewRow" @close="previewRow = null" @go="goEntityPreview" />
+    <ModelAddDrawer v-model="addOpen" :options="createOptions" @select="chooseCreate" />
+    <ModelImportDrawer v-model="importOpen" model-label="实体" model-type="ENTITY" />
     <ModelEditDrawer v-model="manualOpen" model="ENTITY" :asset="manualAsset" :historical="historical" />
     <ModelStandbyDrawer v-model="standbyOpen" title="实体模型 · 备用与待发布" :types="['ENTITY']" :editor="editor" />
   </div>
@@ -1381,9 +1402,9 @@ onBeforeUnmount(() => {
 .em-main { display: block; min-width: 0; }
 .em-main-state { display: block; min-width: 0; }
 .em-list { padding: 0; overflow: hidden; }
-.em-list-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 13px 15px 11px; border-bottom: 1px solid #edf1f6; }
+.em-list-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 15px 17px 11px; border-bottom: 1px solid #edf1f6; }
 .em-list-head > div { display: flex; align-items: baseline; gap: 7px; }
-.em-list-head h2 { margin: 0; color: #22384e; font-size: 15px; line-height: 1.4; }
+.em-list-head h2 { margin: 0; color: #22384e; font-size: 16px; font-weight: 600; line-height: 1.4; }
 .em-list-count { color: #8a97a8; font-size: 11.5px; }
 .em-query-tag { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; background: #f1f6fb; color: #4c6680; font-size: 11px; }
 .em-query-tag button { display: inline-grid; place-items: center; width: 17px; height: 17px; padding: 0; border: 0; border-radius: 50%; background: none; color: #72859b; cursor: pointer; }

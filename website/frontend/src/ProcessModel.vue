@@ -49,6 +49,8 @@ import { DOMAIN_THEMES, UNASSIGNED_DOMAIN_THEME, domainThemeByName, domainThemeN
 import BpmnEditor from './BpmnEditor.vue'
 import FieldEditor from './FieldEditor.vue'
 import ModelBar from './ModelBar.vue'
+import ModelAddDrawer, { type ModelAddOption } from './ModelAddDrawer.vue'
+import ModelImportDrawer from './ModelImportDrawer.vue'
 import ModelEditDrawer from './ModelEditDrawer.vue'
 import ModelPdsList, { type PdsListRow } from './ModelPdsList.vue'
 import ModelSearchWindow from './ModelSearchWindow.vue'
@@ -2203,6 +2205,8 @@ const manualVariant = ref<ProcessVariant | undefined>()
 const manualTopic = ref('')
 const manualParentId = ref('')
 const standbyOpen = ref(false)
+const addOpen = ref(false)
+const importOpen = ref(false)
 
 function openManualCreate(model: ManualModel, variant?: ProcessVariant, topic = '', parentId = '') {
   if (!canEdit.value) return
@@ -2234,6 +2238,28 @@ function createTask() {
 
 function createBusinessRole() {
   openManualCreate('BUSINESS_ROLE', undefined, scenarioTitle.value || currentDomain.value?.name || '')
+}
+
+const createOptions = computed<ModelAddOption[]>(() => [
+  { key: 'domain', title: '领域', description: '新建业务领域并维护目的、范围与责任分工', icon: Building2 },
+  { key: 'process', title: '流程资产', description: '新建价值流、活动或任务', icon: Workflow },
+  { key: 'role', title: '业务角色', description: '新建流程参与角色', icon: Users },
+  {
+    key: 'template',
+    title: '从模板新建',
+    description: domainRecordsBusy.value ? '正在读取领域数据，请稍候' : domainRecords.value.length ? '选择已发布模板快速创建' : '暂无可用于模板新建的领域',
+    icon: ListTree,
+    disabled: domainRecordsBusy.value || !domainRecords.value.length,
+  },
+])
+
+async function chooseCreate(key: string) {
+  addOpen.value = false
+  await nextTick()
+  if (key === 'domain') openDomainDialog()
+  else if (key === 'process') createProcessNode()
+  else if (key === 'role') createBusinessRole()
+  else if (key === 'template') createDomainFromTemplate()
 }
 
 function openPreview(state: PreviewState) {
@@ -2693,12 +2719,9 @@ async function openRetireDomain(domain?: DomainRecord) {
               </div>
             </template>
             <template #actions>
-              <button v-if="canEdit" type="button" class="button primary" @click="openDomainDialog"><Plus :size="14" aria-hidden="true" />新增领域</button>
-              <button v-if="canEdit" type="button" class="button" @click="createProcessNode"><Plus :size="14" aria-hidden="true" />新增流程资产</button>
-              <button v-if="canEdit" type="button" class="button" @click="createBusinessRole"><Users :size="14" aria-hidden="true" />新增业务角色</button>
-              <button v-if="canEdit" type="button" class="button" @click="createDomainFromTemplate">从模板新建</button>
+              <button v-if="canEdit" type="button" class="button primary" @click="addOpen = true"><Plus :size="14" aria-hidden="true" />新增</button>
               <button v-if="canEdit" type="button" class="button" @click="standbyOpen = true">备用与待发布</button>
-              <RouterLink v-if="canEdit" class="button" to="/imports">导入清单</RouterLink>
+              <button v-if="canEdit" type="button" class="button" @click="importOpen = true">导入清单</button>
             </template>
           </ModelBar>
 
@@ -3906,6 +3929,9 @@ async function openRetireDomain(domain?: DomainRecord) {
       @save="saveSourceSupplement"
       @remove="removeSourceSupplement"
     />
+
+    <ModelAddDrawer v-model="addOpen" :options="createOptions" @select="chooseCreate" />
+    <ModelImportDrawer v-model="importOpen" model-label="流程" model-type="PROCESS" />
 
     <BusinessMap
       v-if="domainRecords.length"

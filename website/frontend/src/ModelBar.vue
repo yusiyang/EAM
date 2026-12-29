@@ -10,17 +10,19 @@ withDefaults(defineProps<{
 
 <template>
   <div class="model-bar">
-    <div class="model-bar-main">
-      <slot name="controls" />
-      <span v-if="readonly" class="model-bar-badge">历史基线 · 只读</span>
-      <div v-if="metrics.length" class="model-bar-stats" aria-live="polite">
-        <span v-for="metric in metrics" :key="metric.label" class="model-bar-stat">
-          <b>{{ metric.value }}</b><em>{{ metric.label }}</em>
-        </span>
+    <div class="model-bar-head">
+      <div class="model-bar-main">
+        <slot name="controls" />
+        <span v-if="readonly" class="model-bar-badge">历史基线 · 只读</span>
+      </div>
+      <div v-if="$slots.actions" class="model-bar-actions">
+        <slot name="actions" />
       </div>
     </div>
-    <div v-if="$slots.actions" class="model-bar-actions">
-      <slot name="actions" />
+    <div v-if="metrics.length" class="model-bar-stats" aria-live="polite">
+      <span v-for="metric in metrics" :key="metric.label" class="model-bar-stat">
+        <b>{{ metric.value }}</b><em>{{ metric.label }}</em>
+      </span>
     </div>
   </div>
 </template>
@@ -28,10 +30,9 @@ withDefaults(defineProps<{
 <style scoped>
 .model-bar {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 7px 12px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
   min-width: 0;
   min-height: 47px;
   padding: 7px 10px;
@@ -39,6 +40,14 @@ withDefaults(defineProps<{
   border: 1px solid #e3eaf2;
   border-radius: 10px;
   background: #fff;
+}
+.model-bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 7px 12px;
+  min-width: 0;
 }
 .model-bar-main {
   display: flex;
@@ -58,8 +67,10 @@ withDefaults(defineProps<{
   align-items: center;
   flex-wrap: wrap;
   gap: 5px 15px;
+  padding-top: 7px;
+  border-top: 1px solid #edf1f6;
   color: #708196;
-  font-size: 12px;
+  font-size: 11.5px;
   line-height: 1.4;
 }
 .model-bar-stat {
@@ -70,7 +81,7 @@ withDefaults(defineProps<{
 }
 .model-bar-stat b {
   color: #21364d;
-  font-size: 17px;
+  font-size: 15px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
 }
@@ -103,7 +114,7 @@ withDefaults(defineProps<{
   cursor: not-allowed;
 }
 @media (max-width: 720px) {
-  .model-bar { align-items: flex-start; }
+  .model-bar-head { align-items: flex-start; }
   .model-bar-actions { margin-left: 0; }
 }
 </style>

@@ -6,6 +6,8 @@ import { ApiError, api, errorText, loadGraph, type Asset, type Edge, type GraphD
 import BusinessMap from './BusinessMap.vue'
 import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import ModelBar from './ModelBar.vue'
+import ModelAddDrawer, { type ModelAddOption } from './ModelAddDrawer.vue'
+import ModelImportDrawer from './ModelImportDrawer.vue'
 import ModelEditDrawer from './ModelEditDrawer.vue'
 import ModelPdsList, { type PdsListRow } from './ModelPdsList.vue'
 import ModelSelect from './ModelSelect.vue'
@@ -85,6 +87,8 @@ const topicPreviewName = ref('')
 const manualOpen = ref(false)
 const manualAsset = shallowRef<Asset>()
 const standbyOpen = ref(false)
+const addOpen = ref(false)
+const importOpen = ref(false)
 
 const rawObjects = shallowRef<Asset[]>([])
 const rawEntities = shallowRef<Asset[]>([])
@@ -553,6 +557,24 @@ function createBusinessObjectFromTemplate() {
   void runTools((tools) => tools.openTemplates())
 }
 
+const createOptions = computed<ModelAddOption[]>(() => [
+  { key: 'blank', title: '新增业务对象', description: '新建业务对象备用记录，再绑定承载实体与核心实体', icon: Plus },
+  {
+    key: 'template',
+    title: '从模板新建',
+    description: loadingObjects.value ? '正在读取业务对象数据，请稍候' : objects.value.length ? '选择已发布模板快速创建' : '暂无可用于模板新建的业务对象',
+    icon: ListTree,
+    disabled: loadingObjects.value || !objects.value.length,
+  },
+])
+
+async function chooseCreate(key: string) {
+  addOpen.value = false
+  await nextTick()
+  if (key === 'template') createBusinessObjectFromTemplate()
+  else createBusinessObject()
+}
+
 function editBusinessObject(object: Asset) {
   if (!canEdit.value) return
   manualAsset.value = object
@@ -813,21 +835,12 @@ watch(() => route.query.asset, (value) => {
           class="button primary bo-action-create"
           :disabled="!canEdit"
           :title="canEdit ? '新增业务对象，保存备用后在业务对象中配置实体' : historical ? '历史基线只读' : '当前角色只读'"
-          @click="createBusinessObject"
+          @click="addOpen = true"
         >
-          <Plus :size="14" aria-hidden="true" />新增业务对象
-        </button>
-        <button
-          type="button"
-          class="button"
-          :disabled="!canEdit || !objects.length"
-          :title="canEdit ? '从已发布模板新建业务对象' : historical ? '历史基线只读' : '当前角色只读'"
-          @click="createBusinessObjectFromTemplate"
-        >
-          <ListTree :size="14" aria-hidden="true" />从模板新建
+          <Plus :size="14" aria-hidden="true" />新增
         </button>
         <button v-if="canEdit" type="button" class="button" @click="standbyOpen = true">备用与待发布</button>
-        <RouterLink v-if="canEdit" class="button" to="/imports"><Upload :size="14" aria-hidden="true" />导入清单</RouterLink>
+        <button v-if="canEdit" type="button" class="button" @click="importOpen = true"><Upload :size="14" aria-hidden="true" />导入清单</button>
         <button v-else type="button" class="button" disabled :title="historical ? '历史基线只读' : '当前角色只读'">
           <Upload :size="14" aria-hidden="true" />导入清单
         </button>
@@ -1069,6 +1082,8 @@ watch(() => route.query.asset, (value) => {
       <ModelRowPreview v-if="previewRow" :row="previewRow" @close="previewRow = null" @go="goObjectPreview" />
     </template>
 
+    <ModelAddDrawer v-model="addOpen" :options="createOptions" @select="chooseCreate" />
+    <ModelImportDrawer v-model="importOpen" model-label="业务对象" model-type="BUSINESS_OBJECT" />
     <ModelEditDrawer v-model="manualOpen" model="BUSINESS_OBJECT" :asset="manualAsset" :historical="historical" />
     <ModelStandbyDrawer v-model="standbyOpen" title="业务对象模型 · 备用与待发布" :types="['BUSINESS_OBJECT']" :editor="editor" />
 
@@ -1311,7 +1326,7 @@ watch(() => route.query.asset, (value) => {
   align-items: baseline;
   justify-content: space-between;
   gap: 10px;
-  padding: 14px 2px 12px;
+  padding: 15px 17px 11px;
   border-bottom: 1px solid #edf1f5;
 }
 .bo-list-head > div {
@@ -1319,7 +1334,7 @@ watch(() => route.query.asset, (value) => {
   align-items: baseline;
   gap: 8px;
 }
-.bo-list-head h2 { margin: 0; color: #243448; font-size: 18px; line-height: 1.4; }
+.bo-list-head h2 { margin: 0; color: #243448; font-size: 16px; font-weight: 600; line-height: 1.4; }
 .bo-list-head span { color: #8593a5; font-size: 11.5px; }
 .bo-pds-panel { overflow: hidden; }
 .bo-list-filters { padding: 10px 12px; gap: 8px; }

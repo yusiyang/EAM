@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, Download, Plus, Search, X, Pencil } from 'lucide-vue-next'
+import { ArrowLeft, Download, Plus, Search, Upload, X, Pencil } from 'lucide-vue-next'
 import { ApiError, errorText, segment, type Asset } from './api'
 import {
   fetchCapabilityWorkspace, fetchCapabilityWorkspaceFallback,
@@ -10,6 +10,7 @@ import {
 import { saveJson } from './businessModel'
 import { domainRoute } from './modelReference'
 import ModelBar from './ModelBar.vue'
+import ModelImportDrawer from './ModelImportDrawer.vue'
 import Pagination from './Pagination.vue'
 import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import ModelPdsList, { type PdsListRow } from './ModelPdsList.vue'
@@ -38,6 +39,7 @@ const page = ref(1), pageSize = ref(24)
 const selectedId = ref('')
 const requirementTree = ref<InstanceType<typeof DirectoryTree> | null>(null)
 const previewRow = ref<PdsListRow | null>(null)
+const importOpen = ref(false)
 let ticket = 0
 let request: AbortController | undefined
 
@@ -298,8 +300,10 @@ defineExpose({ exportRequirements })
   <div class="requirement-model" :class="{ 'is-embedded': embedded }">
     <ModelBar v-if="!embedded" :metrics="requirementMetrics" :readonly="historical">
       <template #actions>
-        <RouterLink v-if="canEdit" class="button primary" :to="newRequirementLink"><Plus :size="14" aria-hidden="true" />新建高阶需求</RouterLink>
-        <button v-else type="button" class="button primary" disabled><Plus :size="14" aria-hidden="true" />新建高阶需求</button>
+        <RouterLink v-if="canEdit" class="button primary" :to="newRequirementLink"><Plus :size="14" aria-hidden="true" />新增</RouterLink>
+        <button v-else type="button" class="button primary" disabled><Plus :size="14" aria-hidden="true" />新增</button>
+        <button v-if="canEdit" type="button" class="button" @click="importOpen = true"><Upload :size="14" aria-hidden="true" />导入清单</button>
+        <button v-else type="button" class="button" disabled><Upload :size="14" aria-hidden="true" />导入清单</button>
         <button type="button" class="button" @click="exportRequirements"><Download :size="14" aria-hidden="true" />导出清单</button>
       </template>
     </ModelBar>
@@ -446,6 +450,7 @@ defineExpose({ exportRequirements })
       </main>
       </div>
     </template>
+    <ModelImportDrawer v-model="importOpen" model-label="高阶需求" model-type="HIGH_REQUIREMENT" />
     <ModelRowPreview v-if="previewRow" :row="previewRow" @close="previewRow = null" @go="goRequirementPreview" />
   </div>
 </template>
@@ -470,9 +475,9 @@ defineExpose({ exportRequirements })
 .rp-back { display: inline-flex; align-items: center; gap: 5px; padding: 2px 0; border: 0; background: none; color: #607b96; font: inherit; font-size: 12px; cursor: pointer; }
 .rp-back:hover { color: #b04a36; }
 .rp-list { overflow: hidden; }
-.rp-list-head { padding: 15px 17px 10px; }
+.rp-list-head { padding: 15px 17px 11px; border-bottom: 1px solid #edf1f6; }
 .rp-list-head > div { display: flex; align-items: baseline; gap: 8px; }
-.rp-list-head h2 { margin: 0; color: #20364c; font-size: 16px; }
+.rp-list-head h2 { margin: 0; color: #20364c; font-size: 16px; font-weight: 600; line-height: 1.4; }
 .rp-list-head span { color: #8a99aa; font-size: 11.5px; }
 .rp-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; padding: 0 16px 12px; border-bottom: 1px solid #edf1f6; }
 .rp-priority-filter button { display: inline-flex; align-items: center; gap: 4px; min-height: 29px; padding: 4px 8px; font-size: 11.5px; }
