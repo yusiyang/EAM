@@ -2,13 +2,14 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { Info, Pencil, Trash2, TriangleAlert, Upload } from 'lucide-vue-next'
 import type { Asset } from './api'
+import AttachmentImage from './AttachmentImage.vue'
 import ProcessFlowViewer from './ProcessFlowViewer.vue'
 import SourceSwimlaneEditor from './SourceSwimlaneEditor.vue'
 import {
   SOURCE_SUPPLEMENT_FORMAT,
-  type SourceSupplement,
   type SourceSupplementInput,
 } from './sourceSupplements'
+import type { ProcessSourceDocument } from './processSourceDiagrams'
 import {
   validateSourceDiagramFlow,
   validateSupplementCandidate,
@@ -19,12 +20,15 @@ import type { FlowDoc, ProcessDiagram } from './processModel'
 const props = defineProps<{
   modelValue: boolean
   activity: Asset | null
-  existing?: SourceSupplement | null
+  existing?: ProcessSourceDocument | null
   starterFlow?: FlowDoc | null
   /** 修改既有后端源图时，作为底稿带入的当前源图。 */
   seedFlow?: FlowDoc | null
   seedTitle?: string
   initialTab?: Tab
+  /** 新建人工源图并替换某张导入源图时使用。 */
+  replacesImportId?: string
+  busy?: boolean
   error?: string
 }>()
 
@@ -57,8 +61,12 @@ const visible = computed({
   get: () => props.modelValue,
   set: (value: boolean) => emit('update:modelValue', value),
 })
-const dialogTitle = computed(() => props.existing ? '管理补充源图' : props.seedFlow ? '修改源泳道图' : '补齐源泳道图')
+const dialogTitle = computed(() => props.existing ? '管理人工源图' : props.seedFlow ? '替换导入源图' : '补齐源泳道图')
 const shownError = computed(() => localError.value || props.error || '')
+const existingImageAttachmentId = computed(() => {
+  if (tab.value !== 'upload' || dataUrl.value || uploadedFlow.value) return ''
+  return props.existing?.contentKind === 'IMAGE' ? String(props.existing.attachmentId || '') : ''
+})
 const uploadPreview = computed<ProcessDiagram[]>(() => {
   if (!uploadedFlow.value || !props.activity) return []
   return [{
@@ -99,12 +107,12 @@ function resetFromProps() {
   pendingTabSwitch.value = null
   pendingCloseDone = null
   const existing = props.existing
-  tab.value = existing?.mode || props.initialTab || 'upload'
+  tab.value = existing ? (existing.origin === 'DRAW' ? 'draw' : 'upload') : (props.initialTab || 'upload')
   title.value = existing?.title || props.seedTitle || (props.activity ? `${props.activity.name} · 源泳道图` : '')
   fileName.value = existing?.fileName || ''
-  mimeType.value = existing?.mimeType || ''
-  dataUrl.value = existing?.kind === 'image' ? existing.dataUrl || '' : ''
-  uploadedFlow.value = existing?.kind === 'flow' ? cloneFlow(existing.flow) : null
+  mimeType.value = existing?.mediaType || ''
+  dataUrl.value = ''
+  uploadedFlow.value = existing?.contentKind === 'FLOW' ? cloneFlow(existing.flow) : null
   drawFlow.value = cloneFlow(existing?.flow) || cloneFlow(props.seedFlow) || cloneFlow(props.starterFlow) || blankFlow()
   drawEditorKey.value += 1
 }
@@ -137,17 +145,12 @@ function loadImage(src: string): Promise<HTMLImageElement> {
 }
 
 async function prepareImage(file: File): Promise<{ dataUrl: string; mimeType: string }> {
-  const name = file.name.toLowerCase()
-  if (file.type === 'image/svg+xml' || name.endsWith('.svg')) {
-    if (file.size > 1.5 * 1024 * 1024) throw new Error('SVG 文件过大，请缩小后重试。')
-    return { dataUrl: await readAsDataUrl(file), mimeType: 'image/svg+xml' }
-  }
   const original = await readAsDataUrl(file)
   const img = await loadImage(original)
   if (!img.width || !img.height) throw new Error('图片尺寸无效。')
   const scale = Math.min(1, 1800 / img.width, 1800 / img.height)
-  if (scale >= 1 && file.size <= 1.5 * 1024 * 1024) {
-    return { dataUrl: original, mimeType: file.type || 'image/png' }
+  if ((file.type === 'image/png' || file.type === 'image/jpeg') && scale >= 1 && file.size <= 1.5 * 1024 * 1024) {
+    return { dataUrl: original, mimeType: file.type }
   }
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(1, Math.round(img.width * scale))
@@ -286,19 +289,13 @@ function runValidation(candidate: SourceSupplementInput) {
     localError.value = `物理校验未通过：${validation.hardErrors.map((issue) => issue.message).join('；')}`
     return
   }
-  const alreadyAccepted = Boolean(props.existing?.acknowledgedHash && props.existing.acknowledgedHash === validation.fingerprint)
-  if (validation.warnings.length && !alreadyAccepted) {
+  if (validation.warnings.length) {
     pendingWarnings.value = validation.warnings
     pendingFingerprint.value = validation.fingerprint
     pendingCandidate.value = candidate
     return
   }
-  const next: SourceSupplementInput = { ...candidate }
-  if (alreadyAccepted) {
-    next.acknowledgedHash = props.existing?.acknowledgedHash
-    next.acknowledgedWarningCount = props.existing?.acknowledgedWarningCount
-  }
-  emit('save', next)
+  emit('save', { ...candidate })
 }
 
 function acceptWarnings() {
@@ -341,6 +338,18 @@ function submit() {
       })
       return
     }
+    if (props.existing?.contentKind === 'IMAGE') {
+      // 只修改标题：不重新上传附件，也不生成新版本。
+      emit('save', {
+        mode: 'upload',
+        kind: 'image',
+        title: finalTitle,
+        fileName: props.existing.fileName || '源泳道图.png',
+        mimeType: props.existing.mediaType || 'image/png',
+        dataUrl: '',
+      })
+      return
+    }
     localError.value = '请先选择要上传的源泳道图文件，或切换到「直接绘制」。'
     return
   }
@@ -351,7 +360,7 @@ function submit() {
     title: finalTitle,
     fileName: '直接绘制',
     mimeType: 'application/json',
-    flow: { ...flow, title: finalTitle },
+    flow: props.existing ? flow : { ...flow, title: finalTitle },
   })
 }
 
@@ -379,8 +388,9 @@ watch([tab, title, dataUrl, uploadedFlow, drawFlow], () => {
         <strong>{{ activity.name }}</strong>
         <code>{{ activity.code }}</code>
         <span v-if="activity.attributes?.orderNo" class="ssd-order">{{ activity.attributes.orderNo }}</span>
-        <span v-if="existing" class="ssd-existing">已在本机补齐</span>
-        <span v-else-if="seedFlow" class="ssd-existing">修改既有源图</span>
+        <span v-if="existing" class="ssd-existing">已保存到服务端</span>
+        <span v-else-if="seedFlow" class="ssd-existing">替换导入源图</span>
+        <span v-else-if="replacesImportId" class="ssd-existing">替代导入源图</span>
       </div>
       <div class="ssd-tabs segmented" role="tablist" aria-label="补充源泳道图方式">
         <button type="button" role="tab" :aria-selected="tab === 'upload'" :aria-pressed="tab === 'upload'" @click="switchTab('upload')">
@@ -413,9 +423,12 @@ watch([tab, title, dataUrl, uploadedFlow, drawFlow], () => {
         <div v-else-if="uploadedFlow" class="ssd-preview is-flow">
           <ProcessFlowViewer :diagrams="uploadPreview" :title="activity.name" />
         </div>
+        <div v-else-if="existingImageAttachmentId" class="ssd-preview is-image">
+          <AttachmentImage :attachment-id="existingImageAttachmentId" :alt="`${activity.name} 的当前源泳道图`" />
+        </div>
         <div v-else class="ssd-upload-empty">
           <Upload :size="20" aria-hidden="true" />
-          <span>还没有选择源泳道图文件。</span>
+          <span>{{ existing ? '当前源图没有本地文件预览；修改标题不会改变内容，重新选择文件将生成新版本。' : '还没有选择源泳道图文件。' }}</span>
         </div>
         <p v-if="uploadFlowCheck && uploadFlowCheck.ok" class="ssd-upload-check">
           物理格式校验通过 · 建议提示 {{ uploadFlowCheck.warnings.length }} 条（保存时确认）
@@ -455,19 +468,20 @@ watch([tab, title, dataUrl, uploadedFlow, drawFlow], () => {
       </section>
       <p class="ssd-prototype-note">
         <Info :size="12" aria-hidden="true" />
-        <span>原型阶段：补充结果保存在当前浏览器，不修改云端基线；刷新后仍保留，可随时修改或移除。</span>
+        <span>源图保存在服务端当前来源图库，不随基线冻结；修改标题不生成版本，修改内容会生成新版本，退役后仍保留历史。</span>
+        <span v-if="existing?.replacesImportId">退役此替代图后，原导入源图会恢复有效。</span>
       </p>
     </div>
     <template #footer>
       <div class="ssd-footer">
-        <button v-if="existing" type="button" class="button ssd-remove" @click="emit('remove')">
-          <Trash2 :size="14" aria-hidden="true" />移除补齐
+        <button v-if="existing" type="button" class="button ssd-remove" :disabled="busy" @click="emit('remove')">
+          <Trash2 :size="14" aria-hidden="true" />退役人工源图
         </button>
         <span class="ssd-footer-spacer"></span>
         <button v-if="tab === 'draw'" type="button" class="button" @click="askExitDraw">退出</button>
-        <button v-else type="button" class="button" @click="visible = false">取消</button>
-        <button v-if="!pendingWarnings.length" type="button" class="button primary" :disabled="imageBusy" @click="submit">
-          {{ tab === 'draw' ? '完成编辑' : existing || seedFlow ? '保存修改' : '保存并补齐' }}
+        <button v-else type="button" class="button" :disabled="busy" @click="visible = false">取消</button>
+        <button v-if="!pendingWarnings.length" type="button" class="button primary" :disabled="imageBusy || busy" @click="submit">
+          {{ busy ? '正在保存…' : tab === 'draw' ? '完成编辑' : existing || seedFlow ? '保存修改' : '保存并补齐' }}
         </button>
       </div>
     </template>

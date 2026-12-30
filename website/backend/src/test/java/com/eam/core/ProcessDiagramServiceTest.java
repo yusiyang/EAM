@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import org.junit.jupiter.api.Test;
@@ -111,5 +112,29 @@ class ProcessDiagramServiceTest {
         assertThat((List<?>) bpmn.get("edges")).hasSize(2);
         assertThat((List<?>) bpmn.get("lanes")).hasSize(1);
         assertThat(bpmn.toString()).contains("start", "task", "受理申请", "角色A");
+
+        String importedId = String.valueOf(diagrams.get(0).get("id"));
+        String manualId = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO eam_process_source_diagram (id, org_id, asset_id, title, origin, status,
+                    replaces_import_id, current_version, created_by, created_at, updated_at, legacy_local_id)
+                VALUES (?, ?, ?, '人工源图', 'DRAW', 'ACTIVE', ?, 1, ?, ?, ?, NULL)
+                """, manualId, org, assetId, importedId, admin.id(), ts, ts);
+        jdbc.update("""
+                INSERT INTO eam_process_source_diagram_version (id, org_id, diagram_id, version_no, content_kind,
+                    flow_json, created_by, created_at)
+                VALUES (?, ?, ?, 1, 'FLOW', '{}', ?, ?)
+                """, UUID.randomUUID().toString(), org, manualId, admin.id(), ts);
+
+        service.rebuild(admin);
+        List<Map<String, Object>> rebuilt = service.diagrams(admin, assetId);
+        assertThat(rebuilt).hasSize(1);
+        assertThat(String.valueOf(rebuilt.get(0).get("id"))).isEqualTo(importedId);
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM eam_process_source_diagram WHERE org_id = ? AND id = ? AND replaces_import_id = ?",
+                Integer.class, org, manualId, importedId)).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM eam_process_source_diagram_version WHERE org_id = ? AND diagram_id = ?",
+                Integer.class, org, manualId)).isEqualTo(1);
     }
 }

@@ -36,10 +36,12 @@ class CoreController {
     private final Simulation simulation;
     private final Reports reports;
     private final ProcessDiagramService processDiagrams;
+    private final ProcessSourceDiagramService processSources;
     private final ProcessScenarioService processScenarios;
 
     CoreController(CoreData data, Modeling modeling, Governance governance, Releases releases, Simulation simulation,
-                   Reports reports, ProcessDiagramService processDiagrams, ProcessScenarioService processScenarios) {
+                   Reports reports, ProcessDiagramService processDiagrams, ProcessSourceDiagramService processSources,
+                   ProcessScenarioService processScenarios) {
         this.data = data;
         this.modeling = modeling;
         this.governance = governance;
@@ -47,6 +49,7 @@ class CoreController {
         this.simulation = simulation;
         this.reports = reports;
         this.processDiagrams = processDiagrams;
+        this.processSources = processSources;
         this.processScenarios = processScenarios;
     }
 
@@ -178,7 +181,7 @@ class CoreController {
 
     @GetMapping("/modeling/assets/{id}/process-diagrams")
     List<Map<String, Object>> processDiagrams(@PathVariable String id) {
-        return processDiagrams.diagrams(Access.user(), resourceId(id, "assetId"));
+        return processSources.merged(Access.user(), resourceId(id, "assetId"));
     }
 
     @PostMapping("/admin/process-diagrams/rebuild")

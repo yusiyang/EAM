@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { Check, Info, Plus, RefreshCw, Send, Trash2, Upload } from 'lucide-vue-next'
+import { Check, Info, Plus, RefreshCw, Route as RouteIcon, Send, Trash2, Upload, Workflow } from 'lucide-vue-next'
 import { api, errorText, segment, uploadAttachment, type Asset, type Data, type Draft } from './api'
 import AttachmentImage from './AttachmentImage.vue'
+import BpmnEditor from './BpmnEditor.vue'
 import FieldEditor from './FieldEditor.vue'
 import ModelSelect, { type ModelSelectOption } from './ModelSelect.vue'
 import {
@@ -33,6 +34,7 @@ import {
   type ProcessScenarioDetailLite,
   type RelationItem,
 } from './manualModeling'
+import { blankModelBpmn, cloneBpmnFlow, type BpmnFlowDoc } from './processSourceDiagrams'
 
 const props = withDefaults(
   defineProps<{
@@ -49,6 +51,8 @@ const props = withDefaults(
     marketParentOverride?: boolean
     marketClass?: string
     historical?: boolean
+    /** 从流程工作台打开时提供的模型图起点（已规范化为模型图 BPMN 结构）。 */
+    flowStarters?: { source?: BpmnFlowDoc | null; structural?: BpmnFlowDoc | null }
   }>(),
   { historical: false, asset: null, draft: null, variant: undefined, topic: '', parentId: '', productLine: '', productGroup: '', marketParentCode: '', marketParentOverride: false, marketClass: '' },
 )
@@ -165,6 +169,7 @@ const imageInput = ref<HTMLInputElement>()
 const bodyRef = ref<HTMLElement | null>(null)
 const closeConfirmOpen = ref(false)
 const savedSnapshot = ref('')
+const savedSnapshotNoFlow = ref('')
 let pendingClose: (() => void) | null = null
 
 let openTicket = 0
@@ -177,6 +182,42 @@ const canChooseVariant = computed(
   () => props.model === 'PROCESS' && !currentAsset.value && (isNew.value || currentDraft.value?.baseVersion == null),
 )
 const locked = computed(() => props.historical || (!!currentDraft.value && currentDraft.value.status !== 'DRAFT'))
+const isL3Process = computed(() => props.model === 'PROCESS' && variant.value === 'ACTIVITY')
+const flowCanvasReady = computed(() => {
+  const flow = attributes.value.flow
+  return !!flow && typeof flow === 'object' && !Array.isArray(flow) && Array.isArray((flow as Data).nodes)
+})
+const flowEditorModel = computed<Data>(() => ({ ...attributes.value, flow: attributes.value.flow ?? null }))
+const flowError = ref('')
+
+function startModelFlow(kind: 'source' | 'structural' | 'blank') {
+  if (locked.value) return
+  flowError.value = ''
+  const starter: Data | null = kind === 'blank'
+    ? (blankModelBpmn() as unknown as Data)
+    : cloneBpmnFlow(kind === 'source' ? props.flowStarters?.source : props.flowStarters?.structural)
+  if (!starter) {
+    flowError.value = kind === 'source'
+      ? '当前活动没有可转换为模型图的源泳道图。'
+      : '当前活动没有可转换为模型图的结构泳道图（需先关联 L4 任务）。'
+    return
+  }
+  attributes.value = { ...attributes.value, flow: starter }
+}
+
+function onFlowUpdate(value: Data) {
+  if (locked.value) return
+  attributes.value = { ...attributes.value, flow: (value?.flow ?? null) as Data | null }
+}
+
+function clearModelFlow() {
+  if (locked.value) return
+  if (!window.confirm('确认移除当前模型泳道图？保存草稿或提交后才会生效。')) return
+  const next = { ...attributes.value }
+  delete next.flow
+  attributes.value = next
+}
+
 const drawerTitle = computed(() => `${isNew.value ? '新增' : locked.value ? '查看' : '编辑'}${kindLabel.value}`)
 const statusInfo = computed(() => {
   if (currentDraft.value) return draftStatus(currentDraft.value)
@@ -327,12 +368,14 @@ function stableValue(value: unknown): unknown {
   }
   return value
 }
-function snapshot(): string {
+function snapshot(omitFlow = false): string {
+  const attributesSnapshot: Data = omitFlow ? { ...attributes.value } : attributes.value
+  if (omitFlow) delete attributesSnapshot.flow
   return JSON.stringify(
     stableValue({
       code: code.value,
       name: name.value,
-      attributes: attributes.value,
+      attributes: attributesSnapshot,
       variant: props.model === 'PROCESS' ? variant.value : '',
       topic: selectedTopic.value,
       valueStream: selectedValueStreamId.value,
@@ -863,11 +906,13 @@ async function initialize() {
   fieldErrors.value = {}
   boundEntityErrors.value = {}
   savedSnapshot.value = ''
+  savedSnapshotNoFlow.value = ''
   closeConfirmOpen.value = false
   pendingClose = null
   notice.value = ''
   loadError.value = ''
   imageError.value = ''
+  flowError.value = ''
   publishedChangeIds.value = []
   publishOpen.value = false
   publishReason.value = ''
@@ -914,6 +959,7 @@ async function initialize() {
   productsLinesReset()
   const initialCore = JSON.stringify(stableValue({ code: code.value, name: name.value, attributes: attributes.value }))
   const initialSnapshot = snapshot()
+  const initialNoFlow = snapshot(true)
   try {
     await loadLookups(ticket)
   } finally {
@@ -921,6 +967,7 @@ async function initialize() {
       loading.value = false
       const endCore = JSON.stringify(stableValue({ code: code.value, name: name.value, attributes: attributes.value }))
       savedSnapshot.value = endCore === initialCore ? snapshot() : initialSnapshot
+      savedSnapshotNoFlow.value = endCore === initialCore ? snapshot(true) : initialNoFlow
     }
   }
 }
@@ -1341,6 +1388,13 @@ function buildPublishLabel() {
   return kindLabel.value
 }
 
+async function saveDraftFlowOnly(draft: Draft, flow: Data | null): Promise<Draft> {
+  return api<Draft>(`/modeling/drafts/${segment(String(draft.id))}/flow`, {
+    method: 'PATCH',
+    body: { revision: draft.revision, flow: flow ?? null },
+  })
+}
+
 async function saveInternal(silent = false): Promise<Draft | null> {
   if (busy.value || locked.value || !props.model) return null
   errors.value = []
@@ -1358,15 +1412,25 @@ async function saveInternal(silent = false): Promise<Draft | null> {
   try {
     const built = buildAttributes()
     const relations = buildRelationsForSave()
-    const saved = await saveManualDraft({
-      draft: currentDraft.value,
-      asset: currentDraft.value ? null : currentAsset.value,
-      type: props.model,
-      code: code.value,
-      name: name.value,
-      attributes: built,
-      relations,
-    })
+    const flowOnly = Boolean(
+      currentDraft.value
+      && currentDraft.value.status === 'DRAFT'
+      && isL3Process.value
+      && savedSnapshot.value !== ''
+      && snapshot(true) === savedSnapshotNoFlow.value
+      && snapshot() !== savedSnapshot.value,
+    )
+    const saved = flowOnly && currentDraft.value
+      ? await saveDraftFlowOnly(currentDraft.value, (built.flow ?? null) as Data | null)
+      : await saveManualDraft({
+          draft: currentDraft.value,
+          asset: currentDraft.value ? null : currentAsset.value,
+          type: props.model,
+          code: code.value,
+          name: name.value,
+          attributes: built,
+          relations,
+        })
     currentDraft.value = saved
     if (props.model === 'BUSINESS_OBJECT') {
       busyLabel.value = '正在同步承载实体绑定…'
@@ -1395,7 +1459,12 @@ async function saveInternal(silent = false): Promise<Draft | null> {
       initialRelationTargetId.value = parentId && savedRelations.some((item) => item.type === 'PART_OF' && String(item.targetId) === parentId) ? parentId : ''
     }
     savedSnapshot.value = snapshot()
-    if (!silent) notice.value = `已保存为${draftStatus(saved).label}。可在模型页面继续编辑，确认无误后点击“提交发布”。`
+    savedSnapshotNoFlow.value = snapshot(true)
+    if (!silent) {
+      notice.value = flowOnly
+        ? '模型泳道图已保存到草稿（仅修改 attributes.flow，未改动其他字段）。确认无误后点击“提交发布”。'
+        : `已保存为${draftStatus(saved).label}。可在模型页面继续编辑，确认无误后点击“提交发布”。`
+    }
     emit('saved', saved)
     return saved
   } catch (failure) {
@@ -1520,6 +1589,7 @@ async function confirmPublish() {
         : '已提交发布评审。评审人通过后将自动发布到当前基线并生成新版本。'
     publishOpen.value = false
     savedSnapshot.value = snapshot()
+    savedSnapshotNoFlow.value = snapshot(true)
     emit('published', { changeIds })
   } catch (failure) {
     errors.value = [errorText(failure)]
@@ -1822,6 +1892,42 @@ onBeforeUnmount(() => {
           <AttachmentImage v-if="attributes.sourceImageAttachmentId" :attachment-id="String(attributes.sourceImageAttachmentId)" :alt="attributes.sourceImageFileName ? String(attributes.sourceImageFileName) : '源泳道图'" />
           <p v-if="!attributes.sourceImageAttachmentId" class="me-note">未上传源泳道图；该项为选填，但存在源图时只能通过上传文件维护，不会使用本机浏览器缓存充当正式源图。</p>
         </div>
+      </section>
+
+      <section v-if="isL3Process" class="me-panel me-flow-panel">
+        <div class="me-panel-head">
+          <h3>模型泳道图</h3>
+          <p>模型图保存在流程资产的 attributes.flow，随草稿、评审和基线版本化；提交发布时校验开始/结束节点、边引用与可达性。</p>
+        </div>
+        <template v-if="flowCanvasReady">
+          <div class="me-flow-toolbar">
+            <span class="me-flow-tip">节点类型包含开始、任务、网关与结束；可直接拖动节点、调整泳道并连接流程。</span>
+            <button v-if="!locked" type="button" class="button danger-text" :disabled="busy" @click="clearModelFlow">
+              <Trash2 :size="14" aria-hidden="true" />移除模型图
+            </button>
+          </div>
+          <BpmnEditor :model-value="flowEditorModel" :readonly="locked" :disabled="busy" @update:model-value="onFlowUpdate" />
+          <p class="me-flow-hint">
+            保存时若只改动模型图，会通过草稿模型图接口仅写入 attributes.flow；提交发布后再由 ModelRules 校验并随评审进入新基线。
+          </p>
+        </template>
+        <template v-else>
+          <p class="me-note"><Info :size="13" aria-hidden="true" />当前没有模型图。{{ locked ? '' : '可从已有源图或结构图转换，也可以从空白图画布开始。' }}</p>
+          <div v-if="!locked" class="me-flow-starters">
+            <button type="button" class="button" :disabled="busy || !flowStarters?.source" @click="startModelFlow('source')">
+              <Workflow :size="14" aria-hidden="true" />从源泳道图生成
+            </button>
+            <button type="button" class="button" :disabled="busy || !flowStarters?.structural" @click="startModelFlow('structural')">
+              <RouteIcon :size="14" aria-hidden="true" />从结构泳道图生成
+            </button>
+            <button type="button" class="button" :disabled="busy" @click="startModelFlow('blank')">
+              <Plus :size="14" aria-hidden="true" />空白图
+            </button>
+          </div>
+          <p v-if="!locked && !flowStarters?.source" class="me-note">当前活动没有可转换为模型图的源泳道图。</p>
+          <p v-if="!locked && !flowStarters?.structural" class="me-note">当前活动没有可转换为模型图的结构泳道图（需先关联 L4 任务）。</p>
+          <p v-if="flowError" class="me-alert me-alert-error" role="alert">{{ flowError }}</p>
+        </template>
       </section>
 
       <section v-if="model === 'ENTITY'" class="me-panel">
@@ -2151,4 +2257,10 @@ onBeforeUnmount(() => {
   .me-entity-row { flex-wrap: wrap; }
   .me-entity-check { flex-basis: 100%; }
 }
+.me-flow-panel { gap: 10px; }
+.me-flow-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.me-flow-tip { color: #6d7f92; font-size: 11.5px; line-height: 1.6; }
+.me-flow-starters { display: flex; flex-wrap: wrap; gap: 8px; }
+.me-flow-starters .button { display: inline-flex; align-items: center; gap: 5px; }
+.me-flow-hint { margin: 0; color: #7c8c9e; font-size: 11.5px; line-height: 1.65; }
 </style>

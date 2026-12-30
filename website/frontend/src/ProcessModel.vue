@@ -31,7 +31,7 @@ import {
   Workflow,
   X,
 } from 'lucide-vue-next'
-import { ApiError, api, download, errorText, sameId, segment, type Asset, type Data } from './api'
+import { ApiError, api, download, errorText, sameId, segment, user, type Asset, type Data, type Draft } from './api'
 import AttachmentImage from './AttachmentImage.vue'
 import { businessTarget, draft } from './businessModel'
 import {
@@ -61,19 +61,35 @@ import ModelStandbyDrawer from './ModelStandbyDrawer.vue'
 import { variantOfAsset, type ManualModel, type ProcessVariant } from './manualEdit'
 import { PDS_SEARCH_FIELDS, matchesModelSearch, type SearchCondition } from './modelSearch'
 import ProcessFlowViewer from './ProcessFlowViewer.vue'
-import SourceImagePreview from './SourceImagePreview.vue'
 import SourceSupplementDialog from './SourceSupplementDialog.vue'
 import { assetFields } from './fields'
 import { levelClass } from './levels'
 import {
-  SOURCE_SUPPLEMENT_STORAGE_KEY,
   loadSourceSupplements,
-  newSourceSupplementId,
   persistSourceSupplements,
-  supplementToDiagram,
   type SourceSupplement,
   type SourceSupplementInput,
 } from './sourceSupplements'
+import {
+  addProcessSourceVersion,
+  createProcessSourceDiagram,
+  fetchDiagramLedger,
+  fetchProcessSourceVersions,
+  migrateLocalSourceSupplement,
+  renameProcessSourceDiagram,
+  retireProcessSourceDiagram,
+  structuralFlowToBpmn,
+  uploadSourceImage,
+  normalizeModelBpmn,
+  type BpmnFlowDoc,
+  type DiagramLedgerRow,
+  type DiagramLedgerStatus,
+  type ProcessSourceDocument,
+  type ProcessSourceVersion,
+  type SourceDiagramPayload,
+} from './processSourceDiagrams'
+import { importedFlow } from './bpmnLayout'
+import { myDrafts } from './manualModeling'
 import {
   SOURCE_VALIDATION_STORAGE_KEY,
   fingerprintFlow,
@@ -180,7 +196,7 @@ function isAbort(error: unknown): boolean {
 /* ---------- 数据缓存与加载 ---------- */
 const summaryCache = new Map<string, ProcessScenariosPayload>()
 const detailCache = new Map<string, ProcessScenarioDetail>()
-const diagramCache = new Map<string, ProcessDiagram[]>()
+const diagramCache = new Map<string, ProcessSourceDocument[]>()
 const fullCache = new Map<string, Asset>()
 const domainCache = new Map<string, DomainRecord[]>()
 type DomainContextAssets = { capabilities: Asset[]; stakeholders: Asset[]; events: Asset[] }
@@ -459,7 +475,7 @@ function chooseNode(asset: Asset, view: 'swimlane' | 'list' = viewParam.value) {
 }
 
 /* ---------- 加载器：重试与刷新 ---------- */
-const diagrams = ref<ProcessDiagram[]>([])
+const diagrams = ref<ProcessSourceDocument[]>([])
 const diagramBusy = ref(false)
 const diagramError = ref('')
 const diagramForId = ref('')
@@ -468,6 +484,7 @@ const fullAsset = ref<Asset | null>(null)
 const fullBusy = ref(false)
 const fullError = ref('')
 const fullForId = ref('')
+const modelDraft = ref<Draft | null>(null)
 
 function resetDiagramState() {
   diagramAbort?.abort()
@@ -483,6 +500,7 @@ function resetFullState() {
   fullError.value = ''
   fullAsset.value = null
   fullForId.value = ''
+  modelDraft.value = null
 }
 
 function resetTransientState() {
@@ -512,7 +530,7 @@ async function loadDiagrams(activity: Asset) {
   diagramBusy.value = true
   diagrams.value = []
   try {
-    const rows = await api<ProcessDiagram[]>(`/modeling/assets/${segment(id)}/process-diagrams`, { signal: controller.signal })
+    const rows = await api<ProcessSourceDocument[]>(`/modeling/assets/${segment(id)}/process-diagrams`, { signal: controller.signal })
     if (controller.signal.aborted) return
     const sorted = (Array.isArray(rows) ? [...rows] : []).sort((a, b) => {
       const pageDiff = Number(a.slideNo ?? 0) - Number(b.slideNo ?? 0)
@@ -737,37 +755,50 @@ watch(() => detail.value, (value) => {
   if (role) openAssetPreview(role)
 })
 
-/* ---------- 本机补充源图（原型阶段：仅保存在当前浏览器） ---------- */
-const sourceSupplements = ref<SourceSupplement[]>(loadSourceSupplements())
-const supplementByActivityId = computed(() => new Map(sourceSupplements.value.map((row) => [String(row.activityId), row])))
-const supplementsByTopic = computed(() => {
-  const map = new Map<string, Set<string>>()
-  for (const row of sourceSupplements.value) {
-    if (!row.topic || row.addsCoverage === false) continue
-    if (!map.has(row.topic)) map.set(row.topic, new Set())
-    map.get(row.topic)!.add(String(row.activityId))
-  }
-  return map
-})
-function localSupplementOf(asset: Asset | null | undefined): SourceSupplement | undefined {
-  return asset ? supplementByActivityId.value.get(String(asset.id)) : undefined
+/* ---------- 人工源图：服务端文档与版本，浏览器仅保留一次性迁移来源 ---------- */
+const effectiveSourceDocuments = computed(() => diagrams.value.filter((row) => row.effective !== false))
+const sourceFlowDocuments = computed(() => effectiveSourceDocuments.value.filter(
+  (row) => row.contentKind !== 'IMAGE' && Boolean(row.flow),
+))
+const sourceImageDocuments = computed(() => effectiveSourceDocuments.value.filter(
+  (row) => row.contentKind === 'IMAGE' || (!row.flow && Boolean(row.attachmentId)),
+))
+function sourceDocOf(id: string): ProcessSourceDocument | undefined {
+  return diagrams.value.find((row) => String(row.id) === String(id))
 }
-const selectedActivitySupplement = computed(() => localSupplementOf(selectedActivity.value))
+function sourceOriginLabel(row: ProcessSourceDocument): string {
+  if (row.origin === 'IMPORTED') return '导入源图（只读）'
+  if (row.origin === 'UPLOAD') return '人工上传源图'
+  if (row.origin === 'DRAW') return '人工绘制源图'
+  return '人工源图'
+}
+function asFlowDiagram(row: ProcessSourceDocument): ProcessDiagram {
+  return {
+    id: row.id,
+    title: row.title,
+    topic: row.topic || undefined,
+    sourceFileId: row.sourceFileId,
+    sourceFileName: row.sourceFileName || row.fileName || undefined,
+    relativePath: row.relativePath,
+    slideNo: row.slideNo,
+    pageKind: row.pageKind,
+    width: typeof row.width === 'number' ? row.width : undefined,
+    height: typeof row.height === 'number' ? row.height : undefined,
+    updatedAt: row.updatedAt,
+    flow: (row.flow || { width: 920, height: 120, lanes: [], nodes: [], edges: [] }) as FlowDoc,
+  }
+}
+function sourceVersionKindLabel(kind?: string): string {
+  return kind === 'IMAGE' ? '图片' : '流程图'
+}
 
 /* ---------- 源泳道图完整校验记录（服务端源图的本机校验缓存与忽略状态） ---------- */
 const validationRecords = ref<DiagramValidationRecord[]>(loadValidationRecords())
 const validationRecordByDiagram = computed(() => new Map(validationRecords.value.map((row) => [String(row.diagramId), row])))
-const replacedDiagramIds = computed(() => new Set(
-  sourceSupplements.value
-    .map((row) => row.replacesDiagramId)
-    .filter((id): id is string => Boolean(id))
-    .map((id) => String(id)),
-))
 const activeValidationByActivity = computed(() => {
   const map = new Map<string, DiagramValidationRecord[]>()
   for (const record of validationRecords.value) {
     if (!validationNeedsAttention(record)) continue
-    if (replacedDiagramIds.value.has(String(record.diagramId))) continue
     const id = String(record.activityId)
     if (!map.has(id)) map.set(id, [])
     map.get(id)!.push(record)
@@ -778,7 +809,6 @@ const activeValidationByTopic = computed(() => {
   const map = new Map<string, number>()
   for (const record of validationRecords.value) {
     if (!validationNeedsAttention(record)) continue
-    if (replacedDiagramIds.value.has(String(record.diagramId))) continue
     const topic = String(record.topic || '')
     if (!topic) continue
     map.set(topic, (map.get(topic) || 0) + 1)
@@ -797,14 +827,16 @@ function topicWarningCount(topic: string | null | undefined): number {
 
 const sourceDialogOpen = ref(false)
 const sourceDialogActivity = ref<Asset | null>(null)
-const sourceDialogExisting = ref<SourceSupplement | null>(null)
+const sourceDialogExisting = ref<ProcessSourceDocument | null>(null)
 const sourceDialogError = ref('')
+const sourceDialogBusy = ref(false)
 const sourceDialogSeedFlow = ref<FlowDoc | null>(null)
 const sourceDialogSeedTitle = ref('')
 const sourceDialogInitialTab = ref<'upload' | 'draw' | undefined>(undefined)
 const sourceDialogReplacesId = ref('')
 
 interface SourceDialogOpenOptions {
+  existing?: ProcessSourceDocument | null
   seedFlow?: FlowDoc | null
   seedTitle?: string
   initialTab?: 'upload' | 'draw'
@@ -815,8 +847,8 @@ function openSourceSupplement(activity?: Asset | null, options: SourceDialogOpen
   const target = activity || selectedActivity.value
   if (!target || historicalView.value) return
   sourceDialogActivity.value = target
-  sourceDialogExisting.value = localSupplementOf(target) || null
-  sourceDialogReplacesId.value = options.replacesDiagramId || sourceDialogExisting.value?.replacesDiagramId || ''
+  sourceDialogExisting.value = options.existing || null
+  sourceDialogReplacesId.value = options.replacesDiagramId || options.existing?.replacesImportId || ''
   sourceDialogSeedFlow.value = options.seedFlow || null
   sourceDialogSeedTitle.value = options.seedTitle || ''
   sourceDialogInitialTab.value = options.initialTab
@@ -824,93 +856,173 @@ function openSourceSupplement(activity?: Asset | null, options: SourceDialogOpen
   sourceDialogOpen.value = true
 }
 
-function saveSourceSupplement(input: SourceSupplementInput) {
-  const activity = sourceDialogActivity.value
-  if (!activity) return
-  const existing = localSupplementOf(activity)
-  const replacesDiagramId = existing?.replacesDiagramId || sourceDialogReplacesId.value || undefined
-  const serverCount = Number(activity.attributes?.diagramCount ?? 0)
-  const record: SourceSupplement = {
-    id: existing?.id || newSourceSupplementId(),
-    activityId: String(activity.id),
-    activityCode: activity.code,
-    activityName: activity.name,
-    topic: detail.value?.topic || scenarioParam.value,
-    createdAt: existing?.createdAt || new Date().toISOString(),
-    ...input,
-    replacesDiagramId,
-    addsCoverage: existing?.addsCoverage ?? (!replacesDiagramId && serverCount === 0),
-  }
-  const next = existing
-    ? sourceSupplements.value.map((row) => (row.id === existing.id ? record : row))
-    : [...sourceSupplements.value, record]
-  try {
-    persistSourceSupplements(next)
-    sourceSupplements.value = next
-    sourceDialogExisting.value = record
-    sourceDialogError.value = ''
-    sourceDialogOpen.value = false
-    diagramTab.value = 'source'
-  } catch (error) {
-    sourceDialogError.value = errorText(error)
+async function refreshAfterSourceChanges(activityId?: string) {
+  const baseKey = cacheKey.value
+  summaryCache.delete(baseKey)
+  const topic = scenarioParam.value
+  if (topic) detailCache.delete(`${baseKey}|${topic}`)
+  const targetId = activityId || (selectedActivity.value ? String(selectedActivity.value.id) : '')
+  if (targetId) diagramCache.delete(`${baseKey}|${targetId}`)
+  diagramForId.value = ''
+  if (topic) await loadScenario(topic, true)
+  await loadSummary(true)
+  const target = targetId ? activityById.value.get(targetId) : null
+  if (target && selectedActivity.value && String(selectedActivity.value.id) === targetId) {
+    await loadDiagrams(target)
   }
 }
 
-function removeSourceSupplement() {
+async function saveSourceSupplement(input: SourceSupplementInput) {
   const activity = sourceDialogActivity.value
-  const existing = activity ? localSupplementOf(activity) : undefined
-  if (!existing) {
-    sourceDialogOpen.value = false
-    return
-  }
-  const next = sourceSupplements.value.filter((row) => row.id !== existing.id)
+  if (!activity || sourceDialogBusy.value) return
+  const existing = sourceDialogExisting.value
+  const finalTitle = String(input.title || '').trim() || `${activity.name} · 源泳道图`
+  sourceDialogBusy.value = true
   try {
-    persistSourceSupplements(next)
-    sourceSupplements.value = next
+    if (!existing) {
+      let payload: SourceDiagramPayload
+      if (input.kind === 'image') {
+        if (!input.dataUrl) throw new Error('请先选择要上传的源泳道图图片。')
+        const uploaded = await uploadSourceImage(input.dataUrl, input.fileName || '源泳道图.png')
+        payload = {
+          title: finalTitle,
+          mode: 'upload',
+          kind: 'image',
+          attachmentId: uploaded.attachmentId,
+          fileName: uploaded.fileName,
+          width: uploaded.width,
+          height: uploaded.height,
+          replacesImportId: sourceDialogReplacesId.value || undefined,
+        }
+      } else {
+        payload = {
+          title: finalTitle,
+          mode: input.mode,
+          kind: 'flow',
+          flow: input.flow,
+          fileName: input.fileName || (input.mode === 'draw' ? '直接绘制' : '上传源泳道图.json'),
+          replacesImportId: sourceDialogReplacesId.value || undefined,
+        }
+      }
+      await createProcessSourceDiagram(String(activity.id), payload)
+    } else {
+      if (finalTitle !== String(existing.title || '')) {
+        await renameProcessSourceDiagram(existing.id, finalTitle)
+      }
+      if (input.kind === 'image' && input.dataUrl) {
+        const uploaded = await uploadSourceImage(input.dataUrl, input.fileName || '源泳道图.png')
+        await addProcessSourceVersion(existing.id, {
+          mode: 'upload',
+          kind: 'image',
+          attachmentId: uploaded.attachmentId,
+          fileName: uploaded.fileName,
+          width: uploaded.width,
+          height: uploaded.height,
+        })
+      } else if (input.kind === 'flow') {
+        const sameFlow = existing.contentKind === 'FLOW'
+          && JSON.stringify(existing.flow || null) === JSON.stringify(input.flow || null)
+        if (!sameFlow) {
+          await addProcessSourceVersion(existing.id, {
+            mode: input.mode,
+            kind: 'flow',
+            flow: input.flow,
+            fileName: input.fileName || (input.mode === 'draw' ? '直接绘制' : '上传源泳道图.json'),
+          })
+        }
+      }
+    }
     sourceDialogExisting.value = null
     sourceDialogError.value = ''
     sourceDialogOpen.value = false
-    diagramTab.value = ''
+    sourceVersions.value = {}
+    sourceVersionOpenId.value = ''
+    diagramTab.value = 'source'
+    await refreshAfterSourceChanges(String(activity.id))
   } catch (error) {
     sourceDialogError.value = errorText(error)
+  } finally {
+    sourceDialogBusy.value = false
+  }
+}
+
+async function removeSourceSupplement() {
+  const activity = sourceDialogActivity.value
+  const existing = sourceDialogExisting.value
+  if (!activity || !existing) {
+    sourceDialogOpen.value = false
+    return
+  }
+  if (sourceDialogBusy.value) return
+  sourceDialogBusy.value = true
+  try {
+    await retireProcessSourceDiagram(existing.id)
+    sourceDialogExisting.value = null
+    sourceDialogError.value = ''
+    sourceDialogOpen.value = false
+    sourceVersions.value = {}
+    sourceVersionOpenId.value = ''
+    diagramTab.value = 'source'
+    await refreshAfterSourceChanges(String(activity.id))
+  } catch (error) {
+    sourceDialogError.value = errorText(error)
+  } finally {
+    sourceDialogBusy.value = false
   }
 }
 
 function onSourceSupplementsStorage(event: StorageEvent) {
-  if (event.key === SOURCE_SUPPLEMENT_STORAGE_KEY) sourceSupplements.value = loadSourceSupplements()
   if (event.key === SOURCE_VALIDATION_STORAGE_KEY) validationRecords.value = loadValidationRecords()
 }
 onMounted(() => window.addEventListener('storage', onSourceSupplementsStorage))
 onBeforeUnmount(() => window.removeEventListener('storage', onSourceSupplementsStorage))
 
-/* ---------- 数据派生 ---------- */
-const scenarios = computed<ProcessScenarioSummary[]>(() => {
-  const base = summary.value?.scenarios || []
-  if (historicalView.value || !base.length || !supplementsByTopic.value.size) return base
-  return base.map((item) => {
-    const extra = supplementsByTopic.value.get(item.topic)?.size || 0
-    if (!extra || item.coveredActivities == null || item.activities == null) return item
-    const added = Math.min(extra, Math.max(0, item.activities - item.coveredActivities))
-    if (!added) return item
-    return {
-      ...item,
-      coveredActivities: item.coveredActivities + added,
-      missingDiagramActivities: Math.max(0, (item.missingDiagramActivities ?? 0) - added),
-      diagrams: (item.diagrams ?? 0) + added,
+/* ---------- 旧浏览器本地补充源图一次性迁移 ---------- */
+const sourceMigrationNotice = ref('')
+let sourceMigrationRunning = false
+async function migrateLegacyLocalSupplements() {
+  if (sourceMigrationRunning || historicalView.value || !canEdit.value) return
+  if (!user.value || !['ADMIN', 'DESIGNER'].includes(String(user.value.role || ''))) return
+  const local: SourceSupplement[] = loadSourceSupplements()
+  if (!local.length) return
+  sourceMigrationRunning = true
+  let migrated = 0
+  let failed = 0
+  const remaining = [...local]
+  for (const record of local) {
+    try {
+      await migrateLocalSourceSupplement(record)
+      const index = remaining.findIndex((row) => row.id === record.id)
+      if (index >= 0) remaining.splice(index, 1)
+      try {
+        persistSourceSupplements(remaining)
+      } catch {
+        // 服务端已按 legacyLocalId 去重；本地删除失败时下次迁移不会产生重复记录。
+      }
+      migrated += 1
+    } catch {
+      failed += 1
     }
-  })
-})
-const totals = computed(() => {
-  const base = summary.value?.totals || null
-  if (!base || historicalView.value || base.coveredActivities == null || !supplementsByTopic.value.size) return base
-  let covered = 0
-  let diagrams = 0
-  for (const item of scenarios.value) {
-    covered += item.coveredActivities ?? 0
-    diagrams += item.diagrams ?? 0
   }
-  return { ...base, coveredActivities: Math.min(base.activities ?? covered, covered), diagrams }
-})
+  sourceMigrationRunning = false
+  if (migrated) {
+    sourceMigrationNotice.value = failed
+      ? `已将 ${migrated} 条浏览器本地源图迁移到服务端；${failed} 条迁移失败，仍保留在本机。`
+      : `已将 ${migrated} 条浏览器本地源图迁移到服务端。`
+    await refreshAfterSourceChanges()
+  } else if (failed) {
+    sourceMigrationNotice.value = `${failed} 条浏览器本地源图迁移失败，已保留在本机，稍后可重试。`
+  }
+}
+watch(
+  [() => user.value?.role, canEdit, () => summary.value?.baselineId],
+  () => { void migrateLegacyLocalSupplements() },
+  { immediate: true },
+)
+
+/* ---------- 数据派生 ---------- */
+const scenarios = computed<ProcessScenarioSummary[]>(() => summary.value?.scenarios || [])
+const totals = computed(() => summary.value?.totals || null)
 const streamList = computed(() => detail.value?.valueStreams || [])
 const listStreamFilterOptions = computed(() => [
   { value: '', label: '全部价值流' },
@@ -1142,36 +1254,11 @@ function serverDiagramCountOf(asset: Asset | null | undefined): number {
 }
 
 function diagramCountOf(asset: Asset | null | undefined): number {
-  const server = serverDiagramCountOf(asset)
-  const local = !historicalView.value && asset ? localSupplementOf(asset) : undefined
-  if (!local) return server
-  const replacement = local.replacesDiagramId && server > 0 ? 1 : 0
-  return server + 1 - replacement
+  return serverDiagramCountOf(asset)
 }
 
 const selectedActivityDiagramCount = computed(() => diagramCountOf(selectedActivity.value))
 const detailCoveredCount = computed(() => activityList.value.filter((activity) => diagramCountOf(activity) > 0).length)
-
-const selectedSupplementDiagram = computed<ProcessDiagram | null>(() => {
-  const record = selectedActivitySupplement.value
-  if (!record || historicalView.value) return null
-  return supplementToDiagram(record)
-})
-const selectedSupplementImage = computed(() => {
-  const record = selectedActivitySupplement.value
-  if (!record || record.kind !== 'image' || historicalView.value) return null
-  return record
-})
-const viewerDiagrams = computed<ProcessDiagram[]>(() => {
-  const list: ProcessDiagram[] = []
-  if (selectedSupplementDiagram.value) list.push(selectedSupplementDiagram.value)
-  const replaced = selectedActivitySupplement.value?.replacesDiagramId
-  for (const diagram of diagrams.value) {
-    if (replaced && String(diagram.id) === String(replaced)) continue
-    list.push(diagram)
-  }
-  return list
-})
 
 /* ---------- 服务端源泳道图的完整校验（自动验证一次 + 缓存结果与忽略状态） ---------- */
 const validationRecordCountByActivity = computed(() => {
@@ -1183,14 +1270,24 @@ const validationRecordCountByActivity = computed(() => {
   return map
 })
 
-function recordDiagramsValidation(activity: Asset, rows: ProcessDiagram[], topicOverride = '') {
+function recordDiagramsValidation(activity: Asset, rows: ProcessSourceDocument[], topicOverride = '') {
   if (!rows.length) return
   const topic = topicOverride || detail.value?.topic || scenarioParam.value
   let next = validationRecords.value
   let changed = false
+  const activeIds = new Set(rows.filter((row) => row.effective !== false).map((row) => String(row.id)))
+  const pruned = next.filter((row) => String(row.activityId) !== String(activity.id)
+    || activeIds.has(String(row.diagramId)))
+  if (pruned.length !== next.length) {
+    next = pruned
+    changed = true
+  }
   for (const diagram of rows) {
+    if (diagram.effective === false) continue
     const id = String(diagram.id)
-    const result = validateSourceDiagramFlow(diagram.flow)
+    const result = diagram.flow
+      ? validateSourceDiagramFlow(diagram.flow)
+      : { fingerprint: 'none', hardErrors: [], warnings: [], ok: true, nodeCount: 0, edgeCount: 0, laneCount: 0 }
     const existing = validationRecordByDiagram.value.get(id)
     if (existing && existing.fingerprint === result.fingerprint
       && existing.hardCount === result.hardErrors.length
@@ -1215,16 +1312,15 @@ function recordDiagramsValidation(activity: Asset, rows: ProcessDiagram[], topic
 }
 
 interface ValidatedServerDiagram {
-  diagram: ProcessDiagram
+  diagram: ProcessSourceDocument
   result: DiagramValidationResult
   ignored: boolean
 }
 
 const selectedDiagramValidations = computed<ValidatedServerDiagram[]>(() => {
-  const replaced = selectedActivitySupplement.value?.replacesDiagramId
   const list: ValidatedServerDiagram[] = []
   for (const diagram of diagrams.value) {
-    if (replaced && String(diagram.id) === String(replaced)) continue
+    if (diagram.effective === false || !diagram.flow) continue
     const result = validateSourceDiagramFlow(diagram.flow)
     const record = validationRecordByDiagram.value.get(String(diagram.id))
     const ignored = Boolean(record && record.fingerprint === result.fingerprint && record.ignoredFingerprint === result.fingerprint)
@@ -1245,7 +1341,7 @@ const selectedValidationDiagramCount = computed(() => activeSelectedDiagramValid
 const showValidationDetails = ref(false)
 watch(() => selectedActivity.value?.id, () => { showValidationDetails.value = false })
 
-function ignoreSelectedDiagramWarnings(diagram: ProcessDiagram, result: DiagramValidationResult) {
+function ignoreSelectedDiagramWarnings(diagram: ProcessSourceDocument, result: DiagramValidationResult) {
   if (result.hardErrors.length) return
   const activity = selectedActivity.value
   if (!activity) return
@@ -1298,9 +1394,14 @@ function ignoreAllSelectedWarnings() {
   }
 }
 
-function modifySourceDiagram(diagram: ProcessDiagram) {
+function modifySourceDiagram(diagram: ProcessSourceDocument) {
   const activity = selectedActivity.value
   if (!activity) return
+  const doc = sourceDocOf(diagram.id)
+  if (doc?.managed) {
+    openSourceSupplement(activity, { existing: doc })
+    return
+  }
   openSourceSupplement(activity, {
     seedFlow: diagram.flow,
     seedTitle: diagram.title || `${activity.name} · 源泳道图`,
@@ -1330,11 +1431,11 @@ async function validateRemainingScenarioDiagrams() {
       if ((validationRecordCountByActivity.value.get(String(activity.id)) || 0) >= serverDiagramCountOf(activity)) continue
       const key = `${baseKey}|${String(activity.id)}`
       try {
-        let rows: ProcessDiagram[]
+        let rows: ProcessSourceDocument[]
         if (diagramCache.has(key)) {
           rows = diagramCache.get(key)!
         } else {
-          const fetched = await api<ProcessDiagram[]>(`/modeling/assets/${segment(String(activity.id))}/process-diagrams`, { timeout: 60000 })
+          const fetched = await api<ProcessSourceDocument[]>(`/modeling/assets/${segment(String(activity.id))}/process-diagrams`, { timeout: 60000 })
           if (ticket !== scenarioValidationTicket) return
           rows = (Array.isArray(fetched) ? [...fetched] : []).sort((a, b) => {
             const pageDiff = Number(a.slideNo ?? 0) - Number(b.slideNo ?? 0)
@@ -1450,10 +1551,10 @@ const activityTabs = computed<{ key: ActivityTabKey; label: string; count?: numb
   const tabs: { key: ActivityTabKey; label: string; count?: number }[] = []
   if (sourceAvailable.value && selectedActivityDiagramCount.value > 0) {
     tabs.push({ key: 'source', label: '源泳道图', count: selectedActivityDiagramCount.value })
-  } else {
-    tabs.push({ key: 'structural', label: '结构泳道图' })
   }
-  if (activity.attributes?.hasModelDiagram) tabs.push({ key: 'model', label: '模型图' })
+  tabs.push({ key: 'structural', label: '结构泳道图' })
+  const hasDraftFlow = Boolean(modelDraft.value && String(modelDraft.value.assetId) === String(activity.id))
+  if (activity.attributes?.hasModelDiagram || hasDraftFlow || canEdit.value) tabs.push({ key: 'model', label: '模型图' })
   return tabs
 })
 
@@ -1468,7 +1569,10 @@ const activeActivityTab = computed<ActivityTabKey | ''>(() => {
 watch(activeActivityTab, (tab) => {
   if (tab !== 'model') return
   const activity = selectedActivity.value
-  if (activity) void loadFull(activity)
+  if (activity) {
+    void loadFull(activity)
+    void loadModelDraft(activity)
+  }
 })
 
 const structural = computed(() => {
@@ -1501,8 +1605,179 @@ const structuralNotice = computed(() => {
 })
 
 const bpmnModel = computed<Data>(() => {
-  const attrs = (fullAsset.value?.attributes || {}) as Data
+  const draft = modelDraft.value
+  const activeDraft = draft && selectedActivity.value && String(draft.assetId) === String(selectedActivity.value.id)
+    ? draft
+    : null
+  const attrs = ((activeDraft?.attributes || fullAsset.value?.attributes || {}) as Data)
   return { ...attrs, flow: attrs.flow ?? null }
+})
+
+const modelFlowPresent = computed(() => {
+  const flow = bpmnModel.value.flow as Data | undefined
+  return Boolean(flow && Array.isArray(flow.nodes) && flow.nodes.length)
+})
+
+const modelDraftPending = computed(() => Boolean(
+  modelDraft.value
+  && selectedActivity.value
+  && String(modelDraft.value.assetId) === String(selectedActivity.value.id)
+  && modelDraft.value.status === 'DRAFT',
+))
+const modelDraftSubmitted = computed(() => Boolean(
+  modelDraft.value
+  && selectedActivity.value
+  && String(modelDraft.value.assetId) === String(selectedActivity.value.id)
+  && modelDraft.value.status === 'SUBMITTED',
+))
+
+async function loadModelDraft(activity: Asset) {
+  try {
+    const drafts = await myDrafts()
+    if (selectedActivity.value && String(selectedActivity.value.id) === String(activity.id)) {
+      modelDraft.value = drafts.find((item) => ['DRAFT', 'SUBMITTED'].includes(String(item.status || ''))
+        && String(item.assetId) === String(activity.id)) || null
+    }
+  } catch {
+    // 草稿读取失败仅影响“草稿”标记，不阻断已发布模型图展示。
+  }
+}
+
+const sourceModelStarter = computed<BpmnFlowDoc | null>(() => {
+  const rows = sourceFlowDocuments.value
+    .filter((doc) => doc.flow || doc.bpmn)
+    .map((doc) => ({ bpmn: doc.bpmn, flow: doc.flow })) as unknown as Data[]
+  const imported = rows.length ? importedFlow(rows) : null
+  const normalized = normalizeModelBpmn(imported)
+  if (normalized) return normalized
+  const firstFlow = sourceFlowDocuments.value.find((doc) => doc.flow)?.flow
+  return structuralFlowToBpmn(firstFlow || null)
+})
+
+const structuralModelStarter = computed<BpmnFlowDoc | null>(() => structuralFlowToBpmn(structural.value?.flow || null))
+
+const drawerFlowStarters = computed(() => ({
+  source: sourceModelStarter.value,
+  structural: structuralModelStarter.value,
+}))
+
+function onModelSaved(draft: Draft) {
+  if (!draft || draft.type !== 'PROCESS' || !draft.assetId) return
+  const selected = selectedActivity.value
+  if (!selected || String(selected.id) !== String(draft.assetId)) return
+  if (String(draft.attributes?.level || '') !== 'L3' && String(draft.attributes?.processKind || '') !== 'ACTIVITY') return
+  modelDraft.value = draft
+  fullCache.delete(`${cacheKey.value}|${String(draft.assetId)}`)
+}
+
+function onModelPublished() {
+  const activity = selectedActivity.value
+  const baseKey = cacheKey.value
+  summaryCache.delete(baseKey)
+  if (scenarioParam.value) detailCache.delete(`${baseKey}|${scenarioParam.value}`)
+  void loadSummary(true)
+  if (scenarioParam.value) void loadScenario(scenarioParam.value, true)
+  if (activity) {
+    void loadModelDraft(activity)
+  }
+}
+
+/* ---------- 人工源图版本历史 ---------- */
+const sourceVersionOpenId = ref('')
+const sourceVersions = ref<Record<string, ProcessSourceVersion[]>>({})
+const sourceVersionBusyId = ref('')
+const sourceVersionError = ref('')
+
+async function toggleSourceVersions(doc: ProcessSourceDocument) {
+  if (!doc.managed) return
+  sourceVersionError.value = ''
+  if (sourceVersionOpenId.value === doc.id) {
+    sourceVersionOpenId.value = ''
+    return
+  }
+  sourceVersionOpenId.value = doc.id
+  if (sourceVersions.value[doc.id]) return
+  sourceVersionBusyId.value = doc.id
+  try {
+    sourceVersions.value = { ...sourceVersions.value, [doc.id]: await fetchProcessSourceVersions(doc.id) }
+  } catch (error) {
+    sourceVersionError.value = errorText(error)
+  } finally {
+    if (sourceVersionBusyId.value === doc.id) sourceVersionBusyId.value = ''
+  }
+}
+
+function sourceVersionTime(value?: string | null): string {
+  if (!value) return ''
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hour12: false })
+}
+
+/* ---------- 流程图纸台账 ---------- */
+const ledgerOpen = ref(false)
+const ledgerKeyword = ref('')
+const ledgerStatus = ref<DiagramLedgerStatus>('')
+const ledgerRows = ref<DiagramLedgerRow[]>([])
+const ledgerBusy = ref(false)
+const ledgerError = ref('')
+let ledgerTimer: number | undefined
+let ledgerTicket = 0
+const ledgerStatusOptions: { value: DiagramLedgerStatus; label: string }[] = [
+  { value: '', label: '全部活动' },
+  { value: 'MISSING', label: '缺源图' },
+  { value: 'COVERED', label: '已补齐' },
+  { value: 'MANUAL', label: '有人工源图' },
+  { value: 'REPLACED', label: '人工替代' },
+  { value: 'MODEL', label: '有模型图' },
+]
+
+function ledgerStatusLabel(row: DiagramLedgerRow): string {
+  if (row.sourceStatus === 'MISSING') return '缺源图'
+  if (row.sourceStatus === 'MANUAL') return '有人工源图'
+  return '已补齐'
+}
+
+async function loadLedger() {
+  const ticket = ++ledgerTicket
+  ledgerBusy.value = true
+  ledgerError.value = ''
+  try {
+    const rows = await fetchDiagramLedger(ledgerKeyword.value, ledgerStatus.value)
+    if (ticket !== ledgerTicket) return
+    ledgerRows.value = Array.isArray(rows) ? rows : []
+  } catch (error) {
+    if (ticket !== ledgerTicket) return
+    ledgerError.value = errorText(error)
+  } finally {
+    if (ticket === ledgerTicket) ledgerBusy.value = false
+  }
+}
+
+function openLedger() {
+  ledgerOpen.value = true
+  ledgerKeyword.value = ''
+  ledgerStatus.value = ''
+  ledgerRows.value = []
+  void loadLedger()
+}
+
+function scheduleLedgerLoad() {
+  if (!ledgerOpen.value) return
+  if (ledgerTimer != null) window.clearTimeout(ledgerTimer)
+  ledgerTimer = window.setTimeout(() => { void loadLedger() }, 260)
+}
+
+function goLedgerRow(row: DiagramLedgerRow) {
+  ledgerOpen.value = false
+  if (!row.topic) return
+  domainPage.value = 'directory'
+  syncQuery({ scenario: row.topic, process: row.assetId, view: 'swimlane' })
+}
+
+watch([ledgerKeyword, ledgerStatus], scheduleLedgerLoad)
+
+onBeforeUnmount(() => {
+  if (ledgerTimer != null) window.clearTimeout(ledgerTimer)
 })
 
 /* ---------- 字段展示 ---------- */
@@ -2201,6 +2476,7 @@ const editingId = ref('')
 const manualOpen = ref(false)
 const manualModel = ref<ManualModel>('PROCESS')
 const manualAsset = ref<Asset | undefined>()
+const manualDraft = ref<Draft | null>(null)
 const manualVariant = ref<ProcessVariant | undefined>()
 const manualTopic = ref('')
 const manualParentId = ref('')
@@ -2212,6 +2488,7 @@ function openManualCreate(model: ManualModel, variant?: ProcessVariant, topic = 
   if (!canEdit.value) return
   manualModel.value = model
   manualAsset.value = undefined
+  manualDraft.value = null
   manualVariant.value = variant
   manualTopic.value = topic
   manualParentId.value = parentId
@@ -2543,8 +2820,16 @@ async function editAsset(asset: Asset) {
     const full = await loadFull(asset, false)
     const latest = full
     if (!latest) throw new Error(fullError.value || '无法读取流程资产最新版本。')
+    let existingDraft: Draft | null = null
+    try {
+      const drafts = await myDrafts()
+      existingDraft = drafts.find((item) => item.status === 'DRAFT' && String(item.assetId) === String(latest.id)) || null
+    } catch {
+      existingDraft = null
+    }
     manualModel.value = 'PROCESS'
-    manualAsset.value = latest
+    manualDraft.value = existingDraft
+    manualAsset.value = existingDraft ? undefined : latest
     manualVariant.value = variantOfAsset(latest)
     manualTopic.value = String(latest.attributes?.topic || latest.attributes?.domainName || scenarioTitle.value || '')
     manualParentId.value = ''
@@ -2642,6 +2927,7 @@ async function openEditDomain(domain?: DomainRecord) {
     const asset = await fullDomainAsset(domain)
     manualModel.value = 'DOMAIN'
     manualAsset.value = asset
+    manualDraft.value = null
     manualVariant.value = undefined
     manualTopic.value = ''
     manualParentId.value = ''
@@ -2678,6 +2964,11 @@ async function openRetireDomain(domain?: DomainRecord) {
           <Loader2 class="spin" :size="14" /><span>正在定位流程资产…</span>
         </p>
         <p v-if="locateError" class="inline-error" role="alert">{{ locateError }}</p>
+        <p v-if="sourceMigrationNotice" class="pm-banner is-info" role="status">
+          <Info :size="14" />
+          <span>{{ sourceMigrationNotice }}</span>
+          <button type="button" class="link" @click="sourceMigrationNotice = ''">知道了</button>
+        </p>
 
         <template v-if="summaryBusy && !summary">
           <div class="pm-skeleton" role="status" aria-live="polite">
@@ -2722,6 +3013,7 @@ async function openRetireDomain(domain?: DomainRecord) {
               <button v-if="canEdit" type="button" class="button primary" @click="addOpen = true"><Plus :size="14" aria-hidden="true" />新增</button>
               <button v-if="canEdit" type="button" class="button" @click="standbyOpen = true">备用与待发布</button>
               <button v-if="canEdit" type="button" class="button" @click="importOpen = true">导入清单</button>
+              <button v-if="!historicalView" type="button" class="button" @click="openLedger">图纸台账</button>
             </template>
           </ModelBar>
 
@@ -3345,16 +3637,15 @@ async function openRetireDomain(domain?: DomainRecord) {
                           </button>
                         </div>
                         <button
-                          v-if="canEdit && selectedActivity && !historicalView && (selectedActivitySupplement || selectedActivityDiagramCount === 0)"
+                          v-if="canEdit && selectedActivity && !historicalView"
                           type="button"
                           class="button pm-supplement-btn"
-                          :class="{ primary: !selectedActivitySupplement }"
+                          :class="{ primary: selectedActivityDiagramCount === 0 }"
                           data-testid="supplement-source-trigger"
                           @click="openSourceSupplement(selectedActivity)"
                         >
-                          <Pencil v-if="selectedActivitySupplement" :size="14" aria-hidden="true" />
-                          <Plus v-else :size="14" aria-hidden="true" />
-                          {{ selectedActivitySupplement ? '管理补充源图' : '补齐源泳道图' }}
+                          <Plus :size="14" aria-hidden="true" />
+                          {{ selectedActivityDiagramCount === 0 ? '补齐源泳道图' : '新增人工源图' }}
                         </button>
                       </div>
 
@@ -3399,26 +3690,7 @@ async function openRetireDomain(domain?: DomainRecord) {
                             :alt="String(selectedActivity.attributes.sourceImageFileName || selectedActivity.name)"
                           />
                         </div>
-                        <SourceImagePreview
-                          v-if="selectedSupplementImage"
-                          :src="selectedSupplementImage.dataUrl || ''"
-                          :title="selectedActivity.name"
-                          :file-name="selectedSupplementImage.fileName"
-                        />
-                        <div v-else-if="selectedActivitySupplement && selectedSupplementDiagram">
-                          <p class="pm-local-source-note">
-                            <Info :size="14" aria-hidden="true" />
-                            <span>本机补充源图（{{ selectedActivitySupplement.mode === 'draw' ? '直接绘制' : '上传导入' }}）· {{ selectedActivitySupplement.title }}</span>
-                            <button type="button" class="link" @click="openSourceSupplement(selectedActivity)">修改或移除</button>
-                          </p>
-                          <ProcessFlowViewer
-                            :key="`src-${selectedActivity.id}-${selectedActivitySupplement.id}`"
-                            :diagrams="viewerDiagrams"
-                            :title="selectedActivity.name"
-                            @node-click="onDiagramNodeClick"
-                          />
-                        </div>
-                        <p v-else-if="diagramError" class="inline-error" role="alert">
+                        <p v-if="diagramError" class="inline-error" role="alert">
                           源资料泳道图加载失败：{{ diagramError }}
                           <button type="button" class="link" @click="retryDiagrams">重试</button>
                         </p>
@@ -3427,17 +3699,59 @@ async function openRetireDomain(domain?: DomainRecord) {
                           <div class="pm-sk-canvas"><Loader2 class="spin" :size="22" /><span>正在加载源资料泳道图…</span></div>
                           <span class="pm-sk-line w-60" />
                         </div>
-                        <div v-else-if="viewerDiagrams.length">
-                          <ProcessFlowViewer
-                            :key="`src-${selectedActivity.id}`"
-                            :diagrams="viewerDiagrams"
-                            :title="selectedActivity.name"
-                            @node-click="onDiagramNodeClick"
-                          />
+                        <div v-else-if="effectiveSourceDocuments.length" class="pm-source-docs">
+                          <article v-for="doc in effectiveSourceDocuments" :key="doc.id" class="pm-source-doc">
+                            <header class="pm-source-doc-head">
+                              <div class="pm-source-doc-title">
+                                <span class="pm-source-origin" :class="`is-${String(doc.origin || 'imported').toLowerCase()}`">{{ sourceOriginLabel(doc) }}</span>
+                                <strong>{{ doc.title || doc.sourceFileName || '源泳道图' }}</strong>
+                                <span v-if="doc.managed" class="pm-chip">v{{ doc.version }}</span>
+                                <span v-if="doc.replacesImportId" class="pm-chip is-replace">人工替代</span>
+                                <span v-if="doc.managed && doc.fileName" class="pm-source-file">{{ doc.fileName }}</span>
+                                <span v-if="doc.managed === false && doc.sourceFileName" class="pm-source-file">
+                                  {{ doc.sourceFileName }}<template v-if="doc.slideNo"> · 第 {{ doc.slideNo }} 页</template>
+                                </span>
+                              </div>
+                              <div class="pm-source-doc-actions">
+                                <button v-if="doc.managed" type="button" class="link" @click="toggleSourceVersions(doc)">
+                                  {{ sourceVersionOpenId === doc.id ? '收起历史' : `版本历史${doc.version && doc.version > 1 ? `（${doc.version}）` : ''}` }}
+                                </button>
+                                <button v-if="canEdit && !historicalView" type="button" class="link" @click="modifySourceDiagram(doc)">
+                                  {{ doc.managed ? '修改' : '替换为人工源图' }}
+                                </button>
+                              </div>
+                            </header>
+                            <AttachmentImage
+                              v-if="doc.contentKind === 'IMAGE' || (!doc.flow && doc.attachmentId)"
+                              :attachment-id="String(doc.attachmentId || '')"
+                              :alt="doc.title || doc.fileName || '人工上传源泳道图'"
+                            />
+                            <ProcessFlowViewer
+                              v-else-if="doc.flow"
+                              :key="`src-${selectedActivity.id}-${doc.id}-${doc.version || 0}`"
+                              :diagrams="[asFlowDiagram(doc)]"
+                              :title="selectedActivity.name"
+                              @node-click="onDiagramNodeClick"
+                            />
+                            <p v-else class="pm-muted-note">该源图缺少可展示的内容，请重新上传或绘制。</p>
+                            <div v-if="sourceVersionOpenId === doc.id" class="pm-source-versions">
+                              <p v-if="sourceVersionBusyId === doc.id" class="pm-muted-note">正在读取版本历史…</p>
+                              <p v-else-if="sourceVersionError" class="inline-error" role="alert">{{ sourceVersionError }}</p>
+                              <ol v-else-if="(sourceVersions[doc.id] || []).length">
+                                <li v-for="version in sourceVersions[doc.id]" :key="version.version">
+                                  <span class="pm-chip">v{{ version.version }}</span>
+                                  <strong>{{ sourceVersionKindLabel(version.contentKind) }}</strong>
+                                  <span v-if="version.fileName" class="pm-source-file">{{ version.fileName }}</span>
+                                  <span class="pm-source-version-meta">{{ sourceVersionTime(version.createdAt) }}<template v-if="version.changeNote"> · {{ version.changeNote }}</template></span>
+                                </li>
+                              </ol>
+                              <p v-else class="pm-muted-note">暂无版本记录。</p>
+                            </div>
+                          </article>
                         </div>
                         <div v-else class="pm-diagram-empty">
                           <Info :size="20" />
-                          <p>该活动标记包含源泳道图，但未读取到可展示的图页数据。</p>
+                          <p>该活动尚未读取到可展示的源泳道图，可补齐人工源图或查看结构泳道图。</p>
                           <button type="button" class="button" @click="diagramTab = 'structural'"><RouteIcon :size="14" />查看结构泳道图</button>
                         </div>
                       </template>
@@ -3458,6 +3772,22 @@ async function openRetireDomain(domain?: DomainRecord) {
                       </template>
 
                       <template v-else-if="activeActivityTab === 'model'">
+                        <div class="pm-model-toolbar">
+                          <div class="pm-model-toolbar-info">
+                            <span v-if="modelDraftPending" class="pm-chip is-draft">草稿修订 {{ modelDraft?.revision }}</span>
+                            <span v-else-if="modelDraftSubmitted" class="pm-chip is-draft">已提交评审</span>
+                            <span v-else-if="modelFlowPresent" class="pm-chip">已发布模型图</span>
+                            <span v-if="modelDraftPending" class="pm-muted-note">草稿已保存，待提交评审；评审发布后进入新基线，旧基线保持不变。</span>
+                            <span v-else-if="modelDraftSubmitted" class="pm-muted-note">已提交评审；评审通过并发布后进入新基线，旧基线保持不变。</span>
+                            <span v-else-if="modelFlowPresent" class="pm-muted-note">模型图随资产草稿、评审与基线版本化。</span>
+                          </div>
+                          <div class="pm-model-toolbar-actions">
+                            <button v-if="canEdit" type="button" class="button primary" :disabled="isEditing(selectedActivity)" @click="editAsset(selectedActivity)">
+                              <Pencil :size="14" aria-hidden="true" />{{ modelFlowPresent ? '编辑模型图' : '创建模型图' }}
+                            </button>
+                            <button v-if="modelDraftPending || modelDraftSubmitted" type="button" class="button" @click="standbyOpen = true">备用与待发布</button>
+                          </div>
+                        </div>
                         <p v-if="fullError" class="inline-error" role="alert">
                           模型图加载失败：{{ fullError }}
                           <button type="button" class="link" @click="retryFull(selectedActivity)">重试</button>
@@ -3466,7 +3796,16 @@ async function openRetireDomain(domain?: DomainRecord) {
                           <div class="pm-sk-canvas"><Loader2 class="spin" :size="22" /><span>正在读取活动模型图…</span></div>
                         </div>
                         <div v-else-if="fullAsset" class="pm-model-wrap">
-                          <BpmnEditor :key="String(fullAsset.id)" :model-value="bpmnModel" readonly />
+                          <BpmnEditor
+                            v-if="modelFlowPresent"
+                            :key="`${String(fullAsset.id)}-${modelDraftPending ? 'draft' : 'published'}-${modelDraft?.revision ?? 0}`"
+                            :model-value="bpmnModel"
+                            readonly
+                          />
+                          <div v-else class="pm-diagram-empty">
+                            <Network :size="20" />
+                            <p>{{ canEdit ? '该活动尚无模型图。点击“创建模型图”，可从源泳道图、结构泳道图开始，或使用空白图。' : '该活动暂无人工维护的模型图。' }}</p>
+                          </div>
                         </div>
                         <div v-else class="pm-diagram-empty">
                           <Network :size="20" />
@@ -3925,6 +4264,8 @@ async function openRetireDomain(domain?: DomainRecord) {
       :seed-flow="sourceDialogSeedFlow"
       :seed-title="sourceDialogSeedTitle"
       :initial-tab="sourceDialogInitialTab"
+      :replaces-import-id="sourceDialogReplacesId"
+      :busy="sourceDialogBusy"
       :error="sourceDialogError"
       @save="saveSourceSupplement"
       @remove="removeSourceSupplement"
@@ -3947,13 +4288,77 @@ async function openRetireDomain(domain?: DomainRecord) {
       v-model="manualOpen"
       :model="manualModel"
       :asset="manualAsset"
+      :draft="manualDraft"
       :variant="manualVariant"
       :topic="manualTopic"
       :parent-id="manualParentId"
       :historical="historical"
+      :flow-starters="drawerFlowStarters"
+      @saved="onModelSaved"
+      @published="onModelPublished"
     />
     <ModelStandbyDrawer v-model="standbyOpen" title="流程模型 · 备用与待发布" :types="['PROCESS', 'DOMAIN', 'BUSINESS_ROLE']" :editor="editor" />
     <ModelRowPreview v-if="previewRow" :row="previewRow" @close="previewRow = null" @go="goOverviewPreview" />
+    <el-dialog v-model="ledgerOpen" title="流程图纸台账" width="min(1100px, 96vw)" top="6vh" class="pm-ledger-dialog">
+      <div class="pm-ledger">
+        <div class="pm-ledger-tools">
+          <label class="pm-ledger-search">
+            <Search :size="14" aria-hidden="true" />
+            <input v-model="ledgerKeyword" type="search" placeholder="搜索活动名称、编码或领域" aria-label="搜索图纸台账" />
+          </label>
+          <div class="segmented pm-ledger-status" role="group" aria-label="按图纸状态筛选">
+            <button
+              v-for="option in ledgerStatusOptions"
+              :key="option.value"
+              type="button"
+              :aria-pressed="ledgerStatus === option.value"
+              :class="{ 'is-on': ledgerStatus === option.value }"
+              @click="ledgerStatus = option.value"
+            >
+              {{ option.label }}
+            </button>
+          </div>
+          <button type="button" class="button" :disabled="ledgerBusy" @click="loadLedger">
+            <RefreshCw :size="14" :class="{ spin: ledgerBusy }" aria-hidden="true" />刷新
+          </button>
+        </div>
+        <p class="pm-ledger-hint">统计来自服务端当前来源图库：有效导入源图 + 有效人工源图，被有效替代的导入源图不计入。模型图来自当前已发布基线。</p>
+        <p v-if="ledgerError" class="inline-error" role="alert">图纸台账加载失败：{{ ledgerError }}</p>
+        <div class="pm-ledger-table-wrap">
+          <table class="pm-ledger-table">
+            <thead>
+              <tr>
+                <th>活动</th>
+                <th>业务领域</th>
+                <th>源图</th>
+                <th>导入 / 人工 / 替代</th>
+                <th>模型图</th>
+                <th>状态</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in ledgerRows" :key="row.assetId">
+                <td>
+                  <strong>{{ row.assetName }}</strong>
+                  <small>{{ row.assetCode }}<template v-if="row.orderNo"> · {{ row.orderNo }}</template></small>
+                </td>
+                <td>{{ row.topic || '—' }}</td>
+                <td class="is-num">{{ row.sourceCount }}</td>
+                <td class="is-num">{{ row.importedCount }} / {{ row.manualCount }} / {{ row.replacedCount }}</td>
+                <td>{{ row.hasModelDiagram ? '有模型图' : '无' }}</td>
+                <td>
+                  <span class="pm-ledger-state" :class="`is-${String(row.sourceStatus || '').toLowerCase()}`">{{ ledgerStatusLabel(row) }}</span>
+                </td>
+                <td><button type="button" class="link" @click="goLedgerRow(row)">定位活动</button></td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-if="ledgerBusy && !ledgerRows.length" class="pm-muted-note" role="status">正在读取图纸台账…</p>
+          <p v-else-if="!ledgerBusy && !ledgerRows.length" class="pm-muted-note">没有符合条件的 L3 活动。</p>
+        </div>
+      </div>
+    </el-dialog>
   </div>
 </template>
 
@@ -5001,7 +5406,6 @@ button.pm-crumb:hover {
   padding: 11px 12px 12px;
   background: #fcfdfe;
 }
-
 .pm-sec-head {
   display: flex;
   align-items: center;
@@ -6892,4 +7296,44 @@ button.pm-crumb:hover {
 }
 .pm-context-state { min-height: 220px; }
 .pm-uploaded-source { display: grid; gap: 8px; margin-bottom: 10px; }
+
+/* ---------- 服务端源图与模型图入口 ---------- */
+.pm-source-docs { display: grid; gap: 12px; }
+.pm-source-doc { display: grid; gap: 8px; padding: 10px 11px; border: 1px solid #e2e9f1; border-radius: 10px; background: #fbfdff; min-width: 0; }
+.pm-source-doc-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.pm-source-doc-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.pm-source-doc-title strong { color: #2c4259; font-size: 13px; }
+.pm-source-doc-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pm-source-origin { padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; background: #eef2f7; color: #516377; }
+.pm-source-origin.is-imported { background: #f1f0ea; color: #75683f; }
+.pm-source-origin.is-upload { background: #eaf4ee; color: #256b46; }
+.pm-source-origin.is-draw { background: #edf2fb; color: #345f95; }
+.pm-source-file { color: #78889a; font-size: 11.5px; overflow-wrap: anywhere; }
+.pm-source-versions { padding: 8px 10px; border: 1px dashed #d4deea; border-radius: 8px; background: #fff; }
+.pm-source-versions ol { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.pm-source-versions li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: #4d6076; }
+.pm-source-version-meta { color: #8493a5; font-size: 11.5px; }
+.pm-chip.is-draft { background: #fff4dd; color: #8a5c11; }
+.pm-chip.is-replace { background: #f3ecfa; color: #694391; }
+.pm-model-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.pm-model-toolbar-info { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; min-width: 0; }
+.pm-model-toolbar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pm-ledger { display: grid; gap: 10px; min-width: 0; }
+.pm-ledger-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pm-ledger-search { display: flex; align-items: center; gap: 6px; flex: 1 1 240px; min-height: 32px; padding: 0 9px; border: 1px solid #dbe3ed; border-radius: 7px; background: #fff; color: #7c8b9d; }
+.pm-ledger-search input { flex: 1; min-width: 0; border: 0; outline: 0; font-size: 12.5px; color: #2d3d4f; background: transparent; }
+.pm-ledger-status { flex-wrap: wrap; }
+.pm-ledger-status button.is-on { color: #fff; background: #3c6a9e; }
+.pm-ledger-hint { margin: 0; color: #7d8c9e; font-size: 11.5px; line-height: 1.6; }
+.pm-ledger-table-wrap { max-height: 56vh; overflow: auto; border: 1px solid #e2e9f1; border-radius: 9px; }
+.pm-ledger-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.pm-ledger-table th { position: sticky; top: 0; z-index: 1; padding: 8px 10px; text-align: left; font-weight: 600; color: #52657a; background: #f5f8fb; white-space: nowrap; }
+.pm-ledger-table td { padding: 8px 10px; border-top: 1px solid #edf1f6; color: #3b4d61; vertical-align: top; }
+.pm-ledger-table td strong { display: block; color: #263b51; font-size: 12.5px; }
+.pm-ledger-table td small { color: #8594a6; font-size: 11px; }
+.pm-ledger-table td.is-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pm-ledger-state { padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; background: #eef2f7; color: #516377; white-space: nowrap; }
+.pm-ledger-state.is-missing { background: #fdeeee; color: #a33b3b; }
+.pm-ledger-state.is-manual { background: #eef1fb; color: #3f5b99; }
+.pm-ledger-state.is-covered { background: #eaf5ee; color: #2b6f49; }
 </style>

@@ -53,10 +53,12 @@ class ProcessScenarioService {
     private final CoreData data;
     private final JdbcTemplate jdbc;
     private final boolean postgres;
+    private final ProcessSourceDiagramService sourceDiagrams;
 
-    ProcessScenarioService(CoreData data) {
+    ProcessScenarioService(CoreData data, ProcessSourceDiagramService sourceDiagrams) {
         this.data = data;
         this.jdbc = data.jdbc;
+        this.sourceDiagrams = sourceDiagrams;
         Boolean pg = jdbc.execute((ConnectionCallback<Boolean>) connection ->
                 connection.getMetaData().getDatabaseProductName().toLowerCase(Locale.ROOT).contains("postgresql"));
         this.postgres = Boolean.TRUE.equals(pg);
@@ -530,14 +532,7 @@ class ProcessScenarioService {
     }
 
     private Map<String, Integer> diagramCounts(String org) {
-        Map<String, Integer> counts = new HashMap<>();
-        jdbc.query("""
-                SELECT asset_id, COUNT(*) AS diagram_count FROM eam_process_diagram
-                WHERE org_id = ? AND asset_id IS NOT NULL GROUP BY asset_id
-                """, rs -> {
-            counts.put(rs.getString(1), rs.getInt(2));
-        }, org);
-        return counts;
+        return sourceDiagrams.sourceCountsByAsset(org);
     }
 
     private Map<String, List<String>> partOfTargets(String org, String baseline, Collection<String> sourceIds) {

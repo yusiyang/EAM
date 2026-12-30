@@ -97,6 +97,12 @@ class ProcessDiagramService {
                 WHERE org_id = ? AND media_kind = 'pptx' AND LOWER(file_name) LIKE '%2.11%'
                 ORDER BY relative_path, id
                 """, org);
+        // Rebuilding imported evidence must keep stable ids so active manual replacements
+        // and the source/version audit trail remain linked to the same imported page.
+        Map<String, String> previousIds = new HashMap<>();
+        jdbc.query("SELECT id, source_file_id, slide_no FROM eam_process_diagram WHERE org_id = ?", rs -> {
+            previousIds.put(rs.getString(2) + "|" + rs.getInt(3), rs.getString(1));
+        }, org);
         int fileCount = 0, missingFiles = 0, parsedSlides = 0, stored = 0, matched = 0, unmatched = 0, noFlow = 0, failedSlides = 0;
         var rows = new ArrayList<Object[]>();
         OffsetDateTime ts = now();
@@ -120,7 +126,8 @@ class ProcessDiagramService {
                     flow.put("sourcePath", file.get("relative_path"));
                     flow.put("topic", topic);
                     Map<String, Object> bpmn = toBpmn(flow);
-                    rows.add(new Object[] {UUID.randomUUID().toString(), org, target == null ? null : target.id(), topic,
+                    String stableId = previousIds.getOrDefault(file.get("id") + "|" + slideNo, UUID.randomUUID().toString());
+                    rows.add(new Object[] {stableId, org, target == null ? null : target.id(), topic,
                             truncate(result.title(), 390), file.get("id"), truncate(String.valueOf(file.get("file_name")), 390),
                             file.get("relative_path"), slideNo, "ACTIVITY_TASK_CHART",
                             ((Number) flow.getOrDefault("width", 1280)).doubleValue(),
@@ -732,7 +739,7 @@ class ProcessDiagramService {
         return value.isBlank() ? UUID.randomUUID().toString().substring(0, 8) : value;
     }
 
-    private Map<String, Object> toBpmn(Map<String, Object> flow) {
+    Map<String, Object> toBpmn(Map<String, Object> flow) {
         List<Map<String, Object>> sourceLanes = listOfMaps(flow.get("lanes"));
         List<Map<String, Object>> sourceNodes = listOfMaps(flow.get("nodes"));
         List<Map<String, Object>> sourceEdges = listOfMaps(flow.get("edges"));
