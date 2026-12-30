@@ -247,6 +247,19 @@ class ProcessSourceDiagramServiceTest {
         placeholder.put("valueStreamCode", "VS-TEST");
         placeholder.put("valueStreamName", "测试价值流");
         insertAsset(actor.orgId(), "PROCESS", "PLACEHOLDER-L3", "动宾结构\n《价值流清单》活动名单", placeholder);
+        Map<String, Object> valueStream = new LinkedHashMap<>();
+        valueStream.put("level", "L2");
+        valueStream.put("processKind", "VALUE_STREAM");
+        valueStream.put("topic", "测试领域");
+        valueStream.put("orderNo", "1");
+        insertAsset(actor.orgId(), "PROCESS", "PLACEHOLDER-L2", "价值流占位", valueStream);
+        Map<String, Object> task = new LinkedHashMap<>();
+        task.put("level", "L4");
+        task.put("processKind", "TASK");
+        task.put("topic", "测试领域");
+        task.put("orderNo", "1-1-1-4");
+        task.put("businessRole", "主责角色");
+        insertAsset(actor.orgId(), "PROCESS", "PLACEHOLDER-L4", "任务占位", task);
         assertEquals(1, sources.ledger(actor, "", "").size());
 
         List<ProcessSourceDiagramService.LedgerRow> ledger = sources.ledger(actor, "", "MANUAL");

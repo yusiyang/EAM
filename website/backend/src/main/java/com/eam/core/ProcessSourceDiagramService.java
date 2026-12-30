@@ -261,6 +261,7 @@ class ProcessSourceDiagramService {
             String processKind = attrs.path("processKind").asText("");
             String topic = attrs.path("topic").asText(attrs.path("domainName").asText(""));
             String orderNo = attrs.path("orderNo").asText("");
+            if (!"L3".equals(level) && !"ACTIVITY".equals(processKind)) continue;
             if (!ProcessScenarioService.cleanProcess(asset.name(), topic, level, processKind, orderNo,
                     attrs.path("valueStreamCode").asText(""), attrs.path("valueStreamName").asText(""))) continue;
             if (!needle.isEmpty() && !(asset.name() + " " + asset.code() + " " + topic).toLowerCase(Locale.ROOT).contains(needle)) continue;
