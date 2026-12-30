@@ -3023,7 +3023,8 @@ async function openRetireDomain(domain?: DomainRecord) {
             <button type="button" class="link" @click="loadDomainRecords(true)">重试</button>
           </p>
 
-          <div class="pm-overview-body" :class="{ 'is-blocks': overviewView === 'blocks' }">
+          <Transition name="model-view-swap" mode="out-in">
+          <div :key="overviewView" class="pm-overview-body" :class="{ 'is-blocks': overviewView === 'blocks' }">
             <DirectoryTree
               v-if="overviewView === 'directory'"
               ref="overviewTree"
@@ -3139,6 +3140,7 @@ async function openRetireDomain(domain?: DomainRecord) {
           </template>
             </div>
           </div>
+          </Transition>
         </template>
 
         <div v-else class="panel pm-empty">
@@ -3191,6 +3193,8 @@ async function openRetireDomain(domain?: DomainRecord) {
           </div>
         </div>
 
+        <Transition name="model-view-swap" mode="out-in">
+        <div :key="domainPage" class="pm-domain-page">
         <section v-if="currentDomain && domainPage === 'summary'" class="panel pm-domain-panel" :aria-label="`PDS摘要 ${currentDomain.name}`">
           <header class="pm-domain-panel-head">
             <div class="pm-domain-panel-title">
@@ -3391,7 +3395,8 @@ async function openRetireDomain(domain?: DomainRecord) {
             </div>
 
             <!-- 流程清单 -->
-          <section v-if="viewParam === 'list'" class="panel pm-list-panel">
+          <Transition name="model-view-swap" mode="out-in">
+          <section v-if="viewParam === 'list'" key="list" class="panel pm-list-panel">
             <div class="pm-list-tools">
               <label class="search pm-list-search">
                 <Search :size="15" />
@@ -3468,7 +3473,7 @@ async function openRetireDomain(domain?: DomainRecord) {
           </section>
 
           <!-- 泳道工作台 -->
-          <div v-else class="pm-layout">
+          <div v-else key="swimlane" class="pm-layout">
             <DirectoryTree
               class="panel tree-panel pm-tree-panel"
               title="流程目录"
@@ -3650,6 +3655,8 @@ async function openRetireDomain(domain?: DomainRecord) {
                         </button>
                       </div>
 
+                      <Transition name="model-view-swap" mode="out-in">
+                      <div :key="activeActivityTab || 'empty'" class="pm-activity-tab-state">
                       <template v-if="activeActivityTab === 'source'">
                         <div v-if="activeSelectedDiagramValidations.length" class="pm-validation-box" :class="{ 'is-hard': selectedValidationHardCount > 0 }">
                           <div class="pm-validation-head">
@@ -3818,6 +3825,8 @@ async function openRetireDomain(domain?: DomainRecord) {
                         <RouteIcon :size="20" />
                         <p>当前活动暂无可展示的泳道图。</p>
                       </div>
+                      </div>
+                      </Transition>
                     </section>
 
                     <div class="pm-l3-lower">
@@ -3965,6 +3974,7 @@ async function openRetireDomain(domain?: DomainRecord) {
               </Transition>
             </div>
           </div>
+          </Transition>
           </template>
         </template>
 
@@ -3973,6 +3983,8 @@ async function openRetireDomain(domain?: DomainRecord) {
             <h3>正在等待领域数据…</h3>
           <button type="button" class="button" @click="loadScenario(scenarioParam, true)"><RefreshCw :size="14" />重新加载</button>
         </div>
+        </div>
+        </Transition>
       </div>
     </Transition>
 
@@ -4373,6 +4385,13 @@ async function openRetireDomain(domain?: DomainRecord) {
 
 .pm-overview,
 .pm-workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  align-content: start;
+}
+.pm-domain-page {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
@@ -5407,6 +5426,10 @@ button.pm-crumb:hover {
   padding: 11px 12px 12px;
   background: #fcfdfe;
 }
+.pm-activity-tab-state {
+  min-width: 0;
+}
+
 .pm-sec-head {
   display: flex;
   align-items: center;
