@@ -57,8 +57,11 @@ for entry in "$RELEASE_DIR/frontend"/*; do
   if [ "$name" = "index.html" ] || [ "$name" = "assets" ]; then
     continue
   fi
-  cp -a "$entry" "$FRONT/.$name.next"
-  mv -f "$FRONT/.$name.next" "$FRONT/$name"
+  next="$FRONT/.$name.next"
+  rm -rf -- "$next"
+  cp -a "$entry" "$next"
+  rm -rf -- "$FRONT/$name"
+  mv -f -- "$next" "$FRONT/$name"
 done
 
 cp "$RELEASE_DIR/frontend/index.html" "$FRONT/.index.html.next"
