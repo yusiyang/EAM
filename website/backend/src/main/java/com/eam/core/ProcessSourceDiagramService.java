@@ -185,6 +185,20 @@ class ProcessSourceDiagramService {
                 """, (rs, row) -> versionView(versionRow(rs)), org, doc.id());
     }
 
+    /** 当前版本为图片时返回附件 ID；读取权限由业务流程接口统一按机构判断。 */
+    String imageAttachmentId(CurrentUser actor, String id) {
+        List<String> ids = jdbc.query("""
+                SELECT v.attachment_id FROM eam_process_source_diagram d
+                JOIN eam_process_source_diagram_version v ON v.org_id = d.org_id AND v.diagram_id = d.id
+                    AND v.version_no = d.current_version
+                WHERE d.org_id = ? AND d.id = ? AND d.status = 'ACTIVE' AND v.content_kind = 'IMAGE'
+                """, (rs, row) -> rs.getString(1), actor.orgId(), CoreData.resourceId(id, "sourceDiagramId"));
+        if (ids.isEmpty() || ids.get(0) == null || ids.get(0).isBlank()) {
+            throw error(HttpStatus.NOT_FOUND, "Source diagram image not found");
+        }
+        return ids.get(0);
+    }
+
     List<Map<String, Object>> merged(CurrentUser actor, String assetId) {
         String org = actor.orgId();
         List<SourceDocumentView> manual = jdbc.query("""

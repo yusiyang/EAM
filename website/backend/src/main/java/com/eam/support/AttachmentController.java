@@ -111,7 +111,17 @@ public class AttachmentController {
 
     @GetMapping("/{id}/download")
     public ResponseEntity<Resource> download(@PathVariable String id) {
-        Attachment attachment = get(id);
+        return stream(get(id));
+    }
+
+    /** 按机构读取附件，供已校验业务对象访问权限的接口复用。 */
+    public ResponseEntity<Resource> downloadInOrganization(String orgId, String id) {
+        List<Attachment> results = query("id = ? AND org_id = ?", id, orgId);
+        return stream(results.stream().findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Attachment not found")));
+    }
+
+    private ResponseEntity<Resource> stream(Attachment attachment) {
         Resource resource = new FileSystemResource(directory.resolve(attachment.id()));
         if (!resource.isReadable()) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Attachment content not available");

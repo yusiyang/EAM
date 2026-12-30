@@ -1,8 +1,11 @@
 package com.eam.core;
 
 import com.eam.security.Access;
+import com.eam.support.AttachmentController;
 import java.util.List;
 import java.util.Map;
+import org.springframework.core.io.Resource;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -19,9 +22,11 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1")
 class ProcessSourceDiagramController {
     private final ProcessSourceDiagramService sources;
+    private final AttachmentController attachments;
 
-    ProcessSourceDiagramController(ProcessSourceDiagramService sources) {
+    ProcessSourceDiagramController(ProcessSourceDiagramService sources, AttachmentController attachments) {
         this.sources = sources;
+        this.attachments = attachments;
     }
 
     @PostMapping("/modeling/assets/{assetId}/source-diagrams")
@@ -55,6 +60,12 @@ class ProcessSourceDiagramController {
     @GetMapping("/modeling/source-diagrams/{id}/versions")
     List<ProcessSourceDiagramService.SourceVersionView> versions(@PathVariable String id) {
         return sources.versions(Access.user(), id);
+    }
+
+    @GetMapping("/modeling/source-diagrams/{id}/image")
+    ResponseEntity<Resource> image(@PathVariable String id) {
+        var actor = Access.user();
+        return attachments.downloadInOrganization(actor.orgId(), sources.imageAttachmentId(actor, id));
     }
 
     @GetMapping("/modeling/process/diagram-summary")

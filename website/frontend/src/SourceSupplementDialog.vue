@@ -2,8 +2,8 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { Info, Pencil, Trash2, TriangleAlert, Upload } from 'lucide-vue-next'
 import type { Asset } from './api'
-import AttachmentImage from './AttachmentImage.vue'
 import ProcessFlowViewer from './ProcessFlowViewer.vue'
+import SourceDiagramImage from './SourceDiagramImage.vue'
 import SourceSwimlaneEditor from './SourceSwimlaneEditor.vue'
 import {
   SOURCE_SUPPLEMENT_FORMAT,
@@ -63,9 +63,9 @@ const visible = computed({
 })
 const dialogTitle = computed(() => props.existing ? '管理人工源图' : props.seedFlow ? '替换导入源图' : '补齐源泳道图')
 const shownError = computed(() => localError.value || props.error || '')
-const existingImageAttachmentId = computed(() => {
+const existingImageDocumentId = computed(() => {
   if (tab.value !== 'upload' || dataUrl.value || uploadedFlow.value) return ''
-  return props.existing?.contentKind === 'IMAGE' ? String(props.existing.attachmentId || '') : ''
+  return props.existing?.contentKind === 'IMAGE' ? String(props.existing.id || '') : ''
 })
 const uploadPreview = computed<ProcessDiagram[]>(() => {
   if (!uploadedFlow.value || !props.activity) return []
@@ -423,8 +423,8 @@ watch([tab, title, dataUrl, uploadedFlow, drawFlow], () => {
         <div v-else-if="uploadedFlow" class="ssd-preview is-flow">
           <ProcessFlowViewer :diagrams="uploadPreview" :title="activity.name" />
         </div>
-        <div v-else-if="existingImageAttachmentId" class="ssd-preview is-image">
-          <AttachmentImage :attachment-id="existingImageAttachmentId" :alt="`${activity.name} 的当前源泳道图`" />
+        <div v-else-if="existingImageDocumentId" class="ssd-preview is-image">
+          <SourceDiagramImage :diagram-id="existingImageDocumentId" :alt="`${activity.name} 的当前源泳道图`" />
         </div>
         <div v-else class="ssd-upload-empty">
           <Upload :size="20" aria-hidden="true" />

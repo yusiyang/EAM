@@ -62,6 +62,7 @@ import { variantOfAsset, type ManualModel, type ProcessVariant } from './manualE
 import { PDS_SEARCH_FIELDS, matchesModelSearch, type SearchCondition } from './modelSearch'
 import ProcessFlowViewer from './ProcessFlowViewer.vue'
 import SourceSupplementDialog from './SourceSupplementDialog.vue'
+import SourceDiagramImage from './SourceDiagramImage.vue'
 import { assetFields } from './fields'
 import { levelClass } from './levels'
 import {
@@ -3721,9 +3722,9 @@ async function openRetireDomain(domain?: DomainRecord) {
                                 </button>
                               </div>
                             </header>
-                            <AttachmentImage
+                            <SourceDiagramImage
                               v-if="doc.contentKind === 'IMAGE' || (!doc.flow && doc.attachmentId)"
-                              :attachment-id="String(doc.attachmentId || '')"
+                              :diagram-id="doc.id"
                               :alt="doc.title || doc.fileName || '人工上传源泳道图'"
                             />
                             <ProcessFlowViewer

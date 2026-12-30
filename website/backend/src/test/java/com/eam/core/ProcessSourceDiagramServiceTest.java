@@ -175,11 +175,15 @@ class ProcessSourceDiagramServiceTest {
                         1200d, 800d, null, null, null, null));
         assertEquals("IMAGE", created.contentKind());
         assertEquals(first, created.attachmentId());
+        assertEquals(first, sources.imageAttachmentId(actor, created.id()));
+        CurrentUser outsider = createActor("VIEWER");
+        assertThrows(ResponseStatusException.class, () -> sources.imageAttachmentId(outsider, created.id()));
         ProcessSourceDiagramService.SourceDocumentView versioned = sources.addVersion(actor, created.id(),
                 new ProcessSourceDiagramService.VersionRequest("upload", "image", second, "第二版.png", 1200d, 800d,
                         null, "替换图片"));
         assertEquals(2, versioned.version());
         assertEquals(second, versioned.attachmentId());
+        assertEquals(second, sources.imageAttachmentId(actor, created.id()));
 
         String pdf = UUID.randomUUID().toString();
         jdbc.update("""
