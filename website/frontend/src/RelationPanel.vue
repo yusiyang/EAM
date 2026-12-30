@@ -2,20 +2,30 @@
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { GitFork, Maximize2, Minimize2 } from 'lucide-vue-next'
-import { api, errorText, segment, type Asset, type Data } from './api'
+import { api, errorText, segment, user, type Asset, type Data } from './api'
 import { label, text } from './ui'
+import RelationEditorDrawer from './RelationEditorDrawer.vue'
+import {
+  changeRelation,
+  loadRelationTypes,
+  queryRelations,
+  type RelationChangeResult,
+  type RelationRecord,
+  type RelationTypeDefinition,
+} from './relationFoundation'
 
-interface ModelRelation { id: string; sourceId: string; sourceCode: string; sourceName: string; sourceType: string; targetId: string; targetCode: string; targetName: string; targetType: string; type: string; relationKey?: string; sourceRelationId?: string; name?: string; rawType?: string; metadata?: Data }
 interface ErRelation { id: string; sourceId: string; targetId: string; sourceName?: string; targetName?: string; cardinality?: string; rawCardinality?: string; relationType?: string; sourceRelationId?: string; relationName?: string; description?: string; constraintText?: string; ruleText?: string; confirmationState?: string }
 interface Attribute { id: string; name: string; pk?: boolean; fk?: boolean; type?: string; definition?: string; valueScope?: string; sourceOccurrences?: unknown[] }
 interface KeyRow { id: string; keyKind: string; name: string; attributes?: string[]; targetAttributes?: string[]; confirmationState?: string }
 interface Occurrence { diagramId: string; diagramName: string; diagramVersion: number; topic?: string; pageNo: number; title?: string; occurrenceKey?: string }
 
-const props = withDefaults(defineProps<{ assetId: string; assetName?: string; baselineId?: string; returnToEntity?: string }>(), { assetName: '', baselineId: '', returnToEntity: '' })
+const props = withDefaults(defineProps<{ assetId: string; assetName?: string; baselineId?: string; returnToEntity?: string; editable?: boolean }>(), { assetName: '', baselineId: '', returnToEntity: '', editable: true })
 const emit = defineEmits<{ select: [Asset] }>()
-const relations = ref<ModelRelation[]>([]), erRelations = ref<ErRelation[]>([]), attributes = ref<Attribute[]>([]), keys = ref<KeyRow[]>([]), occurrences = ref<Occurrence[]>([])
+const relations = ref<RelationRecord[]>([]), relationTotal = ref(0), relationPage = ref(1), relationLoadingMore = ref(false), relationTypeOptions = ref<RelationTypeDefinition[]>([])
+const relationTypeFilter = ref(''), relationDirection = ref<'BOTH' | 'IN' | 'OUT'>('BOTH')
+const relationEditorOpen = ref(false), editingRelation = ref<RelationRecord | null>(null), relationNotice = ref<RelationChangeResult | null>(null)
+const erRelations = ref<ErRelation[]>([]), attributes = ref<Attribute[]>([]), keys = ref<KeyRow[]>([]), occurrences = ref<Occurrence[]>([])
 const busy = ref(false), error = ref('')
-const relationLimit = ref(12)
 const erLimit = ref(20)
 const chartSvg = ref<SVGSVGElement | null>(null)
 const nodePositions = ref<Record<string, { x: number; y: number }>>({})
@@ -26,57 +36,118 @@ let velocities: Record<string, { x: number; y: number }> = {}
 let animationFrame: number | null = null
 const centerId = computed(() => String(props.assetId))
 const markerId = `rel-${String(useId()).replace(/[^a-zA-Z0-9_-]/g, '')}`
-type RelationCategory = 'hierarchy' | 'dependency' | 'association' | 'other'
-const relationColors: Record<RelationCategory, string> = { hierarchy: '#2f80c2', dependency: '#d97706', association: '#1f9d55', other: '#8a95a5' }
-const relationLabels: Record<RelationCategory, string> = { hierarchy: '隶属', dependency: '依赖', association: '关联', other: '其他' }
-const relationDashes: Record<RelationCategory, string> = { hierarchy: '', dependency: '6 4', association: '', other: '2 3' }
+type RelationCategory = 'hierarchy' | 'dependency' | 'association' | 'structure' | 'other'
+const relationColors: Record<RelationCategory, string> = { hierarchy: '#2f80c2', dependency: '#d97706', association: '#1f9d55', structure: '#8a95a5', other: '#8a95a5' }
+const relationLabels: Record<RelationCategory, string> = { hierarchy: '隶属', dependency: '依赖', association: '关联', structure: '结构', other: '其他' }
+const relationDashes: Record<RelationCategory, string> = { hierarchy: '', dependency: '6 4', association: '', structure: '2 3', other: '2 3' }
 function relationCategory(relationType?: string, rawType?: string): RelationCategory {
   const raw = `${rawType || ''} ${relationType || ''}`.toUpperCase()
   if (/从属|隶属|PART_OF|IN_TOPIC|IN_DOMAIN|BELONGS_TO|CONTAINS|COMPOSED_OF|上级|下级/.test(raw)) return 'hierarchy'
   if (/依赖|DEPENDS_ON|READS|WRITES|REQUIRES|REALIZED_BY|SUPPORTS|CALLS|PROVIDES|HOSTS|FLOWS_TO|TRIGGERS|STARTS|INPUT_ENTITY|OUTPUT_ENTITY/.test(raw)) return 'dependency'
   if (/关联|RELATES_TO|MAPS_TO|CORRESPONDS_TO|SERVES_CUSTOMER|USES_PRODUCT|VIA_CHANNEL|WITH_PARTNER|OPERATES|PRIMARY_ENTITY|PERFORMED_BY/.test(raw)) return 'association'
+  if (/SEQUENCE|PARALLEL|EXCLUSIVE|USES_COMPONENT|HAS_CONDITION|HAS_INFO|CONFIGURES_CONDITION/.test(raw)) return 'structure'
   return 'other'
 }
+const canEdit = computed(() => props.editable && !props.baselineId && ['ADMIN', 'DESIGNER'].includes(user.value?.role || ''))
 
 function query(extra = '') { return `${props.baselineId ? `baselineId=${segment(props.baselineId)}` : ''}${extra ? `&${extra}` : ''}` }
+function relationQuery(page: number) {
+  return {
+    assetId: props.assetId,
+    baselineId: props.baselineId || undefined,
+    direction: relationDirection.value,
+    type: relationTypeFilter.value || undefined,
+    page,
+    pageSize: 100,
+  }
+}
 async function load() {
   if (!props.assetId) return
   busy.value = true; error.value = ''
   try {
     const q = query()
-    const [rel, erRel, attr, key, occ] = await Promise.all([
-      api<ModelRelation[]>(`/modeling/relations?assetId=${segment(props.assetId)}${props.baselineId ? `&baselineId=${segment(props.baselineId)}` : ''}`, { timeout: 60000 }),
+    const [rel, types, erRel, attr, key, occ] = await Promise.all([
+      queryRelations(relationQuery(1)),
+      loadRelationTypes(),
       api<{ items: ErRelation[] }>(`/er/relations?entityId=${segment(props.assetId)}&pageSize=200${q ? `&${q}` : ''}`, { timeout: 60000 }),
       api<{ items: Attribute[] }>(`/er/attributes?entityId=${segment(props.assetId)}&pageSize=200${q ? `&${q}` : ''}`, { timeout: 60000 }),
       api<{ items: KeyRow[] }>(`/er/keys?entityId=${segment(props.assetId)}&pageSize=200${q ? `&${q}` : ''}`, { timeout: 60000 }),
       api<Occurrence[]>(`/er/assets/${segment(props.assetId)}/occurrences${props.baselineId ? `?baselineId=${segment(props.baselineId)}` : ''}`, { timeout: 60000 }),
     ])
-    relations.value = rel
+    relations.value = rel.items
+    relationTotal.value = rel.total
+    relationPage.value = rel.page
+    relationTypeOptions.value = types.filter((item) => item.active)
     erRelations.value = erRel.items || []
     attributes.value = attr.items || []
     keys.value = key.items || []
     occurrences.value = occ
   } catch (failure) { error.value = errorText(failure) } finally { busy.value = false }
 }
+async function loadMoreRelations() {
+  if (busy.value || relationLoadingMore.value || relations.value.length >= relationTotal.value) return
+  relationLoadingMore.value = true
+  try {
+    const next = await queryRelations(relationQuery(relationPage.value + 1))
+    const seen = new Set(relations.value.map((item) => item.id))
+    relations.value = [...relations.value, ...next.items.filter((item) => !seen.has(item.id))]
+    relationTotal.value = next.total
+    relationPage.value = next.page
+  } catch (failure) { error.value = errorText(failure) } finally { relationLoadingMore.value = false }
+}
+function openAddRelation() {
+  editingRelation.value = null
+  relationNotice.value = null
+  relationEditorOpen.value = true
+}
+function openEditRelation(relation: RelationRecord) {
+  editingRelation.value = relation
+  relationNotice.value = null
+  relationEditorOpen.value = true
+}
+function onRelationChanged(result: RelationChangeResult) {
+  relationNotice.value = result
+}
+async function removeRelation(relation: RelationRecord) {
+  if (!window.confirm(`确认从源资产草稿中移除“${relation.typeName || relation.type}”关系？`)) return
+  try {
+    const result = await changeRelation({
+      operation: 'REMOVE',
+      sourceId: relation.sourceId,
+      previousTargetId: relation.targetId,
+      previousType: relation.type,
+      previousRelationKey: relation.relationKey,
+    })
+    relationNotice.value = result
+    error.value = ''
+  } catch (failure) { error.value = errorText(failure) }
+}
+async function reloadRelations() {
+  relationNotice.value = null
+  await load()
+}
 watch(() => [props.assetId, props.baselineId], () => { chartExpanded.value = false; void load() }, { immediate: true })
 
-const endpoint = (rel: ModelRelation) => {
+const endpoint = (rel: RelationRecord) => {
   const outgoing = String(rel.sourceId) === String(props.assetId)
   return { outgoing, id: outgoing ? rel.targetId : rel.sourceId, name: outgoing ? rel.targetName : rel.sourceName, code: outgoing ? rel.targetCode : rel.sourceCode, type: outgoing ? rel.targetType : rel.sourceType }
 }
-function metadata(rel: ModelRelation) { return (rel.metadata || {}) as Data }
+function metadata(rel: RelationRecord) { return (rel.metadata || {}) as Data }
+function relationItemCategory(rel: RelationRecord): RelationCategory {
+  const category = String(rel.category || '').toLowerCase()
+  return category in relationColors ? category as RelationCategory : relationCategory(rel.type, String(rel.rawType || metadata(rel).rawType || ''))
+}
 const relationsWithConstraint = computed(() => relations.value.map(rel => ({
   relation: rel,
   endpoint: endpoint(rel),
   constraint: String(metadata(rel).constraint || metadata(rel).constraintText || ''),
   rule: String(metadata(rel).businessRule || metadata(rel).ruleText || ''),
   description: String(metadata(rel).description || ''),
-  category: relationCategory(rel.type, String(rel.rawType || metadata(rel).rawType || '')),
+  category: relationItemCategory(rel),
   er: erRelations.value.find(er => (String(er.sourceId) === String(rel.sourceId) && String(er.targetId) === String(rel.targetId))
     || (String(er.sourceId) === String(rel.targetId) && String(er.targetId) === String(rel.sourceId))
     || (er.sourceRelationId && rel.sourceRelationId && er.sourceRelationId === rel.sourceRelationId)),
 })))
-const displayedRelations = computed(() => relationsWithConstraint.value.slice(0, relationLimit.value))
 const displayedErRelations = computed(() => erRelations.value.slice(0, erLimit.value))
 
 function clonePositions(source: Record<string, { x: number; y: number }>) {
@@ -122,7 +193,7 @@ const chartNodes = computed(() => {
   map.set(String(props.assetId), { id: String(props.assetId), name: props.assetName || '当前资产', code: '当前资产', type: 'SELF', edge: '' })
   for (const item of relationsWithConstraint.value) {
     if (!item.endpoint.id || map.has(String(item.endpoint.id))) continue
-    map.set(String(item.endpoint.id), { id: String(item.endpoint.id), name: item.endpoint.name, code: item.endpoint.code, type: item.endpoint.type, edge: label(item.relation.type) })
+    map.set(String(item.endpoint.id), { id: String(item.endpoint.id), name: item.endpoint.name, code: item.endpoint.code, type: item.endpoint.type, edge: item.relation.typeName || label(item.relation.type) })
   }
   for (const er of erRelations.value) {
     const otherId = String(er.sourceId) === String(props.assetId) ? String(er.targetId) : String(er.sourceId)
@@ -140,7 +211,7 @@ const chartEdges = computed(() => {
     const otherId = String(item.endpoint.id || '')
     if (!otherId || otherId === center) continue
     const outgoing = item.endpoint.outgoing
-    const relationName = item.relation.name || label(item.relation.type)
+    const relationName = item.relation.name || item.relation.typeName || label(item.relation.type)
     edges.push({
       id: `relation-${item.relation.id}`, otherId, outgoing, category: item.category, label: relationName,
       detail: `${outgoing ? '出项（当前 → 关联）' : '入项（关联 → 当前）'} · ${relationLabels[item.category]} · ${relationName}${item.relation.sourceRelationId ? ` · ${item.relation.sourceRelationId}` : ''}`,
@@ -289,8 +360,29 @@ function clip(value: string, max = 10) { return value.length > max ? value.slice
 </script>
 <template>
   <section class="relation-panel">
-    <div class="relation-heading"><h4><GitFork :size="16" />关联关系与约束</h4><span v-if="busy" class="muted">加载中…</span></div>
+    <div class="relation-heading">
+      <h4><GitFork :size="16" />关联关系与约束</h4>
+      <div class="relation-heading-actions">
+        <span v-if="busy" class="muted">加载中…</span>
+        <button v-if="canEdit" type="button" class="button primary relation-add" @click="openAddRelation">新增关系</button>
+      </div>
+    </div>
+    <div v-if="relationTypeOptions.length" class="relation-filters">
+      <select v-model="relationDirection" aria-label="按入向或出向筛选" @change="reloadRelations">
+        <option value="BOTH">全部方向</option>
+        <option value="OUT">只看当前资产指向其他资产</option>
+        <option value="IN">只看其他资产指向当前资产</option>
+      </select>
+      <select v-model="relationTypeFilter" aria-label="按关系类型筛选" @change="reloadRelations">
+        <option value="">全部关系类型</option>
+        <option v-for="item in relationTypeOptions" :key="item.code" :value="item.code">{{ item.name }} · {{ item.code }}</option>
+      </select>
+    </div>
     <p v-if="error" class="inline-error">{{ error }}</p>
+    <p v-if="relationNotice" class="relation-notice" role="status">
+      关系变更已保存到源资产草稿，修订 {{ relationNotice.revision }}。
+      <RouterLink class="link" :to="{ path: '/modeling', query: { draft: relationNotice.draftId } }">打开草稿</RouterLink>
+    </p>
     <template v-if="!busy || relations.length || erRelations.length">
       <Teleport to="body" :disabled="!chartExpanded">
         <div v-if="chartExpanded" class="chart-backdrop" @click="chartExpanded = false"></div>
@@ -326,7 +418,7 @@ function clip(value: string, max = 10) { return value.length > max ? value.slice
           <div class="chart-legend" aria-label="关系图例">
             <span class="legend-title">图例</span>
             <span v-for="(color, category) in relationColors" :key="category" class="legend-item">
-              <i class="legend-line" :style="{ borderColor: color, borderTopStyle: category === 'dependency' ? 'dashed' : category === 'other' ? 'dotted' : 'solid' }"></i>
+              <i class="legend-line" :style="{ borderColor: color, borderTopStyle: category === 'dependency' ? 'dashed' : ['structure', 'other'].includes(category) ? 'dotted' : 'solid' }"></i>
               {{ relationLabels[category] }}
             </span>
             <span class="legend-divider"></span>
@@ -338,13 +430,17 @@ function clip(value: string, max = 10) { return value.length > max ? value.slice
       </Teleport>
       <p v-if="!busy && chartNodes.length <= 1" class="muted relation-empty">暂无已发布关联关系</p>
       <div v-if="relationsWithConstraint.length" class="relation-cards">
-        <article v-for="item in displayedRelations" :key="item.relation.id" class="relation-card">
+        <article v-for="item in relationsWithConstraint" :key="item.relation.id" class="relation-card">
           <header>
             <button class="link relation-target" @click="selectNeighbor(item.endpoint)">{{ item.endpoint.name }}</button>
-            <span class="relation-type">{{ item.endpoint.outgoing ? '出项 →' : '入项 ←' }} {{ label(item.relation.type) }}</span>
+            <span class="relation-type">{{ item.endpoint.outgoing ? '出项 →' : '入项 ←' }} {{ item.relation.typeName || label(item.relation.type) }}</span>
             <span class="chip chip-neutral">{{ relationLabels[item.category] }}</span>
             <span v-if="item.er?.cardinality" class="chip chip-info">基数 {{ item.er.cardinality }}</span>
             <span v-if="item.relation.sourceRelationId" class="muted">{{ item.relation.sourceRelationId }}</span>
+            <span v-if="canEdit" class="relation-card-actions">
+              <button type="button" class="link" @click="openEditRelation(item.relation)">编辑</button>
+              <button type="button" class="link danger" @click="removeRelation(item.relation)">移除</button>
+            </span>
           </header>
           <strong v-if="item.relation.name" class="relation-name">{{ item.relation.name }}</strong>
           <p v-if="item.description">{{ item.description }}</p>
@@ -354,7 +450,7 @@ function clip(value: string, max = 10) { return value.length > max ? value.slice
           </dl>
         </article>
       </div>
-      <button v-if="relationsWithConstraint.length > relationLimit" class="button load-more" @click="relationLimit += Math.min(80, relationsWithConstraint.length - relationLimit)">已显示 {{ Math.min(relationLimit, relationsWithConstraint.length) }} / {{ relationsWithConstraint.length }} 条，加载更多</button>
+      <button v-if="relations.length < relationTotal" class="button load-more" :disabled="relationLoadingMore" @click="loadMoreRelations">已显示 {{ relations.length }} / {{ relationTotal }} 条，加载更多</button>
       <div v-if="erRelations.length" class="er-rel-list">
         <h5>ER 图纸补充关系（{{ erRelations.length }}）</h5>
         <ul class="compact-list">
@@ -391,11 +487,26 @@ function clip(value: string, max = 10) { return value.length > max ? value.slice
         </ul>
       </div>
     </template>
+    <RelationEditorDrawer
+      v-model="relationEditorOpen"
+      :asset-id="assetId"
+      :asset-name="assetName"
+      :relation="editingRelation"
+      @changed="onRelationChanged"
+    />
   </section>
 </template>
 <style scoped>
 .relation-panel { display: flex; flex-direction: column; gap: 10px; }
 .relation-heading { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
+.relation-heading-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.relation-add { min-height: 30px; padding: 4px 10px; font-size: 12px; }
+.relation-filters { display: flex; flex-wrap: wrap; gap: 8px; }
+.relation-filters select { min-height: 30px; padding: 4px 8px; border: 1px solid #d7e2ed; border-radius: 7px; background: #fff; color: #486077; font: inherit; font-size: 11.5px; }
+.relation-notice { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin: 0; padding: 8px 10px; border: 1px solid #cbe3d4; border-radius: 8px; background: #f6fbf8; color: #396d50; font-size: 12px; line-height: 1.55; }
+.relation-card-actions { display: inline-flex; gap: 7px; margin-left: auto; }
+.relation-card-actions .link { border: 0; background: none; padding: 0; font: inherit; font-size: 11.5px; cursor: pointer; }
+.relation-card-actions .danger { color: #a33932; }
 .relation-chart { border: 1px solid var(--line); border-radius: var(--radius-panel); background: #fbfcfd; padding: 4px; position: relative; }
 .relation-chart > svg { width: 100%; height: 300px; display: block; cursor: grab; touch-action: none; user-select: none; }
 .chart-tools { position: absolute; right: 8px; top: 8px; z-index: 2; display: flex; align-items: center; gap: 4px; background: rgba(255,255,255,.92); border: 1px solid var(--line); border-radius: 7px; padding: 2px 4px; box-shadow: 0 1px 3px rgba(0,0,0,.06); }

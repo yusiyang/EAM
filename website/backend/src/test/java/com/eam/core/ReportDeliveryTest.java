@@ -32,7 +32,7 @@ class ReportDeliveryTest {
     CurrentUser admin=new CurrentUser("a","admin","Admin","ADMIN","org"), viewer=new CurrentUser("v","viewer","Viewer","VIEWER","org");
     @BeforeEach void setup() {
         var source=new DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";MODE=PostgreSQL;DB_CLOSE_DELAY=-1");
-        for(String name:List.of("V1__eam_core","V2__operations","V3__attachment_storage","V8__workbench","V10__report_delivery","V11__administration","V12__project_details"))
+        for(String name:List.of("V1__eam_core","V2__operations","V3__attachment_storage","V4__consulting_model_import","V8__workbench","V10__report_delivery","V11__administration","V12__project_details"))
             new ResourceDatabasePopulator(new ClassPathResource("db/migration/"+name+".sql")).execute(source);
         jdbc=new JdbcTemplate(source);
         jdbc.update("insert into eam_org_scope values('org',null)");

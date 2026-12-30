@@ -23,6 +23,7 @@ import { domainTypes, fieldLabels } from './fields'
 import { differences, domainLabels, label, text, time, useResource } from './ui'
 import FieldEditor from './FieldEditor.vue'
 import ModelSelect, { type ModelSelectOption } from './ModelSelect.vue'
+import { loadRelationTypes, type RelationTypeDefinition } from './relationFoundation'
 import BpmnEditor from './BpmnEditor.vue'
 import ProcessFlowViewer from './ProcessFlowViewer.vue'
 import ErEditor from './ErEditor.vue'
@@ -54,8 +55,9 @@ const editorAttributes = computed<Data>({
 const relationTarget = ref(''), relationType = ref('DEPENDS_ON')
 const targets = ref<Asset[]>([]), targetSearch = ref(''), targetLoading = ref(false), relationNames = ref<Record<string, string>>({}), originalRelations = ref<Relation[]>([])
 let targetTimer: number | undefined
-const relationTypes = ['DEPENDS_ON', 'CALLS', 'PROVIDES', 'WRITES', 'READS', 'SUPPORTS', 'HOSTS', 'RELATES_TO', 'PART_OF', 'FLOWS_TO', 'MAPS_TO', 'SEQUENCE', 'PARALLEL', 'EXCLUSIVE']
-const relationTypeSelectOptions = computed<ModelSelectOption[]>(() => relationTypes.map((item) => ({ value: item, label: label(item) })))
+const relationTypes = ref<RelationTypeDefinition[]>([])
+const relationTypeSelectOptions = computed<ModelSelectOption[]>(() =>
+  relationTypes.value.filter((item) => item.active).map((item) => ({ value: item.code, label: item.name })))
 const targetSelectOptions = computed<ModelSelectOption[]>(() => [
   { value: '', label: targetLoading.value ? '加载中…' : targets.value.length ? '选择已生效资产' : '没有匹配资产' },
   ...targets.value.map((item) => ({ value: String(item.id), label: `${item.name} · ${item.code}` })),
@@ -183,6 +185,7 @@ async function loadDraft() {
 }
 void loadDraft()
 void loadTargets()
+void loadRelationTypes().then((rows) => { relationTypes.value = rows }).catch(() => { /* 目录查询失败时由表单提交的错误反馈兜底 */ })
 function changeDomain() { type.value = domainTypes[domain.value][0] }
 function pickDomain(value: string | number | boolean) { domain.value = String(value) as Domain; changeDomain() }
 function pickType(value: string | number | boolean) { type.value = String(value) }

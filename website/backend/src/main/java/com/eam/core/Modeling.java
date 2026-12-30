@@ -11,19 +11,23 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
 class Modeling {
     private final CoreData data;
+    private final RelationTypes relationTypes;
 
-    Modeling(CoreData data) {
+    Modeling(CoreData data, RelationTypes relationTypes) {
         this.data = data;
+        this.relationTypes = relationTypes;
     }
 
     record NewDraft(String assetId, String domain, String type, String code, String name, JsonNode attributes,
@@ -38,6 +42,7 @@ class Modeling {
     record Draft(String id, String assetId, int revision, String domain, String type, String code, String name,
                  JsonNode attributes, String status, List<Relation> relations, String baseBaselineId, Integer baseVersion,
                  OffsetDateTime updatedAt) {}
+    record WorkingDraft(Draft draft, boolean created) {}
     record DraftRow(String id, String assetId, String authorId, Integer baseVersion, String baseBaselineId,
                     int revision, String domain, String type, String code, String name, JsonNode attributes,
                     List<Relation> relations, String status, OffsetDateTime updatedAt) {
@@ -55,6 +60,21 @@ class Modeling {
         return data.jdbc.query("""
                 SELECT * FROM eam_draft WHERE org_id = ? AND author_id = ? ORDER BY updated_at DESC, id
                 """, this::draftRow, actor.orgId(), actor.id()).stream().map(DraftRow::view).toList();
+    }
+
+    @Transactional
+    public WorkingDraft workingDraft(CurrentUser actor, String assetId) {
+        String org = actor.orgId();
+        String baseline = data.baseline(org, true);
+        requireBaselineAsset(org, baseline, assetId);
+        List<DraftRow> existing = data.jdbc.query("""
+                SELECT * FROM eam_draft
+                WHERE org_id = ? AND author_id = ? AND asset_id = ? AND status = 'DRAFT'
+                ORDER BY updated_at DESC, id
+                """, this::draftRow, org, actor.id(), assetId);
+        if (!existing.isEmpty()) return new WorkingDraft(existing.get(0).view(), false);
+        Draft created = create(actor, new NewDraft(assetId, null, null, null, null, null, null));
+        return new WorkingDraft(created, true);
     }
 
     @Transactional
@@ -83,6 +103,7 @@ class Modeling {
                 : data.attributes(request.attributes());
         var relations = source == null ? List.<Relation>of() : source.relations();
         data.requireRelationTargets(org, assetId, relations);
+        relationTypes.validateAll(org, baseline, assetId, type, relations, relationKeys(relations));
         String draftId = id();
         data.jdbc.update("""
                 INSERT INTO eam_draft (id, org_id, author_id, asset_id, base_version, base_baseline_id, revision, domain,
@@ -108,6 +129,9 @@ class Modeling {
         var attrs = request.attributes() == null ? draft.attributes() : data.attributes(request.attributes());
         var relations = request.relations() == null ? draft.relations() : validateRelations(draft, request.relations());
         data.requireRelationTargets(org, draft.assetId(), relations);
+        relationTypes.validateAll(org, currentBaseline, draft.assetId(), draft.type(), relations,
+                draft.baseVersion() == null ? Set.of()
+                        : relationKeys(data.version(org, draft.assetId(), draft.baseVersion()).relations()));
         Integer baseVersion = draft.baseVersion();
         String referenceBaseline = draft.baseBaselineId();
         if (Boolean.TRUE.equals(request.rebase())) {
@@ -175,7 +199,7 @@ class Modeling {
             if (relation == null || (relation.sourceId() != null && !Objects.equals(draft.assetId(), relation.sourceId()))) {
                 throw error(BAD_REQUEST, "Relations must originate at the draft asset");
             }
-            var type = text(relation.type(), "relation type", 80);
+            var type = text(relation.type(), "relation type", 80).toUpperCase(java.util.Locale.ROOT);
             var key = relation.relationKey() == null || relation.relationKey().isBlank()
                     ? type.toLowerCase(java.util.Locale.ROOT) : text(relation.relationKey(), "relation key", 120);
             var value = new Relation(resourceId(relation.targetId(), "targetId"), type, key,
@@ -183,11 +207,26 @@ class Modeling {
                     relation.name() == null ? null : text(relation.name(), "relation name", 400),
                     relation.rawType() == null ? null : text(relation.rawType(), "rawType", 200),
                     relation.metadataJson());
-            if (!unique.add(key + "|" + value.targetId())) {
+            if (!unique.add(key + "|" + value.targetId() + "|" + type)) {
                 throw error(UNPROCESSABLE_ENTITY, "Duplicate relation");
             }
             result.add(value);
         }
         return result;
+    }
+
+    private Set<String> relationKeys(List<Relation> relations) {
+        Set<String> keys = new HashSet<>();
+        for (Relation relation : relations) keys.add(RelationTypes.identity(relation));
+        return keys;
+    }
+
+    boolean requireBaselineAsset(String org, String baseline, String assetId) {
+        if (baseline == null || !Boolean.TRUE.equals(data.jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM eam_baseline_member WHERE org_id = ? AND baseline_id = ? AND asset_id = ?)
+                """, Boolean.class, org, baseline, assetId))) {
+            throw error(UNPROCESSABLE_ENTITY, "资产不在当前基线：" + assetId);
+        }
+        return true;
     }
 }

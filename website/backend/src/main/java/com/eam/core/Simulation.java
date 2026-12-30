@@ -27,9 +27,11 @@ class Simulation {
     private static final int MAX_DEPTH = 10;
     private static final int NODE_LIMIT = 1000;
     private final CoreData data;
+    private final RelationTypes relationTypes;
 
-    Simulation(CoreData data) {
+    Simulation(CoreData data, RelationTypes relationTypes) {
         this.data = data;
+        this.relationTypes = relationTypes;
     }
 
     record Request(String assetId, Integer maxDepth, String scenario, SimulationAssessment.Plan plan) {
@@ -77,7 +79,7 @@ class Simulation {
         }
         var plan = request.plan();
         var roots = plan == null ? List.of(assetId) : plan.validate(data, org, graph, assetId);
-        var result = traverse(graph, roots, depth);
+        var result = traverse(graph, roots, depth, relationTypes.impactModes());
         if (plan != null) {
             var assessment = SimulationAssessment.evaluate(data, org, plan, graph, result);
             result = new Result(result.impactedAssets(), result.directCount(), result.indirectCount(), result.totalCount(),
@@ -123,8 +125,9 @@ class Simulation {
                 proposedEdges.add(new Edge(id(), draft.assetId(), relation.targetId(), relation.type()));
             }
         }
-        return new Comparison(compute(current, draft.assetId(), 3),
-                compute(new Graph(proposedNodes, proposedEdges), draft.assetId(), 3), removed);
+        var modes = relationTypes.impactModes();
+        return new Comparison(compute(current, draft.assetId(), 3, modes),
+                compute(new Graph(proposedNodes, proposedEdges), draft.assetId(), 3, modes), removed);
     }
 
     private Run runRow(ResultSet rs, int row) throws SQLException {
@@ -140,11 +143,15 @@ class Simulation {
                 ? relation.type().toLowerCase(java.util.Locale.ROOT) : relation.relationKey();
     }
 
-    private static Result compute(Graph graph, String root, int maxDepth) {
-        return traverse(graph, List.of(root), maxDepth);
+    private static Result compute(Graph graph, String root, int maxDepth, Map<String, String> impactModes) {
+        return traverse(graph, List.of(root), maxDepth, impactModes);
     }
 
     static Result traverse(Graph graph, List<String> roots, int maxDepth) {
+        return traverse(graph, roots, maxDepth, null);
+    }
+
+    static Result traverse(Graph graph, List<String> roots, int maxDepth, Map<String, String> impactModes) {
         var assets = graph.nodes().stream().collect(Collectors.toMap(Asset::id, asset -> asset));
         var adjacency = new HashMap<String, List<Link>>();
         for (Edge edge : graph.edges()) {
@@ -163,6 +170,16 @@ class Simulation {
                 continue;
             }
             for (Link link : adjacency.getOrDefault(visit.assetId(), List.of())) {
+                if (impactModes != null) {
+                    String mode = impactModes.getOrDefault(RelationTypes.normalize(link.edge().type()), "NONE");
+                    boolean allowed = switch (mode) {
+                        case "BOTH" -> true;
+                        case "FORWARD" -> link.outgoing();
+                        case "REVERSE" -> !link.outgoing();
+                        default -> false;
+                    };
+                    if (!allowed) continue;
+                }
                 if (!assets.containsKey(link.target()) || !seen.add(link.target())) {
                     continue;
                 }

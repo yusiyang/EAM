@@ -36,7 +36,11 @@ class CoreData {
 
     record Asset(String id, String code, String name, String domain, String type, String status,
                  int version, String orgId, JsonNode attributes, OffsetDateTime updatedAt) {}
-    record Edge(String id, String sourceId, String targetId, String type) {}
+    record Edge(String id, String sourceId, String targetId, String type, String relationKey, String relationName) {
+        Edge(String id, String sourceId, String targetId, String type) {
+            this(id, sourceId, targetId, type, null, null);
+        }
+    }
     record Relation(String targetId, String type, String relationKey, String sourceRelationId, String name,
                     String rawType, String metadataJson) {
         Relation(String targetId, String type) {
@@ -211,14 +215,16 @@ class CoreData {
             return new Graph(nodes, List.of());
         }
         var edges = jdbc.query("""
-                SELECT r.id, r.source_id, r.target_id, r.relation_type FROM eam_baseline_member m
+                SELECT r.id, r.source_id, r.target_id, r.relation_type, r.relation_key, r.relation_name
+                FROM eam_baseline_member m
                 JOIN eam_relation_version r ON r.org_id = m.org_id AND r.source_id = m.asset_id
                     AND r.source_version = m.version_number
                 JOIN eam_baseline_member t ON t.org_id = r.org_id AND t.baseline_id = m.baseline_id
                     AND t.asset_id = r.target_id
                 WHERE m.org_id = ? AND m.baseline_id = ? ORDER BY r.source_id, r.target_id, r.relation_type
                 """, (rs, row) -> new Edge(rs.getString("id"), rs.getString("source_id"), rs.getString("target_id"),
-                rs.getString("relation_type")), org, baseline);
+                rs.getString("relation_type"), rs.getString("relation_key"), rs.getString("relation_name")),
+                org, baseline);
         var graph = new Graph(nodes, edges);
         return business ? businessGraph(graph, businessView, compact) : graph;
     }
@@ -462,14 +468,18 @@ class CoreData {
     }
 
     void requireRelationTargets(String org, String source, List<Relation> relations) {
+        String baseline = baseline(org, false);
         for (Relation relation : relations) {
             if (source.equals(relation.targetId())) {
                 throw error(HttpStatus.UNPROCESSABLE_ENTITY, "A relation cannot target its own asset");
             }
-            if (!Boolean.TRUE.equals(jdbc.queryForObject(
-                    "SELECT EXISTS (SELECT 1 FROM eam_asset WHERE org_id = ? AND id = ?)",
-                    Boolean.class, org, relation.targetId()))) {
-                throw error(HttpStatus.UNPROCESSABLE_ENTITY, "Relation target is unavailable");
+            if (baseline == null || !Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM eam_baseline_member
+                        WHERE org_id = ? AND baseline_id = ? AND asset_id = ?
+                    )
+                    """, Boolean.class, org, baseline, relation.targetId()))) {
+                throw error(HttpStatus.UNPROCESSABLE_ENTITY, "Relation target is unavailable in the current baseline");
             }
         }
     }
