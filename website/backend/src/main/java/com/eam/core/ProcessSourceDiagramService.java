@@ -256,9 +256,13 @@ class ProcessSourceDiagramService {
         List<LedgerRow> rows = new ArrayList<>();
         for (Asset asset : data.assetsOfTypes(org, baseline, List.of("PROCESS"), "")) {
             JsonNode attrs = asset.attributes();
-            if (!"L3".equals(attrs.path("level").asText()) && !"ACTIVITY".equals(attrs.path("processKind").asText())) continue;
+            if (attrs == null) continue;
+            String level = attrs.path("level").asText("");
+            String processKind = attrs.path("processKind").asText("");
             String topic = attrs.path("topic").asText(attrs.path("domainName").asText(""));
             String orderNo = attrs.path("orderNo").asText("");
+            if (!ProcessScenarioService.cleanProcess(asset.name(), topic, level, processKind, orderNo,
+                    attrs.path("valueStreamCode").asText(""), attrs.path("valueStreamName").asText(""))) continue;
             if (!needle.isEmpty() && !(asset.name() + " " + asset.code() + " " + topic).toLowerCase(Locale.ROOT).contains(needle)) continue;
             int importedCount = imported.getOrDefault(asset.id(), 0);
             int manualCount = manual.getOrDefault(asset.id(), 0);

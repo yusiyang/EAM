@@ -68,6 +68,8 @@ class ProcessSourceDiagramServiceTest {
         attrs.put("processKind", "ACTIVITY");
         attrs.put("topic", "测试领域");
         attrs.put("orderNo", "1-1-1");
+        attrs.put("valueStreamCode", "VS-TEST");
+        attrs.put("valueStreamName", "测试价值流");
         return insertAsset(actor.orgId(), "PROCESS", "ACT-" + UUID.randomUUID().toString().substring(0, 8), name, attrs);
     }
 
@@ -236,6 +238,16 @@ class ProcessSourceDiagramServiceTest {
                 new ProcessSourceDiagramService.SaveRequest("第二张替代", "draw", "flow", null, "直接绘制",
                         null, null, flow("第二张"), null, importId, null)));
         assertEquals(409, duplicate.getStatusCode().value());
+
+        Map<String, Object> placeholder = new LinkedHashMap<>();
+        placeholder.put("level", "L3");
+        placeholder.put("processKind", "ACTIVITY");
+        placeholder.put("topic", "测试领域");
+        placeholder.put("orderNo", "");
+        placeholder.put("valueStreamCode", "VS-TEST");
+        placeholder.put("valueStreamName", "测试价值流");
+        insertAsset(actor.orgId(), "PROCESS", "PLACEHOLDER-L3", "动宾结构\n《价值流清单》活动名单", placeholder);
+        assertEquals(1, sources.ledger(actor, "", "").size());
 
         List<ProcessSourceDiagramService.LedgerRow> ledger = sources.ledger(actor, "", "MANUAL");
         assertEquals(1, ledger.size());
