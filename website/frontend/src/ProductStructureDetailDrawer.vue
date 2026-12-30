@@ -3,12 +3,12 @@ import { computed } from 'vue'
 import { ArrowRight, X } from 'lucide-vue-next'
 import type { Asset } from './api'
 import {
-  COMPONENT_BY_ID,
-  CONDITION_BY_ID,
-  INFO_BY_ID,
+  componentById,
+  conditionById,
+  infoById,
   type ProductStructureSelection,
 } from './productStructureModel'
-import type { AssemblyTabKey } from './data/productStructureSeed'
+import type { AssemblyTabKey } from './productStructureTypes'
 import ProductStructureDetailContent from './ProductStructureDetailContent.vue'
 
 const props = defineProps<{
@@ -32,9 +32,9 @@ const visible = computed({
 const detailName = computed(() => {
   const selection = props.selection
   if (!selection) return ''
-  if (selection.kind === 'component') return COMPONENT_BY_ID.get(selection.id)?.name || ''
-  if (selection.kind === 'condition') return CONDITION_BY_ID.get(selection.id)?.name || ''
-  return INFO_BY_ID.get(selection.id)?.name || ''
+  if (selection.kind === 'component') return componentById(selection.id)?.name || ''
+  if (selection.kind === 'condition') return conditionById(selection.id)?.name || ''
+  return infoById(selection.id)?.name || ''
 })
 const directoryLabel = computed(() => {
   if (props.selection?.kind === 'condition') return '跳转到产品条件目录'

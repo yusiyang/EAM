@@ -49,10 +49,15 @@ const groupName = computed(() => {
 })
 
 const categoryNote = computed(() => {
+  const synthetic = Boolean(attrs.value.synthetic)
   if (tier.value === '产品线') {
-    return `「${props.node.name}」为产品线（L1，只读分类），下辖 ${props.children.length} 个产品组、共 ${props.productCount} 项基础产品。产品线 / 产品组目录由已发布产品资产的 productLine / productGroup 属性合成，用于目录浏览与作用域筛选，不对应独立模型资产。`
+    return synthetic
+      ? `「${props.node.name}」为产品线（L1，历史合成分类），下辖 ${props.children.length} 个产品组、共 ${props.productCount} 项基础产品。`
+      : `「${props.node.name}」为产品线（L1，产品分类资产），下辖 ${props.children.length} 个产品组、共 ${props.productCount} 项基础产品。`
   }
-  return `「${props.node.name}」为产品组（L2，只读分类），归属产品线「${lineName.value}」，下辖 ${props.children.length} 项基础产品。产品线 / 产品组目录由已发布产品资产的 productLine / productGroup 属性合成，用于目录浏览与作用域筛选，不对应独立模型资产。`
+  return synthetic
+    ? `「${props.node.name}」为产品组（L2，历史合成分类），归属产品线「${lineName.value}」，下辖 ${props.children.length} 项基础产品。`
+    : `「${props.node.name}」为产品组（L2，产品分类资产），归属产品线「${lineName.value}」，下辖 ${props.children.length} 项基础产品。`
 })
 const categoryInfo = computed(() => {
   if (!isCategory.value) return undefined

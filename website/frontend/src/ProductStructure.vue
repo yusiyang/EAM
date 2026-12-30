@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { Layers, ListTree } from 'lucide-vue-next'
 import type { Asset } from './api'
 import { productStructureExtension, type ProductStructureSelection } from './productStructureModel'
-import type { ProductCondition } from './data/productStructureSeed'
+import type { ProductCondition } from './productStructureTypes'
 
 const props = defineProps<{ product: Asset }>()
 const emit = defineEmits<{

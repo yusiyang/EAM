@@ -1,17 +1,35 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ArrowLeft, Layers, Search } from 'lucide-vue-next'
+import { ArrowLeft, Layers, Plus, RefreshCw, Search } from 'lucide-vue-next'
 import type { Asset } from './api'
-import { buildProductStructureModel, type ProductStructureSelection } from './productStructureModel'
-import { PRODUCT_STRUCTURE_SEED, type AssemblyTabKey } from './data/productStructureSeed'
+import {
+  buildProductStructureModel,
+  componentById,
+  conditionById,
+  infoById,
+  loadProductStructure,
+  productStructureCatalog,
+  productStructureError,
+  productStructureLoading,
+  type ProductStructureSelection,
+} from './productStructureModel'
+import type { AssemblyTabKey, ProductComponent, ProductCondition, ProductInfoDefinition } from './productStructureTypes'
 import Pagination from './Pagination.vue'
 import ModelSelect, { type ModelSelectOption } from './ModelSelect.vue'
+import ProductStructureEditDrawer from './ProductStructureEditDrawer.vue'
 import ProductStructureDetailContent from './ProductStructureDetailContent.vue'
 import ProductStructureList, { type StructureListRow } from './ProductStructureList.vue'
 
-const props = defineProps<{ products: Asset[] }>()
+const props = withDefaults(defineProps<{ products: Asset[]; editable?: boolean; baselineId?: string }>(), {
+  editable: false,
+  baselineId: '',
+})
 const emit = defineEmits<{ 'open-product': [code: string] }>()
 const model = computed(() => buildProductStructureModel(props.products))
+const catalog = computed(() => productStructureCatalog.value)
+const components = computed(() => catalog.value.components)
+const conditions = computed(() => catalog.value.conditions)
+const infos = computed(() => catalog.value.infos)
 
 const tabDefs: { key: AssemblyTabKey; label: string; description: string }[] = [
   { key: 'components', label: '产品组件', description: '可复用产品组件清单，查看组件定义与适用范围。' },
@@ -27,12 +45,16 @@ const infoTypeFilter = ref('')
 const page = ref(1)
 const pageSize = ref(20)
 const detailSelection = ref<ProductStructureSelection | null>(null)
+const editorOpen = ref(false)
+const editorKind = ref<ProductStructureSelection['kind']>('component')
+const editorAsset = ref<ProductComponent | ProductCondition | ProductInfoDefinition | null>(null)
+type StructureKind = ProductStructureSelection['kind']
 
-const tabCounts: Record<AssemblyTabKey, number> = {
-  components: PRODUCT_STRUCTURE_SEED.components.length,
-  conditions: PRODUCT_STRUCTURE_SEED.conditions.length,
-  infos: PRODUCT_STRUCTURE_SEED.infos.length,
-}
+const tabCounts = computed<Record<AssemblyTabKey, number>>(() => ({
+  components: components.value.length,
+  conditions: conditions.value.length,
+  infos: infos.value.length,
+}))
 
 const currentTab = computed(() => tabDefs.find((item) => item.key === tab.value) || tabDefs[0])
 const detailKey = computed(() =>
@@ -52,15 +74,15 @@ function hit(needle: string, ...fields: (string | undefined)[]): boolean {
   return fields.join(' ').toLowerCase().includes(q)
 }
 
-const componentOptions = PRODUCT_STRUCTURE_SEED.components
-const conditionTypeOptions = [...new Set(PRODUCT_STRUCTURE_SEED.conditions.map((item) => item.valueType).filter(Boolean))]
+const componentOptions = computed(() => components.value)
+const conditionTypeOptions = computed(() => [...new Set(conditions.value.map((item) => item.valueType).filter(Boolean))])
 const componentSelectOptions = computed<ModelSelectOption[]>(() => [
   { value: '', label: '全部产品组件' },
-  ...componentOptions.map((item) => ({ value: item.id, label: item.name })),
+  ...componentOptions.value.map((item) => ({ value: item.id, label: item.name })),
 ])
 const kindSelectOptions = computed<ModelSelectOption[]>(() => [
   { value: '', label: '全部条件类型' },
-  ...conditionTypeOptions.map((item) => ({ value: item, label: plain(item) })),
+  ...conditionTypeOptions.value.map((item) => ({ value: item, label: plain(item) })),
 ])
 const infoTypeSelectOptions: ModelSelectOption[] = [
   { value: '', label: '全部信息类型' },
@@ -69,19 +91,19 @@ const infoTypeSelectOptions: ModelSelectOption[] = [
 ]
 
 const filteredComponents = computed(() =>
-  PRODUCT_STRUCTURE_SEED.components.filter((item) =>
+  components.value.filter((item) =>
     hit(query.value, item.name, item.purpose, item.definition, item.scope, item.remarks),
   ),
 )
 const filteredConditions = computed(() =>
-  PRODUCT_STRUCTURE_SEED.conditions.filter((item) => {
+  conditions.value.filter((item) => {
     if (componentFilter.value && item.componentId !== componentFilter.value) return false
     if (kindFilter.value && item.valueType !== kindFilter.value) return false
     return hit(query.value, item.name, item.component, item.purpose, item.definition, item.scope, item.rule, item.remarks)
   }),
 )
 const filteredInfos = computed(() =>
-  PRODUCT_STRUCTURE_SEED.infos.filter((item) => {
+  infos.value.filter((item) => {
     if (infoTypeFilter.value && item.type !== infoTypeFilter.value) return false
     return hit(query.value, item.name, item.type, item.purpose, item.definition, item.scope, item.rule, item.remarks)
   }),
@@ -166,6 +188,39 @@ function openDetail(kind: ProductStructureSelection['kind'], id: string, product
   clearListFilters()
 }
 
+function slotKind(nextTab: AssemblyTabKey): StructureKind {
+  return nextTab === 'conditions' ? 'condition' : nextTab === 'infos' ? 'info' : 'component'
+}
+
+function slotLabel(kind: StructureKind) {
+  return kind === 'component' ? '产品组件' : kind === 'condition' ? '产品条件' : '产品信息定义'
+}
+
+function createStructureItem() {
+  editorKind.value = slotKind(tab.value)
+  editorAsset.value = null
+  editorOpen.value = true
+}
+
+function editCurrent() {
+  if (!detailSelection.value) return
+  editorKind.value = detailSelection.value.kind
+  editorAsset.value = detailSelection.value.kind === 'component'
+    ? componentById(detailSelection.value.id) || null
+    : detailSelection.value.kind === 'condition'
+      ? conditionById(detailSelection.value.id) || null
+      : infoById(detailSelection.value.id) || null
+  editorOpen.value = true
+}
+
+async function refreshStructure() {
+  try {
+    await loadProductStructure(props.baselineId || undefined, true)
+  } catch {
+    /* error is exposed by productStructureError */
+  }
+}
+
 function selectRow(row: StructureListRow) {
   const kind = tab.value === 'components' ? 'component' : tab.value === 'conditions' ? 'condition' : 'info'
   openDetail(kind, row.id)
@@ -208,6 +263,8 @@ defineExpose({ focus })
         <span><b>{{ tabCounts.infos }}</b><small>属性与关系</small></span>
       </div>
     </header>
+    <p v-if="productStructureError" class="inline-error pa-status" role="alert">{{ productStructureError }}</p>
+    <p v-else-if="productStructureLoading" class="pa-status" role="status">正在读取当前基线的产品结构…</p>
 
     <nav class="pa-tabs" role="tablist" aria-label="产品结构视图">
       <button
@@ -237,7 +294,11 @@ defineExpose({ focus })
             page
             @update:selection="updateDetailSelection"
             @open-product="openProductPage"
-          />
+          >
+            <template #actions>
+              <button v-if="editable" type="button" class="button pa-edit" @click="editCurrent">编辑</button>
+            </template>
+          </ProductStructureDetailContent>
         </div>
         <div v-else :key="`list:${tab}`" class="pa-state pa-list-state">
           <header class="pa-toolbar">
@@ -245,7 +306,11 @@ defineExpose({ focus })
               <h3>{{ currentTab.label }}</h3>
               <p>{{ currentTab.description }}</p>
             </div>
-            <span class="pa-total">共 {{ filteredRows.length }} 条</span>
+            <div class="pa-toolbar-actions">
+              <span class="pa-total">共 {{ filteredRows.length }} 条</span>
+              <button type="button" class="button" :disabled="productStructureLoading" @click="refreshStructure"><RefreshCw :size="13" aria-hidden="true" />刷新</button>
+              <button v-if="editable" type="button" class="button primary" @click="createStructureItem"><Plus :size="14" aria-hidden="true" />新建{{ slotLabel(slotKind(tab)) }}</button>
+            </div>
           </header>
 
           <div class="pa-filters">
@@ -299,6 +364,7 @@ defineExpose({ focus })
         </div>
       </Transition>
     </div>
+    <ProductStructureEditDrawer v-model="editorOpen" :kind="editorKind" :asset="editorAsset" />
   </section>
 </template>
 
@@ -401,6 +467,10 @@ defineExpose({ focus })
 }
 .pa-page-back:hover { color: var(--action); }
 .pa-toolbar { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
+.pa-toolbar-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.pa-toolbar-actions .button { min-height: 30px; padding: 4px 10px; font-size: 12px; }
+.pa-status { margin: 10px 22px 0; padding: 8px 10px; border: 1px solid #e3ebf3; border-radius: 7px; background: #f8fbfe; color: #6e8296; font-size: 12px; }
+.pa-edit { min-height: 28px; padding: 3px 9px; font-size: 11.5px; }
 .pa-toolbar h3 { margin: 0; color: #2e4054; font-size: 15px; line-height: 1.4; }
 .pa-toolbar p { margin: 3px 0 0; color: #8291a2; font-size: 11.5px; line-height: 1.6; }
 .pa-total { flex: none; color: #7b8b9d; font-size: 11.5px; line-height: 28px; }

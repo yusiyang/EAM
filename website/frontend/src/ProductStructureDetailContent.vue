@@ -2,23 +2,22 @@
 import { computed } from 'vue'
 import type { Asset } from './api'
 import {
-  COMPONENT_BY_ID,
-  COMPONENT_BY_NAME,
-  CONDITION_BY_ID,
-  CONDITION_BY_NAME,
-  INFO_BY_ID,
   buildProductStructureModel,
+  componentById,
+  componentByName,
+  conditionById,
+  conditionByName,
+  infoById,
   productInfoFieldBindings,
   productInfoFieldLabels,
   productInfoTargetHint,
   type ProductStructureSelection,
 } from './productStructureModel'
 import {
-  PRODUCT_STRUCTURE_SEED,
   type ProductComponent,
   type ProductCondition,
   type ProductInfoDefinition,
-} from './data/productStructureSeed'
+} from './productStructureTypes'
 
 const props = defineProps<{
   selection: ProductStructureSelection | null
@@ -52,13 +51,13 @@ function flagText(value: string): string {
 }
 
 const activeComponent = computed<ProductComponent | undefined>(() =>
-  detail.value?.kind === 'component' ? COMPONENT_BY_ID.get(detail.value.id) : undefined,
+  detail.value?.kind === 'component' ? componentById(detail.value.id) : undefined,
 )
 const activeCondition = computed<ProductCondition | undefined>(() =>
-  detail.value?.kind === 'condition' ? CONDITION_BY_ID.get(detail.value.id) : undefined,
+  detail.value?.kind === 'condition' ? conditionById(detail.value.id) : undefined,
 )
 const activeInfo = computed<ProductInfoDefinition | undefined>(() =>
-  detail.value?.kind === 'info' ? INFO_BY_ID.get(detail.value.id) : undefined,
+  detail.value?.kind === 'info' ? infoById(detail.value.id) : undefined,
 )
 const detailProduct = computed<Asset | undefined>(() =>
   detail.value?.productCode ? model.value.productByCode.get(detail.value.productCode) : undefined,
@@ -89,7 +88,7 @@ const detailScope = computed(
 const detailContext = computed(() => {
   const current = detailProduct.value ? ` · 当前产品：${detailProduct.value.name}` : ''
   if (activeComponent.value) {
-    const conditions = PRODUCT_STRUCTURE_SEED.componentConditions[activeComponent.value.id]?.length || 0
+    const conditions = model.value.catalog.componentConditions[activeComponent.value.id]?.length || 0
     const products = model.value.componentProducts.get(activeComponent.value.id)?.length || 0
     return `${conditions} 个产品条件 · ${products} 项基础产品${current}`
   }
@@ -112,8 +111,8 @@ const detailReferencedProducts = computed<Asset[]>(() => {
 })
 const detailComponentConditions = computed<ProductCondition[]>(() => {
   if (!activeComponent.value) return []
-  return (PRODUCT_STRUCTURE_SEED.componentConditions[activeComponent.value.id] || [])
-    .map((id) => CONDITION_BY_ID.get(id))
+  return (model.value.catalog.componentConditions[activeComponent.value.id] || [])
+    .map((id) => conditionById(id))
     .filter((item): item is ProductCondition => !!item)
 })
 const detailInfoAndCondition = computed(() => activeCondition.value || activeInfo.value)
@@ -173,12 +172,12 @@ const detailSourceFields = computed<DetailPair[]>(() => {
 })
 
 function selectComponent(name: string, productCode?: string) {
-  const item = COMPONENT_BY_NAME.get(name)
+  const item = componentByName(name)
   if (item) emit('update:selection', { kind: 'component', id: item.id, ...(productCode ? { productCode } : {}) })
 }
 
 function selectCondition(name: string, productCode?: string) {
-  const item = CONDITION_BY_NAME.get(name)
+  const item = conditionByName(name)
   if (item) emit('update:selection', { kind: 'condition', id: item.id, ...(productCode ? { productCode } : {}) })
 }
 

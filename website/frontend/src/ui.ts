@@ -4,6 +4,7 @@ import { errorText, isData, type Data } from './api'
 export const domainLabels = { BUSINESS: '业务架构', APPLICATION: '应用架构', DATA: '数据架构', TECHNOLOGY: '技术架构', INTEGRATION: '集成架构' }
 export const typeLabels: Record<string, string> = {
   DOMAIN: '领域', PROCESS: '流程', ENTITY: '实体', PRODUCT: '产品', MARKET: '市场', CAPABILITY: '能力',
+  PRODUCT_CATEGORY: '产品分类', PRODUCT_COMPONENT: '产品组件', PRODUCT_CONDITION: '产品条件', PRODUCT_INFO: '产品信息',
   TOPIC: '业务专题', HIGH_REQUIREMENT: '高阶需求', STAKEHOLDER: '利益干系人', BUSINESS_ROLE: '业务角色', BUSINESS_EVENT: '业务事件',
   BUSINESS_OBJECT: '业务对象', LEGACY_PRODUCT: '现状产品', BUSINESS_COMPONENT: '业务组件',
   IN_TOPIC: '所属专题', IN_DOMAIN: '所属领域', REQUIRES: '关联能力', REALIZED_BY: '实现能力', BELONGS_TO_OBJECT: '归属业务对象', CORRESPONDS_TO: '产品映射', OPERATES: '操作', TRIGGERS: '触发', PRIMARY_ENTITY: '主要责任实体', INPUT_ENTITY: '输入实体', OUTPUT_ENTITY: '输出实体',

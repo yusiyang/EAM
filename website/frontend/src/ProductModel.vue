@@ -44,16 +44,18 @@ import Operations from './Operations.vue'
 import Pagination from './Pagination.vue'
 import ProductDetail from './ProductDetail.vue'
 import ProductAssembly from './ProductAssembly.vue'
+import ProductCompositionDrawer from './ProductCompositionDrawer.vue'
 import ProductStructureDetailDrawer from './ProductStructureDetailDrawer.vue'
 import RecordData from './RecordData.vue'
 import {
-  CONDITION_BY_NAME,
+  conditionByName,
+  loadProductStructure,
+  productStructureExtension,
   productGroupInfo,
   productLineInfo,
-  instantiationConditionForToken,
   type ProductStructureSelection,
 } from './productStructureModel'
-import type { AssemblyTabKey } from './data/productStructureSeed'
+import type { AssemblyTabKey } from './productStructureTypes'
 
 const props = defineProps<{
   graph: GraphData
@@ -65,6 +67,12 @@ const route = useRoute()
 const router = useRouter()
 const kind = computed(() => props.types[0] || 'PRODUCT')
 const canEdit = computed(() => props.editor && !props.historical)
+const structureBaseline = computed(() => props.graph.baselineId || undefined)
+watch(
+  () => [props.graph.baselineId, props.graph.nodes.length],
+  () => { void loadProductStructure(structureBaseline.value, true).catch(() => {}) },
+  { immediate: true },
+)
 
 /* ---------- 产品目录口径 ---------- */
 const LINE_ORDER = ['存款', '贷款', '中间业务及金融服务', '投资', '资金与同业']
@@ -468,6 +476,8 @@ const assemblyRef = ref<InstanceType<typeof ProductAssembly> | null>(null)
 const pendingAssemblyFocus = ref<{ tab: AssemblyTabKey; selection?: ProductStructureSelection } | null>(null)
 const structureSelection = ref<ProductStructureSelection | null>(null)
 const structureDrawerOpen = ref(false)
+const compositionOpen = ref(false)
+const compositionProduct = ref<Asset | null>(null)
 const pendingProductDrawerId = ref<string | null>(null)
 function setView(next: ViewKey) {
   if (view.value === next) return
@@ -493,6 +503,11 @@ async function openAssembly(tab: AssemblyTabKey, selection?: ProductStructureSel
 function openStructureDetail(selection: ProductStructureSelection) {
   structureSelection.value = selection
   structureDrawerOpen.value = true
+}
+function openComposition(product?: Asset | null) {
+  if (!product || !canEdit.value) return
+  compositionProduct.value = product
+  compositionOpen.value = true
 }
 function updateStructureSelection(selection: ProductStructureSelection) {
   structureSelection.value = selection
@@ -545,7 +560,7 @@ function afterViewEnter() {
 }
 function openConditionFromLineage(tag: ConditionTag) {
   if (!tag.conditionName) return
-  const condition = CONDITION_BY_NAME.get(tag.conditionName)
+  const condition = conditionByName(tag.conditionName)
   if (!condition) return
   const productCode = previewCard.value?.asset.code
   previewOpen.value = false
@@ -593,15 +608,16 @@ function ruleCondition(remarks: string): string {
   return `${clause.length > 14 ? clause.slice(0, 13) + '…' : clause}（规则型）`
 }
 function conditionsOf(a: Asset): ConditionTag[] {
+  const configured = productStructureExtension(a).instantiationConditions
+  if (configured.length) {
+    return configured.map((item) => ({
+      text: String(item.configuration?.remark || item.condition?.name || item.token),
+      rule: false,
+      ...(item.condition ? { conditionName: item.condition.name } : {}),
+    }))
+  }
   const remarks = String(a.attributes?.remarks || '').trim()
   if (!remarks) return []
-  const quoted = remarks.match(/[「『【][^」』】]+[」』】]/g) || []
-  const names = [...new Set(quoted.map((s) => s.replace(/[「」『』【】\s]/g, '')).filter(Boolean))]
-  if (names.length)
-    return names.map((text) => {
-      const condition = instantiationConditionForToken(text)
-      return { text, rule: false, ...(condition ? { conditionName: condition.name } : {}) }
-    })
   // 仅描述依赖关系的句子不是实例化条件；与条件说明混写时只剔除依赖句
   const rest = remarks.replace(/[^。；;\n]*依赖关系[^。；;\n]*[。；;\n]?/g, '').trim()
   if (!rest) return []
@@ -1346,6 +1362,7 @@ onBeforeUnmount(() => {
               <template v-if="!isCategory(selected)">
                 <button type="button" class="button" @click="openDrawer(selected)">完整属性与关联</button>
                 <button v-if="canEdit" type="button" class="button" @click="editManual(selected)">编辑基础产品</button>
+                <button v-if="canEdit" type="button" class="button" @click="openComposition(selected)">配置产品结构</button>
                 <RouterLink class="button" :to="{ path: '/governance', query: { tab: 'baselines', asset: selected.id } }">
                   追溯基线
                 </RouterLink>
@@ -1399,6 +1416,8 @@ onBeforeUnmount(() => {
       v-else
       ref="assemblyRef"
       :products="products"
+      :editable="canEdit"
+      :baseline-id="structureBaseline || ''"
       @open-product="openProductFromStructureDirectory"
     />
     </Transition>
@@ -1410,6 +1429,7 @@ onBeforeUnmount(() => {
       @open-product="openProductDrawerFromStructure"
       @jump-directory="jumpStructureToDirectory"
     />
+    <ProductCompositionDrawer v-model="compositionOpen" :product="compositionProduct" :baseline-id="structureBaseline || ''" />
     <el-drawer v-model="dialog" :title="(editing ? '查看与变更' : '新增') + '基础产品'" size="min(680px,95vw)">
       <div class="drawer-form">
         <div v-if="editing" class="drawer-jump-row">
@@ -1443,6 +1463,7 @@ onBeforeUnmount(() => {
         <p v-if="failure" class="inline-error" role="alert">{{ failure }}</p>
         <div v-if="canEdit" class="button-row">
           <button v-if="editing" type="button" class="button" @click="retire = !retire">申请退役</button>
+          <button v-if="editing" type="button" class="button primary" @click="openComposition(editing)">配置产品结构</button>
         </div>
         <Transition name="fade-slide">
           <div v-if="retire && editing && canEdit" class="retire-wrap">

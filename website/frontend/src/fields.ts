@@ -8,8 +8,16 @@ const owner = f('owner', '责任人')
 const system = f('system', '关联系统')
 const classification = choice('classification', '密级', ['公开', '内部', '敏感', '核心涉密'])
 const protocol = choice('protocol', '协议', ['HTTP', 'HTTPS', 'REST', 'SOAP', 'MQ', 'SFTP', '数据库同步', 'gRPC', '其他'])
+const productDefinitionFields: Field[] = [
+  f('purpose', '业务目的', 'textarea'), f('definition', '业务定义', 'textarea'), f('scope', '适用范围', 'textarea'),
+  f('mandatory', '强制协商'), f('negotiation', '协商层级'), f('matrix', '矩阵标识'), f('role', '条件前提'), f('multi', '复选方式'),
+  f('valueType', '条件类型'), f('unit', '度量单位'), f('rule', '业务规则', 'textarea'), f('defaultValue', '默认值'),
+  f('customUnit', '自定义单位'), f('min', '起始值'), f('step', '步长'), f('max', '结束值'), f('enumeration', '取值列举', 'textarea'),
+  f('remarks', '备注', 'textarea'), f('dataSource', '数据来源'), f('tableName', '表名'), f('fieldName', '字段名称'),
+  f('fieldCode', '字段代码'), f('destination', '数据去向'),
+]
 export const domainTypes: Record<Domain, string[]> = {
-  BUSINESS: ['TOPIC', 'DOMAIN', 'PROCESS', 'CAPABILITY', 'HIGH_REQUIREMENT', 'STAKEHOLDER', 'BUSINESS_ROLE', 'BUSINESS_EVENT', 'BUSINESS_OBJECT', 'ENTITY', 'PRODUCT', 'LEGACY_PRODUCT', 'MARKET', 'BUSINESS_COMPONENT'],
+  BUSINESS: ['TOPIC', 'DOMAIN', 'PROCESS', 'CAPABILITY', 'HIGH_REQUIREMENT', 'STAKEHOLDER', 'BUSINESS_ROLE', 'BUSINESS_EVENT', 'BUSINESS_OBJECT', 'ENTITY', 'PRODUCT', 'LEGACY_PRODUCT', 'MARKET', 'BUSINESS_COMPONENT', 'PRODUCT_CATEGORY', 'PRODUCT_COMPONENT', 'PRODUCT_CONDITION', 'PRODUCT_INFO'],
   APPLICATION: ['SYSTEM', 'SERVICE', 'COMPONENT', 'REQUIREMENT'],
   DATA: ['CONCEPT', 'LOGICAL_MODEL', 'TABLE', 'SCHEMA', 'FIELD', 'VIEW', 'DATASET', 'METRIC'],
   TECHNOLOGY: ['COMPONENT', 'SERVER', 'MIDDLEWARE', 'NETWORK', 'STORAGE', 'DATABASE', 'RACK'],
@@ -37,6 +45,10 @@ const perType: Record<string, Field[]> = {
   ENTITY: [{ ...f('businessObject', '业务对象'), required: true }, { ...f('isCore', '是否核心实体', 'boolean'), required: true }, f('implementationMode', '实现方式'), { ...f('purpose', '目的', 'textarea'), required: true }, { ...f('definition', '定义', 'textarea'), required: true }, { ...f('scope', '范围', 'textarea'), required: true }, f('sourceAction', '操作标记'), f('description', '补充说明', 'textarea')],
   BUSINESS_OBJECT: [{ ...f('subject', '主题'), required: true }, f('objectOwner', '业务对象负责人'), f('architect', '专项架构师'), f('sourceAction', '操作标记'), { ...f('purpose', '目的', 'textarea'), required: true }, { ...f('definition', '定义', 'textarea'), required: true }, { ...f('scope', '范围', 'textarea'), required: true }],
   PRODUCT: [{ ...choice('productTier', '产品层级', ['产品线', '产品组', '基础产品']), required: true }, f('productLine', '所属产品线'), f('productGroup', '所属产品组'), f('parentName', '上级产品名称'), f('legacyProductText', '对应客户现状表三级产品'), { ...f('purpose', '目的', 'textarea'), required: true }, { ...f('definition', '定义', 'textarea'), required: true }, { ...f('scope', '范围', 'textarea'), required: true }, f('remarks', '备注', 'textarea')],
+  PRODUCT_CATEGORY: [choice('productTier', '分类层级', ['产品线', '产品组']), f('productLine', '所属产品线'), f('productGroup', '所属产品组'), f('purpose', '业务目的', 'textarea'), f('definition', '业务定义', 'textarea'), f('scope', '适用范围', 'textarea'), f('remarks', '备注', 'textarea')],
+  PRODUCT_COMPONENT: [f('purpose', '业务目的', 'textarea'), f('definition', '业务定义', 'textarea'), f('scope', '适用范围', 'textarea'), f('remarks', '备注', 'textarea')],
+  PRODUCT_CONDITION: productDefinitionFields,
+  PRODUCT_INFO: [choice('infoType', '信息类型', ['产品属性', '关系信息']), ...productDefinitionFields],
   LEGACY_PRODUCT: [],
   MARKET: [{ ...choice('marketClass', '市场分类', ['客户', '渠道', '合作方']), required: true }, f('marketLevel', '所在层级'), f('parentCode', '上级分类编码'), f('parentName', '上级分类名称'), { ...f('purpose', '目的', 'textarea'), required: true }, { ...f('definition', '定义', 'textarea'), required: true }, { ...f('scope', '范围', 'textarea'), required: true }],
       CAPABILITY: [{ ...level, required: true }, { ...f('level1Name', '一级业务能力'), required: true }, { ...f('level2Name', '二级业务能力'), required: true }, { ...f('domainName', '所属领域'), required: true }, choice('implementationStatus', '是否实现', ['已实现', '未实现']), f('topicText', '对应专题'), f('sourceBasis', '来源'), f('ownerDepartment', '主责部门'), f('responsibleComponentText', '责任组件'), f('responsibleActivityText', '承载环节'), { ...f('purpose', '目的', 'textarea'), required: true }, { ...f('definition', '定义', 'textarea'), required: true }, { ...f('scope', '范围', 'textarea'), required: true }],

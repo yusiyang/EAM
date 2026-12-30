@@ -165,7 +165,10 @@ class CatalogWorkflow {
                 if (List.of("submit", "approve", "confirm_execution").contains(action)) {
                     String baselineId = store.lockPublishedBaseline(current.orgId());
                     if (store.hasPublishedDependencies(current.orgId(), baselineId, string(data, "assetId"))) {
-                        throw conflict("The asset still has dependencies in the current baseline");
+                        var refs = store.publishedDependents(current.orgId(), baselineId, string(data, "assetId"));
+                        throw conflict("The asset is still referenced in the current baseline: "
+                                + String.join("；", refs.stream().limit(10).toList())
+                                + (refs.size() > 10 ? " 等 " + refs.size() + " 项引用" : ""));
                     }
                 }
                 if ("confirm_execution".equals(action)

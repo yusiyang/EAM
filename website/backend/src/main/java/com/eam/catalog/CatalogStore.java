@@ -198,6 +198,22 @@ class CatalogStore {
                 """, orgId, baselineId, assetId);
     }
 
+    List<String> publishedDependents(String orgId, String baselineId, String assetId) {
+        return jdbc.query("""
+                SELECT DISTINCT a.asset_type, a.code, v.asset_name, r.relation_type
+                FROM eam_relation_version r
+                JOIN eam_baseline_member m ON m.org_id = r.org_id AND m.asset_id = r.source_id
+                    AND m.version_number = r.source_version
+                JOIN eam_asset a ON a.org_id = r.org_id AND a.id = r.source_id
+                JOIN eam_asset_version v ON v.org_id = r.org_id AND v.asset_id = r.source_id
+                    AND v.version_number = r.source_version
+                WHERE r.org_id = ? AND m.baseline_id = ? AND r.target_id = ? AND r.source_id <> r.target_id
+                ORDER BY a.asset_type, a.code
+                """, (rs, row) -> rs.getString("asset_type") + " · " + rs.getString("asset_name")
+                + "（" + rs.getString("code") + "）通过 " + rs.getString("relation_type") + " 引用",
+                orgId, baselineId, assetId);
+    }
+
     Job findJob(Stored schedule, String trigger, String key, String comment) {
         return jdbc.query("""
                 SELECT * FROM eam_report_job WHERE org_id = ? AND schedule_id = ? AND trigger_type = ? AND dispatch_key = ?
