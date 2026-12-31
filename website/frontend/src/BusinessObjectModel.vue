@@ -1007,7 +1007,7 @@ watch(() => route.query.asset, (value) => {
               <span class="list-count">{{ filteredTopicObjects.length }} 个业务对象</span>
             </div>
             <div class="simple-list-scroll">
-              <ModelPdsList :rows="topicObjectListRows" empty-text="当前条件下没有业务对象。" @select="selectObjectRow" />
+            <ModelPdsList :rows="topicObjectListRows" resize-key="business-object" empty-text="当前条件下没有业务对象。" @select="selectObjectRow" />
             </div>
             <div v-if="filteredTopicObjects.length > topicPageSize" class="bo-pagination">
               <Pagination
@@ -1035,7 +1035,7 @@ watch(() => route.query.asset, (value) => {
               <ModelSelect v-model="boActionFilter" class="model-filter-select" :options="boActionFilterSelectOptions" aria-label="按操作标记筛选" />
             </div>
             <div class="simple-list-scroll">
-              <ModelPdsList :rows="allObjectListRows" empty-text="当前条件下没有业务对象。" @select="selectObjectRow" />
+            <ModelPdsList :rows="allObjectListRows" resize-key="business-object" empty-text="当前条件下没有业务对象。" @select="selectObjectRow" />
             </div>
             <div v-if="filteredAllObjects.length > topicPageSize" class="bo-pagination">
               <Pagination

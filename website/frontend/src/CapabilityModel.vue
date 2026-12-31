@@ -1111,7 +1111,7 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
                 <ModelSelect v-model="capabilityLevelFilter" :options="capabilityLevelFilterOptions" aria-label="按能力层级筛选" />
               </label>
             </div>
-            <ModelPdsList v-if="pagedCapabilities.length" :rows="capabilityListRows" @select="selectCapabilityRow" />
+            <ModelPdsList v-if="pagedCapabilities.length" :rows="capabilityListRows" resize-key="capability" @select="selectCapabilityRow" />
             <div v-else class="cp-empty-list">
               <p>没有符合条件的能力</p>
               <button type="button" class="link" @click="chooseAll">清除筛选</button>

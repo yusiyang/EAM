@@ -414,6 +414,7 @@ defineExpose({ exportRequirements })
           <ModelPdsList
             v-if="embedded"
             :rows="requirementListRows"
+            resize-key="requirement"
             level-label="优先级"
             empty-text="未找到匹配的高阶需求"
             @select="selectRequirementRow"

@@ -1277,7 +1277,7 @@ onBeforeUnmount(() => {
               <span class="em-list-count">{{ sortedEntities.length }} 个实体</span>
             </div>
             <div class="simple-list-scroll">
-              <ModelPdsList :rows="entityListRows" empty-text="未找到匹配的实体" @select="selectEntityRow" />
+            <ModelPdsList :rows="entityListRows" resize-key="entity" empty-text="未找到匹配的实体" @select="selectEntityRow" />
             </div>
             <div v-if="sortedEntities.length > pageSize" class="em-pagination">
               <Pagination v-model:page="page" v-model:page-size="pageSize" :total="sortedEntities.length" :sizes="[12, 24, 36, 48]" />

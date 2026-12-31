@@ -1,4 +1,12 @@
 <script setup lang="ts">
+import { computed, ref } from 'vue'
+import {
+  clampNumber,
+  percentileUnits,
+  useResizableColumns,
+  type ListColumnSpec,
+} from './listColumnResize'
+
 export interface PdsListRow {
   id: string
   code: string
@@ -9,12 +17,59 @@ export interface PdsListRow {
   scope?: string
 }
 
-withDefaults(defineProps<{
+type PdsListColumnKey = 'level' | 'code' | 'name' | 'pds'
+
+const props = withDefaults(defineProps<{
   rows: PdsListRow[]
   emptyText?: string
   levelLabel?: string
-}>(), { emptyText: '暂无数据', levelLabel: '层级' })
+  resizeKey?: string
+}>(), { emptyText: '暂无数据', levelLabel: '层级', resizeKey: 'default' })
 const emit = defineEmits<{ select: [row: PdsListRow] }>()
+
+const columnSpecs: readonly ListColumnSpec<PdsListColumnKey>[] = [
+  { key: 'level', min: 64, max: 120 },
+  { key: 'code', min: 104, max: 220 },
+  { key: 'name', min: 112, max: 320 },
+  { key: 'pds', min: 320, max: 2400 },
+]
+const columns = computed(() => [
+  { key: 'level' as const, label: props.levelLabel, className: 'pds-col-level' },
+  { key: 'code' as const, label: '编号', className: 'pds-col-code' },
+  { key: 'name' as const, label: '名称', className: 'pds-col-name' },
+  { key: 'pds' as const, label: 'PDS', className: 'pds-col-pds' },
+])
+const wrapRef = ref<HTMLElement | null>(null)
+const resizeKey = computed(() => props.resizeKey || 'default')
+
+function computeAutoWidths(available: number): Record<PdsListColumnKey, number> {
+  const target = available > 0 ? available : 1100
+  const levelUnits = Math.max(
+    percentileUnits(props.rows.map((row) => row.level || '—')),
+    percentileUnits([props.levelLabel]),
+  )
+  const codeUnits = Math.max(
+    percentileUnits(props.rows.map((row) => row.code || '—')),
+    percentileUnits(['编号']),
+  )
+  const nameUnits = Math.max(
+    percentileUnits(props.rows.map((row) => row.name || '—')),
+    percentileUnits(['名称']),
+  )
+  const level = clampNumber(Math.round(levelUnits * 10.5 + 44), 64, 120)
+  const code = clampNumber(Math.round(codeUnits * 11.5 + 36), 104, 220)
+  const name = clampNumber(Math.round(nameUnits * 13.5 + 38), 112, 320)
+  const pds = clampNumber(target - level - code - name, 320, 2400)
+  return { level, code, name, pds }
+}
+
+const { widths, tableWidth, resizing, startResize, nudge, resetWidths } = useResizableColumns<PdsListColumnKey>({
+  storageKey: () => resizeKey.value,
+  wrapRef,
+  columns: columnSpecs,
+  computeAuto: computeAutoWidths,
+  flexKey: 'pds',
+})
 
 function choose(event: KeyboardEvent, row: PdsListRow) {
   if (event.key === 'Enter' || event.key === ' ') {
@@ -25,14 +80,29 @@ function choose(event: KeyboardEvent, row: PdsListRow) {
 </script>
 
 <template>
-  <div class="pds-list-wrap">
-    <table v-if="rows.length" class="pds-list-table" aria-label="数据列表">
+  <div ref="wrapRef" class="pds-list-wrap" :class="{ 'is-resizing': resizing }">
+    <table v-if="rows.length" class="pds-list-table" :style="{ width: `${tableWidth}px` }" aria-label="数据列表">
+      <colgroup>
+        <col v-for="column in columns" :key="column.key" :style="{ width: `${widths[column.key]}px` }" />
+      </colgroup>
       <thead>
         <tr>
-          <th class="pds-col-level">{{ levelLabel }}</th>
-          <th class="pds-col-code">编号</th>
-          <th class="pds-col-name">名称</th>
-          <th class="pds-col-pds">PDS</th>
+          <th v-for="column in columns" :key="column.key" :class="column.className">
+            {{ column.label }}
+            <span
+              class="pds-col-resizer"
+              role="separator"
+              aria-orientation="vertical"
+              tabindex="0"
+              :title="`拖拽调整“${column.label}”列宽，双击恢复默认`"
+              :aria-label="`调整“${column.label}”列宽`"
+              @pointerdown.stop.prevent="startResize(column.key, $event)"
+              @dblclick.stop.prevent="resetWidths"
+              @keydown.left.prevent="nudge(column.key, -16)"
+              @keydown.right.prevent="nudge(column.key, 16)"
+              @keydown.home.prevent="resetWidths"
+            ></span>
+          </th>
         </tr>
       </thead>
       <tbody>
@@ -62,7 +132,8 @@ function choose(event: KeyboardEvent, row: PdsListRow) {
 
 <style scoped>
 .pds-list-wrap { min-width: 0; overflow-x: auto; }
-.pds-list-table { width: 100%; min-width: 560px; border-collapse: collapse; table-layout: fixed; }
+.pds-list-wrap.is-resizing { cursor: col-resize; user-select: none; }
+.pds-list-table { border-collapse: collapse; table-layout: fixed; }
 .pds-list-table th {
   position: sticky;
   top: 0;
@@ -76,10 +147,34 @@ function choose(event: KeyboardEvent, row: PdsListRow) {
   text-align: left;
   white-space: nowrap;
 }
-.pds-col-level { width: 84px; }
-.pds-col-code { width: 180px; }
-.pds-col-name { width: 24%; }
-.pds-col-pds { width: auto; }
+.pds-col-resizer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 2;
+  width: 9px;
+  height: 100%;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+}
+.pds-col-resizer::after {
+  content: '';
+  position: absolute;
+  top: 22%;
+  right: 0;
+  bottom: 22%;
+  width: 1px;
+  background: #dbe4ee;
+  transition: background-color 0.15s ease, width 0.15s ease;
+}
+.pds-col-resizer:hover::after,
+.pds-col-resizer:focus-visible::after,
+.pds-list-wrap.is-resizing .pds-col-resizer:active::after {
+  width: 2px;
+  background: #7a9bbd;
+}
 .pds-row { cursor: pointer; outline: none; border-bottom: 1px solid #edf1f5; transition: background-color 0.13s ease; }
 .pds-row:hover { background: #f6faff; }
 .pds-row:focus-visible { background: #f0f7fd; box-shadow: inset 0 0 0 2px rgba(79, 123, 181, 0.25); }

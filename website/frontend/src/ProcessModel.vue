@@ -3179,7 +3179,7 @@ async function openRetireDomain(domain?: DomainRecord) {
               </section>
             </div>
             <div v-else class="panel process-pds-list">
-              <ModelPdsList :rows="overviewListRows" @select="selectOverviewRow" empty-text="当前条件下没有领域流程。" />
+              <ModelPdsList :rows="overviewListRows" resize-key="process-domain" @select="selectOverviewRow" empty-text="当前条件下没有领域流程。" />
             </div>
           </template>
 

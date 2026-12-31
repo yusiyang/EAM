@@ -1400,7 +1400,7 @@ onBeforeUnmount(() => {
             <span class="list-count">{{ list.length }} 项</span>
           </div>
           <div class="simple-list-scroll">
-            <ModelPdsList :rows="productListRows" empty-text="当前条件下没有基础产品。" @select="selectProductRow" />
+            <ModelPdsList :rows="productListRows" resize-key="product" empty-text="当前条件下没有基础产品。" @select="selectProductRow" />
           </div>
           <Pagination
             :page="page"

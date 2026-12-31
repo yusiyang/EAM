@@ -1945,7 +1945,7 @@ watch(
             <span class="list-count">{{ list.length }} 项</span>
           </div>
           <div class="simple-list-scroll">
-            <ModelPdsList :rows="marketListRows" empty-text="当前条件下没有分类节点。" @select="selectMarketRow" />
+            <ModelPdsList :rows="marketListRows" resize-key="market" empty-text="当前条件下没有分类节点。" @select="selectMarketRow" />
           </div>
           <Pagination
             :page="page"
