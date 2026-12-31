@@ -88,7 +88,7 @@ const index = computed(() => indexGraph(props.graph))
 type ViewKey = 'tree' | 'cpc'
 
 /* ---------- 基础状态 ---------- */
-const view = ref<ViewKey>('tree')
+const view = ref<ViewKey>('cpc')
 const MARKET_CPC_KEY = '市场'
 const filter = ref('')
 const searchConditions = ref<SearchCondition[]>([])
@@ -1754,6 +1754,7 @@ watch(() => props.marketCategory, async () => {
 })
 onMounted(() => {
   window.addEventListener('resize', onWindowResize)
+  if (view.value === 'cpc') void activateCpc()
   void nextTick(() => dirTree.value?.collapseAll())
 })
 onBeforeUnmount(() => {
@@ -1795,11 +1796,11 @@ watch(
     <ModelBar class="market-toolbar" :metrics="marketMetrics" :readonly="historical">
       <template #controls>
       <div class="segmented" role="group" aria-label="展示方式">
-        <button type="button" :aria-pressed="view === 'tree'" @click="setView('tree')">
-          <ListTree :size="15" aria-hidden="true" />树形目录
-        </button>
         <button type="button" :aria-pressed="view === 'cpc'" @click="setView('cpc')">
           <Network :size="15" aria-hidden="true" />CPC 树形图
+        </button>
+        <button type="button" :aria-pressed="view === 'tree'" @click="setView('tree')">
+          <ListTree :size="15" aria-hidden="true" />树形目录
         </button>
       </div>
       </template>

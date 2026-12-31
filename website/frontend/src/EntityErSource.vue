@@ -77,19 +77,19 @@ function diagramLink(item: Occurrence) {
 </script>
 
 <template>
-  <section class="entity-er-source" aria-label="源 ER 图纸">
+  <section class="entity-er-source" aria-label="源领域ER图">
     <header class="er-source-head">
       <div class="er-source-title">
         <FileText :size="14" aria-hidden="true" />
-        <h3>源 ER 图纸</h3>
+        <h3>源领域ER图</h3>
         <span v-if="!loading && !error" class="er-source-count">{{ occurrences.length }} 张</span>
       </div>
     </header>
     <p v-if="error" class="inline-error er-source-message" role="alert">
-      源 ER 图纸加载失败：{{ error }}
+      源领域ER图加载失败：{{ error }}
       <button type="button" class="link" @click="load">重试</button>
     </p>
-    <p v-else-if="loading" class="er-source-message" role="status"><span class="er-spinner" aria-hidden="true"></span>正在查找源 ER 图纸…</p>
+    <p v-else-if="loading" class="er-source-message" role="status"><span class="er-spinner" aria-hidden="true"></span>正在查找源领域ER图…</p>
     <template v-else-if="occurrences.length">
       <div class="er-source-links">
         <RouterLink v-for="item in occurrences" :key="`${item.diagramId}-${item.pageNo}-${item.occurrenceKey || ''}`" class="er-source-link" :to="diagramLink(item)">
@@ -98,7 +98,7 @@ function diagramLink(item: Occurrence) {
             <strong>{{ item.diagramName }}</strong>
             <small>{{ item.topic || '未分类' }} · 第 {{ item.pageNo }} 页 · v{{ item.diagramVersion }}</small>
           </span>
-          <span class="er-source-open">跳转到ER图<ArrowUpRight :size="12" aria-hidden="true" /></span>
+          <span class="er-source-open">跳转到领域ER图<ArrowUpRight :size="12" aria-hidden="true" /></span>
         </RouterLink>
       </div>
       <details v-if="sortedFields.length" class="er-source-fields">
@@ -114,7 +114,7 @@ function diagramLink(item: Occurrence) {
         </div>
       </details>
     </template>
-    <p v-else class="er-source-message">未关联源 ER 图纸</p>
+    <p v-else class="er-source-message">未关联源领域ER图</p>
   </section>
 </template>
 

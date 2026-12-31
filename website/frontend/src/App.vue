@@ -110,7 +110,7 @@ const allEntries = computed(() => {
     entries.push({ key: `module:${module.key}`, label: module.label, to: module.path })
     if (module.children?.length) walk(module.children, module.key, module.label, '')
   }
-  for (const item of [...defaultShortcuts, { id: 'crud', label: 'CRUD矩阵', to: '/business?tab=entity&view=crud' }]) {
+  for (const item of [...defaultShortcuts, { id: 'crud', label: 'CRU矩阵', to: '/business?tab=entity&view=crud' }]) {
     if (permitted(item.to) && !entries.some(entry => entry.to === item.to)) entries.push({ key: item.id, label: item.label, to: item.to })
   }
   return entries

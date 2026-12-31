@@ -25,8 +25,10 @@ async function saveCell(){
   try{
     const task=await api<Asset>(`/modeling/assets/${editTask.value}`)
     const prev=task.attributes.entityCrud
-    if(prev!=null&&!isData(prev))throw new Error('已有 CRUD 数据格式不兼容，已保留原数据。')
-    const entityCrud={...prev,[editEntity.value]:ops.filter(o=>editOps.value.includes(o.code)).map(o=>o.code).join('')}
+    if(prev!=null&&!isData(prev))throw new Error('已有 CRU 数据格式不兼容，已保留原数据。')
+    const normalizeOps=(value:unknown)=>typeof value==='string'?ops.filter(o=>value.includes(o.code)).map(o=>o.code).join(''):value
+    const entityCrud=Object.fromEntries(Object.entries(isData(prev)?prev:{}).map(([id,value])=>[id,normalizeOps(value)]))
+    entityCrud[editEntity.value]=normalizeOps(ops.filter(o=>editOps.value.includes(o.code)).map(o=>o.code).join(''))
     const d=await draft(task.type,task.code,task.name,{...task.attributes,entityCrud},task)
     await router.push({path:'/modeling',query:{draft:String(d.id)}})
   }catch(e){saveError.value=errorText(e)}finally{saving.value=false}
@@ -42,8 +44,7 @@ interface OpMeta { code: string; name: string; meaning: string }
 const ops: OpMeta[] = [
   { code: 'C', name: '创建', meaning: '创建（新增实体记录）' },
   { code: 'R', name: '读取', meaning: '读取（查询或引用实体数据）' },
-  { code: 'U', name: '更新', meaning: '更新（变更实体记录，删除一般按 U 处理）' },
-  { code: 'D', name: '删除', meaning: '删除（删除实体记录）' },
+  { code: 'U', name: '更新', meaning: '更新（变更实体记录）' },
 ]
 const opMeta = Object.fromEntries(ops.map(op => [op.code, op])) as Record<string, OpMeta>
 
@@ -59,7 +60,7 @@ const crudMetrics = computed(() => fixture.value ? [
   { value: '…', label: '对接标记' },
 ])
 const domain = ref(''), activity = ref(''), entityQuery = ref(''), taskQuery = ref('')
-const allowed = ref<string[]>(['C', 'R', 'U', 'D'])
+const allowed = ref<string[]>(['C', 'R', 'U'])
 const detail = ref<{ entity: CrudEntity; task: CrudTask; ops: string[] }>()
 
 const entityById = computed(() => new Map((fixture.value?.entities ?? []).map(item => [item.id, item])))
@@ -88,20 +89,24 @@ const suggestedDomain = computed(() => {
 })
 
 const orderCompare = (a: string, b: string) => a.localeCompare(b, 'zh', { numeric: true, sensitivity: 'base' })
+const taskActivity = (task: Pick<CrudTask, 'activity'>) => task.activity || '未归属活动'
 const domainTasks = computed(() => (fixture.value?.tasks ?? [])
   .filter(task => task.domain === domain.value)
   .sort((a, b) => orderCompare(a.orderNo, b.orderNo) || orderCompare(a.name, b.name) || a.key.localeCompare(b.key)))
 const activities = computed(() => {
-  const counts = new Map<string, number>()
-  for (const task of domainTasks.value) counts.set(task.activity, (counts.get(task.activity) ?? 0) + 1)
-  return [...counts.entries()].map(([name, count]) => ({ name, count }))
+  const names: string[] = []
+  for (const task of domainTasks.value) {
+    const name = taskActivity(task)
+    if (!names.includes(name)) names.push(name)
+  }
+  return names
 })
 const domainSelectOptions = computed<ModelSelectOption[]>(() =>
-  domains.value.map((item) => ({ value: item.name, label: `${item.name} · ${item.tasks} 个任务` })),
+  domains.value.map((item) => ({ value: item.name, label: item.name })),
 )
 const activitySelectOptions = computed<ModelSelectOption[]>(() => [
-  { value: '', label: `全部活动（${activities.value.length}）` },
-  ...activities.value.map((item) => ({ value: item.name, label: `${item.name}（${item.count}）` })),
+  { value: '', label: domain.value ? '全部活动' : '请先选择业务领域', disabled: !domain.value },
+  ...activities.value.map((name) => ({ value: name, label: name })),
 ])
 const editTaskSelectOptions = computed<ModelSelectOption[]>(() => [
   { value: '', label: '选择任务' },
@@ -116,8 +121,16 @@ const editEntitySelectOptions = computed<ModelSelectOption[]>(() => [
 ])
 
 const opSet = computed(() => new Set(allowed.value))
-const scopeTasks = computed(() => domainTasks.value.filter(task => (!activity.value || task.activity === activity.value)
-  && matches([task.name, task.code, task.orderNo, task.activity, task.role], taskQuery.value)))
+const activityOrder = computed(() => new Map(activities.value.map((name, index) => [name, index])))
+const scopeTasks = computed(() => {
+  const list = domainTasks.value.filter(task => (!activity.value || taskActivity(task) === activity.value)
+    && matches([task.name, task.code, task.orderNo, taskActivity(task), task.role], taskQuery.value))
+  if (!activity.value) {
+    const order = activityOrder.value
+    list.sort((a, b) => (order.get(taskActivity(a)) ?? 0) - (order.get(taskActivity(b)) ?? 0))
+  }
+  return list
+})
 const scopeTaskKeys = computed(() => new Set(scopeTasks.value.map(task => task.key)))
 const scopedCells = computed(() => {
   const cells: { entity: CrudEntity; task: CrudTask; ops: string[] }[] = []
@@ -140,6 +153,18 @@ const cols = computed(() => {
   const used = new Set(scopedCells.value.filter(cell => rowIds.has(cell.entity.id)).map(cell => cell.task.key))
   return scopeTasks.value.filter(task => used.has(task.key))
 })
+const columnGroups = computed(() => {
+  const groups: { key: string; name: string; tasks: CrudTask[] }[] = []
+  for (const task of cols.value) {
+    const name = taskActivity(task)
+    const last = groups[groups.length - 1]
+    if (last && last.name === name) last.tasks.push(task)
+    else groups.push({ key: `${name}|${groups.length}`, name, tasks: [task] })
+  }
+  return groups
+})
+const groupStartKeys = computed(() => new Set(columnGroups.value.map(group => group.tasks[0].key)))
+const showActivityRow = computed(() => !activity.value)
 const markIndex = computed(() => {
   const map = new Map<string, string[]>()
   const rowIds = new Set(rows.value.map(row => row.id))
@@ -148,7 +173,7 @@ const markIndex = computed(() => {
   return map
 })
 const visibleMarks = computed(() => [...markIndex.value.values()].reduce((sum, list) => sum + list.length, 0))
-const emptyHint = computed(() => !allowed.value.length ? '请至少选择一种操作类型（C / R / U / D）。' : '当前筛选范围内没有 CRUD 标记。')
+const emptyHint = computed(() => !allowed.value.length ? '请至少选择一种操作类型（C / R / U）。' : '当前筛选范围内没有 CRU 标记。')
 const opsOf = (entityId: string, taskKey: string) => markIndex.value.get(`${entityId}\u0000${taskKey}`) ?? []
 const opSummary = (list: string[]) => list.map(op => `${op} ${opMeta[op]?.name ?? ''}`).join('、')
 const hoverCol = ref(''), hoverRow = ref('')
@@ -174,13 +199,14 @@ function layoutFor(size: number) {
   const rowH = Math.round(size * 2.2)
   const entityW = Math.round(size * 13.6)
   const labelMax = Math.round(size * 22.4)
+  const activityH = showActivityRow.value ? Math.round(size * 2.3) : 0
   let longest = 0
   for (const task of cols.value) longest = Math.max(longest, labelTextWidth(task.name, size))
   const capped = Math.min(longest, labelMax)
   const headH = Math.max(Math.ceil(size * 5.6), Math.ceil(capped * Math.sin(LABEL_ANGLE) + size * Math.cos(LABEL_ANGLE) + 12))
   const tail = Math.max(0, capped * Math.cos(LABEL_ANGLE) - colW / 2 + 2)
   const width = entityW + cols.value.length * colW
-  return { size, colW, rowH, entityW, labelMax, headH, width, totalW: width + tail, height: headH + rows.value.length * rowH }
+  return { size, colW, rowH, entityW, labelMax, headH, activityH, width, totalW: width + tail, height: activityH + headH + rows.value.length * rowH }
 }
 const scrollRef = ref<HTMLElement | null>(null)
 const availableWidth = ref(0), availableHeight = ref(0)
@@ -218,6 +244,7 @@ const tableStyle = computed<CSSProperties>(() => {
     '--crud-entity-w': `${layout.entityW}px`,
     '--crud-label-max': `${layout.labelMax}px`,
     '--crud-head-h': `${layout.headH}px`,
+    '--crud-activity-h': `${layout.activityH}px`,
   }
 })
 
@@ -226,7 +253,7 @@ function toggleOp(code: string) {
 }
 function reset() {
   domain.value = suggestedDomain.value
-  activity.value = ''; entityQuery.value = ''; taskQuery.value = ''; allowed.value = ['C', 'R', 'U', 'D']; detail.value = undefined
+  activity.value = ''; entityQuery.value = ''; taskQuery.value = ''; allowed.value = ['C', 'R', 'U']; detail.value = undefined
 }
 watch(domain, () => { activity.value = ''; detail.value = undefined; clearHover() })
 
@@ -244,9 +271,9 @@ async function load() {
       fetchEntityCrudWorkspace(controller.signal, props.baseline),
     ])
     if (sequence !== loadSequence) return
-    if (!response.ok) throw new Error(`加载 CRUD 矩阵数据失败（${response.status}）`)
+    if (!response.ok) throw new Error(`加载 CRU 矩阵数据失败（${response.status}）`)
     const data = await response.json() as CrudFixture
-    if (!Array.isArray(data.entities) || !Array.isArray(data.tasks) || !Array.isArray(data.cells)) throw new Error('CRUD 矩阵数据格式不正确')
+    if (!Array.isArray(data.entities) || !Array.isArray(data.tasks) || !Array.isArray(data.cells)) throw new Error('CRU 矩阵数据格式不正确')
     const entities=workspace.entities.map(e=>({id:String(e.id),code:e.code,name:e.name,object:String(e.object||''),core:e.core===true}))
     const tasks=workspace.tasks.map(t=>({...t,id:String(t.id),key:String(t.key||t.id)}))
     const taskIds=new Set(tasks.map(t=>t.id)),entityIds=new Set(entities.map(e=>e.id))
@@ -267,7 +294,7 @@ async function load() {
     detail.value = undefined
   } catch (failure) {
     if (sequence !== loadSequence || controller.signal.aborted) return
-    error.value = failure instanceof TypeError ? '无法加载 CRUD 矩阵数据文件，请检查网络后重试。' : failure instanceof Error ? failure.message : '加载 CRUD 矩阵数据失败'
+    error.value = failure instanceof TypeError ? '无法加载 CRU 矩阵数据文件，请检查网络后重试。' : failure instanceof Error ? failure.message : '加载 CRU 矩阵数据失败'
   } finally { if (sequence === loadSequence) busy.value = false }
 }
 onMounted(() => { window.addEventListener('resize', measureViewport); void load() })
@@ -301,7 +328,7 @@ function exportCsv() {
   }
   const url = URL.createObjectURL(new Blob(['\ufeff', lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }))
   const link = document.createElement('a')
-  link.href = url; link.download = `CRUD矩阵-${domain.value}.csv`
+  link.href = url; link.download = `CRU矩阵-${domain.value}.csv`
   try { link.click() } finally { setTimeout(() => URL.revokeObjectURL(url), 1000) }
 }
 </script>
@@ -315,28 +342,39 @@ function exportCsv() {
       </template>
     </ModelBar>
     <slot name="subnav" />
-    <ResourceState :busy="busy" :error="error" :empty="!fixture" message="暂无 CRUD 矩阵数据" @retry="load">
+    <ResourceState :busy="busy" :error="error" :empty="!fixture" message="暂无 CRU 矩阵数据" @retry="load">
       <template v-if="fixture">
         <section class="panel">
           <div class="filter crud-filters">
-            <span class="crud-filter-select">
-              <ModelSelect
-                variant="field"
-                :model-value="domain"
-                :options="domainSelectOptions"
-                aria-label="业务领域"
-                @update:model-value="domain = String($event)"
-              />
-            </span>
-            <span class="crud-filter-select">
-              <ModelSelect
-                variant="field"
-                :model-value="activity"
-                :options="activitySelectOptions"
-                aria-label="所属活动"
-                @update:model-value="activity = String($event)"
-              />
-            </span>
+            <div class="crud-scope-filter" role="group" aria-label="先选择业务领域，再选择所属活动">
+              <div class="crud-filter-field">
+                <span class="crud-filter-label">业务领域</span>
+                <span class="crud-filter-select is-domain">
+                  <ModelSelect
+                    variant="field"
+                    :model-value="domain"
+                    :options="domainSelectOptions"
+                    placeholder="选择业务领域"
+                    aria-label="业务领域"
+                    @update:model-value="domain = String($event)"
+                  />
+                </span>
+              </div>
+              <span class="crud-filter-arrow" aria-hidden="true">›</span>
+              <div class="crud-filter-field">
+                <span class="crud-filter-label">所属活动</span>
+                <span class="crud-filter-select is-activity">
+                  <ModelSelect
+                    variant="field"
+                    :model-value="activity"
+                    :options="activitySelectOptions"
+                    :disabled="!domain"
+                    aria-label="所属活动"
+                    @update:model-value="activity = String($event)"
+                  />
+                </span>
+              </div>
+            </div>
             <div class="search"><Search :size="16" /><input v-model="entityQuery" type="search" aria-label="筛选业务实体" placeholder="搜索实体或业务对象"></div>
             <div class="search"><Search :size="16" /><input v-model="taskQuery" type="search" aria-label="筛选流程任务" placeholder="筛选任务或角色"></div>
             <div class="op-filter" role="group" aria-label="操作类型筛选">
@@ -357,12 +395,23 @@ function exportCsv() {
           <div v-if="rows.length && cols.length" ref="scrollRef" class="crud-scroll" :style="tableStyle">
             <table class="crud-table" @mouseleave="clearHover">
               <thead :class="{ 'has-hot': !!hoverCol }" @mouseenter="clearHover">
+                <tr v-if="showActivityRow" class="activity-row">
+                  <th class="activity-corner" scope="col">所属活动</th>
+                  <th
+                    v-for="group in columnGroups"
+                    :key="group.key"
+                    class="activity-head"
+                    :colspan="group.tasks.length"
+                    :title="group.name"
+                    scope="colgroup"
+                  ><span class="activity-label">{{ group.name }}</span></th>
+                </tr>
                 <tr>
                   <th class="entity-col corner-cell" scope="col">
                     <span class="corner-item corner-col">流程任务<small>{{ cols.length }} 个</small></span>
                     <span class="corner-item corner-row">业务实体<small>{{ rows.length }} 个</small></span>
                   </th>
-                  <th v-for="task in cols" :key="task.key" class="task-head" :class="{ 'col-hot': hoverCol === task.key }" scope="col">
+                  <th v-for="task in cols" :key="task.key" class="task-head" :class="{ 'col-hot': hoverCol === task.key, 'group-start': showActivityRow && groupStartKeys.has(task.key) }" scope="col">
                     <span class="diag-label" :title="`${task.name}（${task.orderNo || '无序号'}）· ${task.activity}`">{{ task.name }}</span>
                   </th>
                 </tr>
@@ -372,7 +421,7 @@ function exportCsv() {
                   <th scope="row" class="entity-col entity-cell" :title="`${row.name} · ${row.object}${row.core ? ' · 核心实体' : ''}`" @mouseenter="clearHover">
                     <span class="entity-name">{{ row.name }}</span>
                   </th>
-                  <td v-for="task in cols" :key="task.key" class="crud-cell" :class="{ hit: opsOf(row.id, task.key).length, 'col-hot': hoverCol === task.key }" @mouseenter="hoverCol = task.key; hoverRow = row.id">
+                  <td v-for="task in cols" :key="task.key" class="crud-cell" :class="{ hit: opsOf(row.id, task.key).length, 'col-hot': hoverCol === task.key, 'group-start': showActivityRow && groupStartKeys.has(task.key) }" @mouseenter="hoverCol = task.key; hoverRow = row.id">
                     <button v-if="opsOf(row.id, task.key).length" type="button" class="cell-fill"
                       :aria-label="`${row.name} 在「${task.name}」中：${opSummary(opsOf(row.id, task.key))}`"
                       :title="`${row.name} × ${task.name}：${opSummary(opsOf(row.id, task.key))}`"
@@ -395,7 +444,7 @@ function exportCsv() {
       <p class="muted">取消全部勾选会移除该任务对实体的标注，评审生效后更新矩阵。</p><p v-if="saveError" class="inline-error">{{saveError}}</p>
       <button class="button primary" :disabled="saving||!editTask||!editEntity" @click="saveCell">保存任务草稿并进入评审</button>
     </el-dialog>
-    <el-dialog :model-value="!!detail" title="CRUD 对接详情" class="workspace-dialog" @update:model-value="!$event && (detail = undefined)">
+    <el-dialog :model-value="!!detail" title="CRU 对接详情" class="workspace-dialog" @update:model-value="!$event && (detail = undefined)">
       <template v-if="detail">
         <dl class="crud-detail">
           <div><dt>流程任务</dt><dd><strong>{{ detail.task.name }}</strong><small>{{ detail.task.code }} · 序号 {{ detail.task.orderNo || '—' }}</small></dd></div>
@@ -424,8 +473,11 @@ function exportCsv() {
 .crud-topbar .button { min-height: 31px; padding: 4px 10px; font-size: 12px; }
 .crud-topbar .button svg { flex: none; }
 .crud-filters { padding: 9px 14px; gap: 8px; }
-.crud-filters :is(select) { width: auto; max-width: 300px; }
 .crud-filters .search { flex: 1 1 180px; max-width: 260px; }
+.crud-scope-filter { display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 2px 8px 2px 10px; border: 1px solid #e1e8f1; border-radius: 8px; background: #fbfcfe; }
+.crud-filter-field { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.crud-filter-label { color: #6b7d91; font-size: 11.5px; font-weight: 600; line-height: 1.4; white-space: nowrap; }
+.crud-filter-arrow { flex: none; color: #b8c3d0; font-size: 14px; line-height: 1; }
 .op-filter { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .op-toggle { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 2px 9px 2px 4px; font-size: 12px; color: var(--muted); cursor: pointer; }
 .op-toggle[aria-pressed='true'] { border-color: var(--action); color: var(--ink); background: var(--selected-surface); }
@@ -445,19 +497,24 @@ function exportCsv() {
 .op-c { background: var(--success-soft); color: var(--success); }
 .op-r { background: var(--info-soft); color: var(--info); }
 .op-u { background: var(--warning-soft); color: var(--warning); }
-.op-d { background: var(--danger-soft); color: var(--danger); }
 .crud-scroll { overflow-x: auto; overflow-y: hidden; }
 .crud-table { width: max-content; border-collapse: separate; border-spacing: 0; font-size: calc(var(--crud-fs, 10px) + 1px); }
 .crud-table th, .crud-table td { box-sizing: border-box; }
-.crud-table thead th { height: var(--crud-head-h, 176px); padding: 0; vertical-align: bottom; background: var(--surface); border-bottom: 1px solid var(--line); position: relative; }
+.crud-table thead th { padding: 0; vertical-align: bottom; background: var(--surface); border-bottom: 1px solid var(--line); position: relative; }
+.crud-table thead th.task-head { height: var(--crud-head-h, 176px); }
+.crud-table thead th.activity-head { height: var(--crud-activity-h, 26px); overflow: hidden; vertical-align: middle; background: #f7f9fc; border-bottom-color: #e4ebf3; }
+.crud-table thead th.activity-head + th.activity-head { border-left: 1px solid #dfe7f0; }
+.crud-table thead th.activity-corner { position: sticky; left: 0; z-index: 6; width: var(--crud-entity-w, 136px); min-width: var(--crud-entity-w, 136px); max-width: var(--crud-entity-w, 136px); height: var(--crud-activity-h, 26px); padding: 0 8px; background: #fafbfc; color: var(--muted); font-size: calc(var(--crud-fs, 10px) + 1px); font-weight: 600; text-align: left; vertical-align: middle; white-space: nowrap; box-shadow: 1px 0 0 var(--line); }
+.activity-label { position: absolute; top: 50%; left: 6px; right: 6px; transform: translateY(-50%); display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #71849a; font-size: calc(var(--crud-fs, 10px) + 1px); font-weight: 600; line-height: 1.3; text-align: left; }
 .crud-table thead th.entity-col { position: sticky; left: 0; z-index: 6; padding: 0 8px 7px; background: #fafbfc; text-align: left; vertical-align: bottom; color: var(--muted); font-size: 12px; font-weight: 600; white-space: nowrap; box-shadow: 1px 0 0 var(--line); }
-.crud-table thead th.corner-cell { padding: 0; vertical-align: top; white-space: normal; background: linear-gradient(to top right, transparent calc(50% - .6px), #d5dbe3 calc(50% - .6px), #d5dbe3 calc(50% + .6px), transparent calc(50% + .6px)) 0 0 / 100% 100% no-repeat, #fafbfc; }
+.crud-table thead th.corner-cell { height: var(--crud-head-h, 176px); padding: 0; vertical-align: top; white-space: normal; background: linear-gradient(to top right, transparent calc(50% - .6px), #d5dbe3 calc(50% - .6px), #d5dbe3 calc(50% + .6px), transparent calc(50% + .6px)) 0 0 / 100% 100% no-repeat, #fafbfc; }
 .crud-table thead th.corner-cell .corner-item { position: absolute; font-size: calc(var(--crud-fs, 10px) + 1px); font-weight: 600; line-height: 1.25; color: var(--ink); }
 .crud-table thead th.corner-cell .corner-col { top: 9px; right: 10px; text-align: right; }
 .crud-table thead th.corner-cell .corner-row { left: 9px; bottom: 8px; text-align: left; }
 .crud-table thead th.corner-cell small { display: block; margin-top: 1px; font-size: var(--crud-fs, 10px); font-weight: 400; color: var(--muted); }
 .entity-col { width: var(--crud-entity-w, 136px); min-width: var(--crud-entity-w, 136px); max-width: var(--crud-entity-w, 136px); }
 .task-head { width: var(--crud-col-w, 21px); min-width: var(--crud-col-w, 21px); max-width: var(--crud-col-w, 21px); }
+.crud-table thead th.task-head.group-start { border-left: 1px solid #e0e8f1; }
 .diag-label { position: absolute; left: 50%; bottom: 4px; z-index: 5; display: block; max-width: var(--crud-label-max, 224px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transform-origin: left bottom; transform: rotate(-50deg); font-size: var(--crud-fs, 10px); font-weight: 500; line-height: 1; color: var(--ink); text-align: left; }
 .crud-table thead th.task-head.col-hot::after { content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--action); z-index: 4; }
 .crud-table thead.has-hot .diag-label { opacity: .32; }
@@ -470,13 +527,13 @@ function exportCsv() {
 .fill-c { background: var(--success); }
 .fill-r { background: var(--info); }
 .fill-u { background: var(--warning); }
-.fill-d { background: var(--danger); }
 .cell-fill:hover, .cell-fill:focus-visible { box-shadow: inset 0 0 0 2px rgba(255, 255, 255, .7); filter: brightness(.92); }
 .crud-table tbody tr.row-hot th.entity-cell { background: #dce8f5; box-shadow: 2px 0 0 #2f5fa8; }
 .crud-table tbody.has-row-hot .entity-cell .entity-name { opacity: .32; }
 .crud-table tbody tr.row-hot .entity-cell .entity-name { opacity: 1; }
 .crud-table tbody tr.row-hot td:not(.hit) { background: #f1f5fb; }
 .crud-table tbody td.crud-cell.col-hot:not(.hit) { background: #ffe8e8; }
+.crud-table tbody td.crud-cell.group-start { border-left: 1px solid #e7edf4; }
 .crud-notes { padding: 10px 14px; }
 .crud-notes h3 { font-size: 12px; margin-bottom: 4px; }
 .crud-notes ul { margin: 0; padding-left: 18px; display: grid; gap: 2px; color: var(--muted); font-size: 11.5px; line-height: 1.55; }
@@ -486,5 +543,7 @@ function exportCsv() {
 .crud-detail dd { margin: 0; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
 .crud-detail dd small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
 .crud-detail-ops { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
-.crud-filter-select { display: inline-flex; width: 210px; max-width: 100%; }
+.crud-filter-select { display: inline-flex; max-width: 100%; }
+.crud-filter-select.is-domain { width: 170px; }
+.crud-filter-select.is-activity { width: 220px; }
 </style>

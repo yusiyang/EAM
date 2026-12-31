@@ -261,6 +261,7 @@ const cpcPreview = computed<CpcPreview | null>(() => {
     const sections = [
       { label: '目的', text: String(cap.purpose || '').trim() },
       { label: '定义', text: String(cap.definition || '').trim() },
+      { label: '范围', text: String(cap.scope || '').trim() },
     ].filter((section) => section.text)
     return previewOf({
       level: '三级能力',

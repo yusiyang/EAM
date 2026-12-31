@@ -16,6 +16,7 @@ import ModelSelect from './ModelSelect.vue'
 import ModelSearchWindow from './ModelSearchWindow.vue'
 import ModelRowPreview from './ModelRowPreview.vue'
 import ModelStandbyDrawer from './ModelStandbyDrawer.vue'
+import PdsSection from './PdsSection.vue'
 import { PDS_SEARCH_FIELDS, matchesModelSearch, type SearchCondition } from './modelSearch'
 import Pagination from './Pagination.vue'
 import { saveJson } from './businessModel'
@@ -1196,7 +1197,7 @@ onBeforeUnmount(() => {
                 <div class="em-detail-actions">
                   <button type="button" class="button" @click="goRelations"><Network :size="14" aria-hidden="true" />关系画布</button>
                   <RouterLink v-if="entityErRoute" class="button" :to="entityErRoute">
-                    <FileImage :size="14" aria-hidden="true" />跳转到ER图
+                    <FileImage :size="14" aria-hidden="true" />跳转到领域ER图
                   </RouterLink>
                   <button type="button" class="button em-edit-btn" :disabled="!canEdit" @click="editSelectedEntity">
                     <Pencil :size="14" aria-hidden="true" />编辑实体
@@ -1208,6 +1209,13 @@ onBeforeUnmount(() => {
               </div>
               <h2>{{ selectedEntity.name }}</h2>
             </header>
+            <div class="em-pds-wrap">
+              <PdsSection
+                :purpose="selectedPurpose"
+                :definition="selectedDefinition"
+                :scope="selectedScope"
+              />
+            </div>
             <dl class="em-facts em-source-facts">
               <div>
                 <dt>业务对象名称</dt>
@@ -1225,9 +1233,6 @@ onBeforeUnmount(() => {
                 <dt>是否核心实体</dt>
                 <dd><span :class="isCoreEntity(selectedEntity) ? 'em-core-badge' : 'em-object-chip'">{{ isCoreEntity(selectedEntity) ? '是' : '否' }}</span></dd>
               </div>
-              <div class="em-fact-wide"><dt>目的</dt><dd>{{ selectedPurpose }}</dd></div>
-              <div class="em-fact-wide"><dt>定义</dt><dd>{{ selectedDefinition || '—' }}</dd></div>
-              <div class="em-fact-wide"><dt>范围</dt><dd>{{ selectedScope || '—' }}</dd></div>
               <div><dt>操作类型</dt><dd>{{ entityMode(selectedEntity) }}</dd></div>
               <div><dt>操作</dt><dd>{{ entityAction(selectedEntity) }}</dd></div>
               <div><dt>直接关系</dt><dd>{{ relationsLoading ? '…' : relationRows.length }} 个</dd></div>
@@ -1440,6 +1445,7 @@ onBeforeUnmount(() => {
 .em-purpose { display: flex; align-items: flex-start; gap: 8px; }
 .em-purpose > span { flex: none; padding: 1px 7px; border-radius: 4px; background: #edf4fb; color: #3e6a98; font-size: 10.5px; font-weight: 600; line-height: 17px; }
 .em-purpose p { margin: 0; color: #4e6278; font-size: 12.5px; line-height: 1.8; }
+.em-pds-wrap { padding: 14px 18px 16px; border-bottom: 1px solid #edf1f6; }
 .em-facts { display: grid; grid-template-columns: 1.1fr 0.8fr 0.8fr 0.7fr; margin: 0; border-bottom: 1px solid #edf1f6; }
 .em-facts > div { padding: 11px 16px; border-right: 1px solid #edf1f6; min-width: 0; }
 .em-facts > div:last-child { border-right: 0; }

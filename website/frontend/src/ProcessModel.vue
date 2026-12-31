@@ -56,6 +56,7 @@ import ModelSearchWindow from './ModelSearchWindow.vue'
 import ModelSelect from './ModelSelect.vue'
 import ModelRowPreview from './ModelRowPreview.vue'
 import ModelReferenceValue from './ModelReferenceValue.vue'
+import PdsSection from './PdsSection.vue'
 import ModelStandbyDrawer from './ModelStandbyDrawer.vue'
 import { variantOfAsset, type ManualModel, type ProcessVariant } from './manualEdit'
 import { PDS_SEARCH_FIELDS, matchesModelSearch, type SearchCondition } from './modelSearch'
@@ -1841,6 +1842,37 @@ const taskDisplayAsset = computed<Asset | null>(() => {
 
 const selectedDisplayAsset = computed<Asset | null>(() => (selectedTask.value ? taskDisplayAsset.value : selectedAsset.value))
 const selectedFields = computed(() => splitAttrs(selectedDisplayAsset.value, primaryKeysFor(selectedDisplayAsset.value)))
+const PDS_FIELD_KEYS = new Set(['purpose', 'pds', 'definition', 'scope'])
+function withoutPds(rows: AttrRow[]): AttrRow[] {
+  return rows.filter((row) => !PDS_FIELD_KEYS.has(row.key))
+}
+type PdsValues = {
+  purpose: string
+  definition: string
+  scope: string
+  purposeLabel: string
+  definitionLabel: string
+  scopeLabel: string
+}
+function pdsForAsset(asset: Asset | null | undefined): PdsValues | null {
+  if (!asset) return null
+  const attributes = asset.attributes || {}
+  const fields = assetFields('BUSINESS', asset.type, attributes)
+  if (!fields.some((field) => PDS_FIELD_KEYS.has(field.key))) return null
+  const purposeKey = fields.some((field) => field.key === 'purpose') ? 'purpose' : 'pds'
+  const label = (key: string, fallback: string) => fields.find((field) => field.key === key)?.label || fallback
+  return {
+    purpose: firstText(attributes.purpose, attributes.pds),
+    definition: firstText(attributes.definition),
+    scope: firstText(attributes.scope),
+    purposeLabel: label(purposeKey, '目的'),
+    definitionLabel: label('definition', '定义'),
+    scopeLabel: label('scope', '范围'),
+  }
+}
+const selectedPds = computed(() => pdsForAsset(selectedDisplayAsset.value))
+const selectedPrimaryFields = computed(() => withoutPds(selectedFields.value.primary))
+const selectedExtraFields = computed(() => withoutPds(selectedFields.value.extra))
 
 const filteredActivityTasks = computed(() => {
   const needle = taskFilter.value.trim().toLowerCase()
@@ -1867,7 +1899,7 @@ const overviewFilter = ref<OverviewFilter>('all')
 const overviewLevelFilter = ref('')
 const overviewServiceFilter = ref('')
 const overviewSort = ref<'order' | 'name' | 'scale'>('order')
-const overviewView = ref<'directory' | 'blocks'>('directory')
+const overviewView = ref<'directory' | 'blocks'>('blocks')
 const blockPreviewTopic = ref('')
 const blockPreviewOpen = ref(false)
 const overviewTree = ref<InstanceType<typeof DirectoryTree> | null>(null)
@@ -2528,6 +2560,9 @@ interface PreviewNodeState {
 type PreviewState = PreviewAssetState | PreviewNodeState
 
 const preview = ref<PreviewState | null>(null)
+const previewPds = computed(() => (preview.value?.kind === 'asset' ? pdsForAsset(preview.value.asset) : null))
+const previewFields = computed(() => (preview.value?.kind === 'asset' ? withoutPds(preview.value.fields) : []))
+const previewExtraFields = computed(() => (preview.value?.kind === 'asset' ? withoutPds(preview.value.extra) : []))
 const previewSeq = ref(0)
 const editingId = ref('')
 const manualOpen = ref(false)
@@ -3058,11 +3093,11 @@ async function openRetireDomain(domain?: DomainRecord) {
           <ModelBar :metrics="overviewMetrics" :readonly="historicalView">
             <template #controls>
               <div class="segmented pm-overview-tabs" role="group" aria-label="领域视图切换">
-                <button type="button" :aria-pressed="overviewView === 'directory'" @click="setOverviewView('directory')">
-                  <ListTree :size="14" aria-hidden="true" />领域目录
-                </button>
                 <button type="button" :aria-pressed="overviewView === 'blocks'" @click="setOverviewView('blocks')">
                   <LayoutGrid :size="14" aria-hidden="true" />领域分块图
+                </button>
+                <button type="button" :aria-pressed="overviewView === 'directory'" @click="setOverviewView('directory')">
+                  <ListTree :size="14" aria-hidden="true" />领域目录
                 </button>
               </div>
             </template>
@@ -3236,10 +3271,7 @@ async function openRetireDomain(domain?: DomainRecord) {
         <div class="panel pm-domain-page-bar">
           <div class="segmented pm-domain-page-tabs" role="group" aria-label="领域详情页">
             <button type="button" :aria-pressed="domainPage === 'summary'" @click="setDomainPage('summary')">
-              <Info :size="14" aria-hidden="true" />PDS摘要
-            </button>
-            <button type="button" :aria-pressed="domainPage === 'directory'" @click="setDomainPage('directory')">
-              <ListTree :size="14" aria-hidden="true" />目录列表
+              <Info :size="14" aria-hidden="true" />PDS信息
             </button>
             <button type="button" :aria-pressed="domainPage === 'context'" @click="setDomainPage('context')">
               <Network :size="14" aria-hidden="true" />上下文背景图
@@ -3247,19 +3279,22 @@ async function openRetireDomain(domain?: DomainRecord) {
             <button type="button" :aria-pressed="domainPage === 'value-stream'" @click="setDomainPage('value-stream')">
               <Workflow :size="14" aria-hidden="true" />价值流图
             </button>
+            <button type="button" :aria-pressed="domainPage === 'directory'" @click="setDomainPage('directory')">
+              <ListTree :size="14" aria-hidden="true" />目录列表
+            </button>
             <button type="button" :aria-pressed="domainPage === 'er'" @click="setDomainPage('er')">
-              <ImageIcon :size="14" aria-hidden="true" />ER图
+              <ImageIcon :size="14" aria-hidden="true" />领域ER图
             </button>
           </div>
         </div>
 
         <Transition name="model-view-swap" mode="out-in">
         <div :key="domainPage" class="pm-domain-page">
-        <section v-if="currentDomain && domainPage === 'summary'" class="panel pm-domain-panel" :aria-label="`PDS摘要 ${currentDomain.name}`">
+        <section v-if="currentDomain && domainPage === 'summary'" class="panel pm-domain-panel" :aria-label="`PDS信息 ${currentDomain.name}`">
           <header class="pm-domain-panel-head">
             <div class="pm-domain-panel-title">
               <span class="pm-domain-kind">{{ currentDomain.domainLevelName || '业务领域' }}</span>
-              <h3>PDS摘要</h3>
+              <h3>PDS信息</h3>
               <small>产品服务分类：{{ currentDomain.serviceClass || '未分类' }} · 业务领域编码：{{ currentDomain.code }}</small>
             </div>
             <div class="pm-domain-panel-actions">
@@ -3276,14 +3311,13 @@ async function openRetireDomain(domain?: DomainRecord) {
             </div>
           </header>
           <p v-if="domainToolError" class="inline-error" role="alert">{{ domainToolError }}</p>
-          <div class="pm-domain-meaning">
-            <div><span>目的</span><p>{{ currentDomain.purpose || '—' }}</p></div>
-            <div><span>定义</span><p>{{ currentDomain.definition || '—' }}</p></div>
-          </div>
+          <PdsSection
+            :purpose="currentDomain.purpose"
+            :definition="currentDomain.definition"
+            :scope="currentDomain.scope"
+            scope-label="范围-描述"
+          />
           <div class="pm-domain-extra">
-            <div class="pm-domain-extra-row">
-              <div><span>范围-描述</span><p>{{ currentDomain.scope || '—' }}</p></div>
-            </div>
             <div class="pm-domain-extra-row is-two">
               <div><span>范围-包括</span><p>{{ currentDomain.scopeInclude || '—' }}</p></div>
               <div><span>范围-不包括</span><p>{{ currentDomain.scopeExclude || '—' }}</p></div>
@@ -3578,19 +3612,22 @@ async function openRetireDomain(domain?: DomainRecord) {
                   </header>
 
                   <div class="pm-detail-body">
+                    <div class="pm-pds-block">
+                      <PdsSection v-if="selectedPds" v-bind="selectedPds" />
+                    </div>
                     <section class="pm-subpanel">
-                      <div class="pm-sec-head"><h4>价值流定义</h4><span class="pm-sec-count">{{ selectedFields.primary.length }} 项</span></div>
-                      <dl v-if="selectedFields.primary.length" class="pm-def-grid">
-                        <div v-for="row in selectedFields.primary" :key="row.key" class="pm-def-row">
+                      <div class="pm-sec-head"><h4>价值流属性</h4><span class="pm-sec-count">{{ selectedPrimaryFields.length }} 项</span></div>
+                      <dl v-if="selectedPrimaryFields.length" class="pm-def-grid">
+                        <div v-for="row in selectedPrimaryFields" :key="row.key" class="pm-def-row">
                           <dt>{{ row.label }}</dt>
                           <dd><ModelReferenceValue :field-key="row.key" :value="row.value" :topic="scenarioTitle" /></dd>
                         </div>
                       </dl>
                       <p v-else class="pm-muted-note">该价值流暂未维护定义、目的与范围等属性。</p>
-                      <details v-if="selectedFields.extra.length" class="pm-details">
-                        <summary>查看全部字段（{{ selectedFields.extra.length }}）</summary>
+                      <details v-if="selectedExtraFields.length" class="pm-details">
+                        <summary>查看全部字段（{{ selectedExtraFields.length }}）</summary>
                         <dl class="pm-def-grid">
-                          <div v-for="row in selectedFields.extra" :key="row.key" class="pm-def-row">
+                          <div v-for="row in selectedExtraFields" :key="row.key" class="pm-def-row">
                             <dt>{{ row.label }}</dt>
                             <dd><ModelReferenceValue :field-key="row.key" :value="row.value" :topic="scenarioTitle" /></dd>
                           </div>
@@ -3683,6 +3720,9 @@ async function openRetireDomain(domain?: DomainRecord) {
                   </header>
 
                   <div class="pm-detail-body">
+                    <div class="pm-pds-block">
+                      <PdsSection v-if="selectedPds" v-bind="selectedPds" />
+                    </div>
                     <section class="pm-subpanel pm-diagram-panel">
                       <div class="pm-sec-head">
                         <h4>流程泳道图</h4>
@@ -3891,18 +3931,18 @@ async function openRetireDomain(domain?: DomainRecord) {
 
                     <div class="pm-l3-lower">
                       <section class="pm-subpanel">
-                        <div class="pm-sec-head"><h4>流程属性</h4><span class="pm-sec-count">{{ selectedFields.primary.length }} 项</span></div>
-                        <dl v-if="selectedFields.primary.length" class="pm-def-grid">
-                          <div v-for="row in selectedFields.primary" :key="row.key" class="pm-def-row">
+                        <div class="pm-sec-head"><h4>流程属性</h4><span class="pm-sec-count">{{ selectedPrimaryFields.length }} 项</span></div>
+                        <dl v-if="selectedPrimaryFields.length" class="pm-def-grid">
+                          <div v-for="row in selectedPrimaryFields" :key="row.key" class="pm-def-row">
                             <dt>{{ row.label }}</dt>
                             <dd><ModelReferenceValue :field-key="row.key" :value="row.value" :topic="scenarioTitle" /></dd>
                           </div>
                         </dl>
                         <p v-else class="pm-muted-note">该活动暂未维护属性字段。</p>
-                        <details v-if="selectedFields.extra.length" class="pm-details">
-                          <summary>查看全部字段（{{ selectedFields.extra.length }}）</summary>
+                        <details v-if="selectedExtraFields.length" class="pm-details">
+                          <summary>查看全部字段（{{ selectedExtraFields.length }}）</summary>
                           <dl class="pm-def-grid">
-                            <div v-for="row in selectedFields.extra" :key="row.key" class="pm-def-row">
+                            <div v-for="row in selectedExtraFields" :key="row.key" class="pm-def-row">
                               <dt>{{ row.label }}</dt>
                               <dd><ModelReferenceValue :field-key="row.key" :value="row.value" :topic="scenarioTitle" /></dd>
                             </div>
@@ -3969,13 +4009,16 @@ async function openRetireDomain(domain?: DomainRecord) {
                   </header>
 
                   <div class="pm-detail-body pm-l4-body">
+                    <div class="pm-pds-block">
+                      <PdsSection v-if="selectedPds" v-bind="selectedPds" />
+                    </div>
                     <section class="pm-subpanel">
                       <div class="pm-sec-head">
                         <h4>任务属性</h4>
                         <span class="pm-sec-count">{{ taskDisplayAsset && fullAsset && sameId(fullAsset.id, selectedTask.id) ? '完整字段' : '概要字段' }}</span>
                       </div>
-                      <dl v-if="selectedFields.primary.length" class="pm-def-grid">
-                        <div v-for="row in selectedFields.primary" :key="row.key" class="pm-def-row">
+                      <dl v-if="selectedPrimaryFields.length" class="pm-def-grid">
+                        <div v-for="row in selectedPrimaryFields" :key="row.key" class="pm-def-row">
                           <dt>{{ row.label }}</dt>
                           <dd><ModelReferenceValue :field-key="row.key" :value="row.value" :topic="scenarioTitle" /></dd>
                         </div>
@@ -3986,10 +4029,10 @@ async function openRetireDomain(domain?: DomainRecord) {
                         任务完整属性加载失败：{{ fullError }}
                         <button type="button" class="link" @click="retryFull(selectedTask)">重试</button>
                       </p>
-                      <details v-if="selectedFields.extra.length" class="pm-details">
-                        <summary>查看全部字段（{{ selectedFields.extra.length }}）</summary>
+                      <details v-if="selectedExtraFields.length" class="pm-details">
+                        <summary>查看全部字段（{{ selectedExtraFields.length }}）</summary>
                         <dl class="pm-def-grid">
-                          <div v-for="row in selectedFields.extra" :key="row.key" class="pm-def-row">
+                          <div v-for="row in selectedExtraFields" :key="row.key" class="pm-def-row">
                             <dt>{{ row.label }}</dt>
                             <dd><ModelReferenceValue :field-key="row.key" :value="row.value" :topic="scenarioTitle" /></dd>
                           </div>
@@ -4112,6 +4155,7 @@ async function openRetireDomain(domain?: DomainRecord) {
         </header>
 
         <div class="pp-scroll">
+          <PdsSection v-if="previewPds" v-bind="previewPds" compact />
           <template v-if="preview.kind === 'node'">
             <section class="pp-sec">
               <div class="pp-sec-head"><span class="pp-ico"><RouteIcon :size="14" /></span><h4>节点上下文</h4></div>
@@ -4197,16 +4241,16 @@ async function openRetireDomain(domain?: DomainRecord) {
 
           <template v-else>
             <section class="pp-sec">
-              <div class="pp-sec-head"><span class="pp-ico"><Layers :size="14" /></span><h4>关键属性</h4><span v-if="preview.fields.length" class="pp-sec-tag">{{ preview.fields.length }} 项</span></div>
-              <dl v-if="preview.fields.length" class="pp-summary">
-                <div v-for="row in preview.fields" :key="row.key"><dt>{{ row.label }}</dt><dd><ModelReferenceValue :field-key="row.key" :value="row.value" :topic="scenarioTitle" /></dd></div>
+              <div class="pp-sec-head"><span class="pp-ico"><Layers :size="14" /></span><h4>关键属性</h4><span v-if="previewFields.length" class="pp-sec-tag">{{ previewFields.length }} 项</span></div>
+              <dl v-if="previewFields.length" class="pp-summary">
+                <div v-for="row in previewFields" :key="row.key"><dt>{{ row.label }}</dt><dd><ModelReferenceValue :field-key="row.key" :value="row.value" :topic="scenarioTitle" /></dd></div>
               </dl>
               <p v-else class="pp-muted">该资产暂无可展示的属性字段。</p>
             </section>
-            <section v-if="preview.extra.length" class="pp-sec">
-              <div class="pp-sec-head"><span class="pp-ico"><ListTree :size="14" /></span><h4>其他字段</h4><span class="pp-sec-tag">{{ preview.extra.length }} 项</span></div>
+            <section v-if="previewExtraFields.length" class="pp-sec">
+              <div class="pp-sec-head"><span class="pp-ico"><ListTree :size="14" /></span><h4>其他字段</h4><span class="pp-sec-tag">{{ previewExtraFields.length }} 项</span></div>
               <dl class="pp-summary">
-                <div v-for="row in preview.extra" :key="row.key"><dt>{{ row.label }}</dt><dd><ModelReferenceValue :field-key="row.key" :value="row.value" :topic="scenarioTitle" /></dd></div>
+                <div v-for="row in previewExtraFields" :key="row.key"><dt>{{ row.label }}</dt><dd><ModelReferenceValue :field-key="row.key" :value="row.value" :topic="scenarioTitle" /></dd></div>
               </dl>
             </section>
           </template>
@@ -5473,6 +5517,8 @@ button.pm-crumb:hover {
   padding: 13px 14px 15px;
   min-width: 0;
 }
+.pm-pds-block { min-width: 0; }
+.pm-l4-body > .pm-pds-block { grid-column: 1 / -1; }
 
 .pm-subpanel {
   min-width: 0;

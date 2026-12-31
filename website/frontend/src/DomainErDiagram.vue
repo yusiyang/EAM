@@ -254,7 +254,7 @@ async function loadSvg(data: ErDiagramDetail, sequence: number) {
   try {
     const topic = String(data.topic || data.payload?.topic || summaries.value.find((item) => item.id === data.id)?.topic || activeTopic.value || '').trim()
     const response = await fetch(`${import.meta.env.BASE_URL}er-drawio/${encodeURIComponent(topic)}.svg`)
-    if (!response.ok) throw new Error(`未找到「${topic}」的本地 ER 图资源（${response.status}）`)
+    if (!response.ok) throw new Error(`未找到「${topic}」的领域ER图资源（${response.status}）`)
     const text = await response.text()
     if (sequence !== detailSequence || svgToken !== svgSequence) return
     const cleaned = text
@@ -588,7 +588,7 @@ function toggleFullscreen() {
 }
 
 function openEditNotice() {
-  editNotice.value = 'ER 图编辑功能暂未开放；当前支持滚轮缩放、左键拖拽、全屏浏览及节点联动。'
+  editNotice.value = '领域ER图编辑功能暂未开放；当前支持滚轮缩放、左键拖拽、全屏浏览及节点联动。'
 }
 
 async function applyInitialFocus() {
@@ -614,7 +614,7 @@ async function applyInitialFocus() {
     }
   }
   focusNotice.value = (props.focusEntityId || props.focusObjectId)
-    ? '当前领域的 ER 图中未找到指定节点，已展示整图。'
+    ? '当前领域ER图中未找到指定节点，已展示整图。'
     : ''
 }
 
@@ -655,17 +655,17 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="domain-er panel" :class="{ 'is-fullscreen': fullscreen }" aria-label="领域 ER 图">
+  <section class="domain-er panel" :class="{ 'is-fullscreen': fullscreen }" aria-label="领域ER图">
     <header class="dre-head">
       <div class="dre-heading">
-        <span class="dre-eyebrow"><FileImage :size="15" aria-hidden="true" />领域 ER 图</span>
-        <h3>{{ detail?.name || `${domainName} · ER图` }}</h3>
+        <span class="dre-eyebrow"><FileImage :size="15" aria-hidden="true" />领域ER图</span>
+        <h3>{{ detail?.name || `${domainName} · 领域ER图` }}</h3>
         <p v-if="detail">
           {{ activeTopic }} · 来源 {{ detail.payload?.sourceFileName || activeSummary?.sourceFileName || '—' }} · v{{ detail.version }}
         </p>
-        <p v-else>Drawio 业务对象与实体关系图</p>
+        <p v-else>Drawio 领域内业务对象与实体关系图</p>
       </div>
-      <div v-if="summaries.length > 1" class="segmented dre-diagram-switch" role="group" aria-label="切换当前领域的 ER 图">
+      <div v-if="summaries.length > 1" class="segmented dre-diagram-switch" role="group" aria-label="切换领域ER图">
         <button
           v-for="item in summaries"
           :key="item.id"
@@ -677,16 +677,16 @@ onBeforeUnmount(() => {
     </header>
 
     <p v-if="error" class="inline-error dre-error" role="alert">
-      ER 图读取失败：{{ error }}
+      领域ER图读取失败：{{ error }}
       <button type="button" class="link" @click="reload">重试</button>
     </p>
     <div v-else-if="loading || (detailLoading && !detail)" class="dre-state" role="status" aria-live="polite">
-      <Loader2 class="spin" :size="20" aria-hidden="true" />正在读取当前领域的 ER 图…
+      <Loader2 class="spin" :size="20" aria-hidden="true" />正在读取当前领域ER图…
     </div>
     <div v-else-if="!summaries.length" class="dre-state is-empty">
       <FileImage :size="24" aria-hidden="true" />
-      <h3>当前领域暂无对应的 ER 图</h3>
-      <p>已提供 39 张实体 ER 图，可通过顶部“切换领域”查看其他领域。</p>
+      <h3>当前领域暂无对应的领域ER图</h3>
+      <p>已提供 39 张领域ER图，可通过顶部“切换领域”查看其他领域。</p>
     </div>
     <div v-else-if="detailError" class="dre-state">
       <p class="inline-error" role="alert">{{ detailError }}</p>
@@ -694,10 +694,10 @@ onBeforeUnmount(() => {
     </div>
     <template v-else-if="detail">
       <div class="dre-toolbar">
-        <div class="dre-zoom" role="group" aria-label="缩放 ER 图">
-          <button type="button" title="缩小" aria-label="缩小 ER 图" @click="zoomBy(-0.1)"><Minus :size="14" aria-hidden="true" /></button>
+        <div class="dre-zoom" role="group" aria-label="缩放领域ER图">
+          <button type="button" title="缩小" aria-label="缩小领域ER图" @click="zoomBy(-0.1)"><Minus :size="14" aria-hidden="true" /></button>
           <span>{{ zoomPercent }}%</span>
-          <button type="button" title="放大" aria-label="放大 ER 图" @click="zoomBy(0.1)"><Plus :size="14" aria-hidden="true" /></button>
+          <button type="button" title="放大" aria-label="放大领域ER图" @click="zoomBy(0.1)"><Plus :size="14" aria-hidden="true" /></button>
         </div>
         <button type="button" class="button" @click="fitCanvas">适应画布</button>
         <button type="button" class="button" @click="setZoom(1)">100%</button>
@@ -807,7 +807,7 @@ onBeforeUnmount(() => {
                   <p>{{ attrOf(selectedAsset, 'scope') }}</p>
                 </section>
                 <p v-if="!selectedAsset && !selectedAssetLoading" class="dre-unmatched-note">
-                  当前 ER 图中的该业务对象尚未在平台业务对象模型中建立同名资产，可先查看图形上下文说明。
+                  当前领域ER图中的该业务对象尚未在平台业务对象模型中建立同名资产，可先查看图形上下文说明。
                 </p>
               </template>
             </div>

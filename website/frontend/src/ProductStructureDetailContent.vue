@@ -18,6 +18,7 @@ import {
   type ProductCondition,
   type ProductInfoDefinition,
 } from './productStructureTypes'
+import PdsSection from './PdsSection.vue'
 
 const props = defineProps<{
   selection: ProductStructureSelection | null
@@ -198,20 +199,15 @@ function openProduct(code: string) {
     </header>
 
     <div class="pdc-scroll">
-      <div class="pdc-cards">
-        <section class="pdc-card pdc-purpose">
-          <span>业务目的</span>
-          <p>{{ detailPurpose || '—' }}</p>
-        </section>
-        <section class="pdc-card">
-          <span>业务定义</span>
-          <p>{{ detailDefinition || '—' }}</p>
-        </section>
-        <section class="pdc-card">
-          <span>适用范围</span>
-          <p>{{ detailScope || '—' }}</p>
-        </section>
-      </div>
+      <PdsSection
+        :purpose="detailPurpose"
+        :definition="detailDefinition"
+        :scope="detailScope"
+        purpose-label="业务目的"
+        definition-label="业务定义"
+        scope-label="适用范围"
+        :compact="!page"
+      />
 
       <section v-if="detailParameters.length" class="pdc-section">
         <div class="pdc-section-head"><h4>参数与协商规则</h4></div>

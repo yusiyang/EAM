@@ -20,6 +20,7 @@ import ModelSelect from './ModelSelect.vue'
 import ModelSearchWindow from './ModelSearchWindow.vue'
 import ModelRowPreview from './ModelRowPreview.vue'
 import ModelStandbyDrawer from './ModelStandbyDrawer.vue'
+import PdsSection from './PdsSection.vue'
 import { PDS_SEARCH_FIELDS, matchesModelSearch, type SearchCondition, type SearchField } from './modelSearch'
 import { domainRoute, resolveReferenceAsset } from './modelReference'
 import Pagination from './Pagination.vue'
@@ -42,7 +43,7 @@ const standbyOpen = ref(false)
 const addOpen = ref(false)
 const importOpen = ref(false)
 type CapabilityViewMode = 'overview' | 'directory' | 'requirements'
-const viewMode = ref<CapabilityViewMode>('directory')
+const viewMode = ref<CapabilityViewMode>('overview')
 const l1Filter = ref(''), l2Filter = ref('')
 const domainFilter = ref('')
 const statusFilter = ref<'ALL' | 'DONE' | 'TODO'>('ALL')
@@ -767,8 +768,8 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
     <ModelBar :metrics="modelBarMetrics" :readonly="historical">
       <template #controls>
         <div class="segmented cp-view-switch" role="group" aria-label="能力模型展示方式">
-          <button type="button" :aria-pressed="viewMode === 'directory'" @click="setViewMode('directory')">能力目录</button>
           <button type="button" :aria-pressed="viewMode === 'overview'" @click="setViewMode('overview')">能力全景</button>
+          <button type="button" :aria-pressed="viewMode === 'directory'" @click="setViewMode('directory')">能力目录</button>
           <button type="button" :aria-pressed="viewMode === 'requirements'" @click="setViewMode('requirements')">高阶需求目录</button>
         </div>
       </template>
@@ -875,14 +876,18 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
               <h2>{{ selectedCapability.name }}</h2>
               <p v-if="detailError" class="inline-error cp-detail-error" role="alert">{{ detailError }}</p>
             </header>
+            <div class="cp-pds-wrap">
+              <PdsSection
+                :purpose="selectedCapability.purpose"
+                :definition="selectedCapability.definition"
+                :scope="selectedCapability.scope"
+              />
+            </div>
             <dl class="cp-facts cp-source-facts">
               <div><dt>一级业务能力</dt><dd>{{ selectedCapability.l1 || '—' }}</dd></div>
               <div><dt>二级业务能力</dt><dd>{{ selectedCapability.l2 || '—' }}</dd></div>
               <div><dt>是否实现</dt><dd><span class="cp-status" :class="statusClass(selectedCapability)">{{ selectedCapability.implementationStatus || '未标注' }}</span></dd></div>
               <div><dt>对应专题</dt><dd>{{ selectedCapability.topicText || '—' }}</dd></div>
-              <div class="cp-fact-wide"><dt>目的</dt><dd>{{ selectedCapability.purpose || '—' }}</dd></div>
-              <div class="cp-fact-wide"><dt>定义</dt><dd>{{ selectedCapability.definition || '—' }}</dd></div>
-              <div class="cp-fact-wide"><dt>范围</dt><dd>{{ selectedCapability.scope || '—' }}</dd></div>
               <div>
                 <dt>主责部门</dt>
                 <dd>
@@ -1303,6 +1308,7 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
 .cp-purpose > span { flex: none; padding: 1px 7px; border-radius: 4px; background: #edf4fb; color: #3e6a98; font-size: 10.5px; font-weight: 600; line-height: 17px; }
 .cp-purpose p { margin: 0; color: #4e6278; font-size: 12.5px; line-height: 1.8; }
 .cp-detail-error { margin-top: 9px; }
+.cp-pds-wrap { padding: 14px 18px 16px; border-bottom: 1px solid #edf1f6; }
 .cp-facts { display: grid; grid-template-columns: 1.1fr 0.75fr 0.85fr 0.8fr; margin: 0; border-bottom: 1px solid #edf1f6; }
 .cp-facts > div { padding: 11px 16px; border-right: 1px solid #edf1f6; min-width: 0; }
 .cp-facts > div:last-child { border-right: 0; }

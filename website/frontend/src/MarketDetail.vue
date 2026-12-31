@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ArrowDown, ArrowUp, BookOpen, Check, Copy, ShieldCheck, Target } from 'lucide-vue-next'
+import { ArrowDown, ArrowUp, Check, Copy } from 'lucide-vue-next'
 import { sameId, type Asset } from './api'
 import { levelClass } from './levels'
 import { marketLevelName, parseMarketLevel } from './marketCpc'
+import PdsSection from './PdsSection.vue'
 import { label, text, time } from './ui'
 
 const props = defineProps<{
@@ -138,29 +139,12 @@ function copyCode() {
     </header>
 
     <div class="d-blocks">
-      <article class="d-card d-purpose">
-        <div class="d-card-head">
-          <span class="d-ico ico-purpose"><Target :size="13" aria-hidden="true" /></span>
-          <span class="d-label">目的</span>
-        </div>
-        <p class="d-text">{{ purpose }}</p>
-      </article>
-      <div class="d-two">
-        <article class="d-card">
-          <div class="d-card-head">
-            <span class="d-ico ico-def"><BookOpen :size="13" aria-hidden="true" /></span>
-            <span class="d-label">定义</span>
-          </div>
-          <p class="d-text">{{ definition }}</p>
-        </article>
-        <article class="d-card">
-          <div class="d-card-head">
-            <span class="d-ico ico-scope"><ShieldCheck :size="13" aria-hidden="true" /></span>
-            <span class="d-label">范围</span>
-          </div>
-          <p class="d-text">{{ scopeText }}</p>
-        </article>
-      </div>
+      <PdsSection
+        :purpose="purpose"
+        :definition="definition"
+        :scope="scopeText"
+        :compact="compact"
+      />
     </div>
 
     <section class="d-block">

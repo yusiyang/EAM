@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ArrowDown, ArrowUp, BookOpen, Check, Copy, ListTree, ShieldCheck, Target } from 'lucide-vue-next'
+import { ArrowDown, ArrowUp, BookOpen, Check, Copy, ListTree } from 'lucide-vue-next'
 import type { Asset, Data } from './api'
 import type { ProductStructureSelection } from './productStructureModel'
 import { levelClass } from './levels'
 import ProductStructure from './ProductStructure.vue'
+import PdsSection from './PdsSection.vue'
 import { label, text, time } from './ui'
 
 const props = defineProps<{
@@ -194,29 +195,12 @@ function copyCode() {
     <div class="d-blocks">
       <template v-if="isCategory">
         <template v-if="categoryInfo">
-          <article class="d-card d-purpose">
-            <div class="d-card-head">
-              <span class="d-ico ico-purpose"><Target :size="13" aria-hidden="true" /></span>
-              <span class="d-label">目的</span>
-            </div>
-            <p class="d-text">{{ categoryInfo.purpose || '—' }}</p>
-          </article>
-          <div class="d-two">
-            <article class="d-card">
-              <div class="d-card-head">
-                <span class="d-ico ico-def"><BookOpen :size="13" aria-hidden="true" /></span>
-                <span class="d-label">定义</span>
-              </div>
-              <p class="d-text">{{ categoryInfo.definition || '—' }}</p>
-            </article>
-            <article class="d-card">
-              <div class="d-card-head">
-                <span class="d-ico ico-scope"><ShieldCheck :size="13" aria-hidden="true" /></span>
-                <span class="d-label">范围（包括/不包括）</span>
-              </div>
-              <p class="d-text">{{ categoryInfo.scope || '—' }}</p>
-            </article>
-          </div>
+          <PdsSection
+            :purpose="categoryInfo.purpose"
+            :definition="categoryInfo.definition"
+            :scope="categoryInfo.scope"
+            scope-label="范围（包括/不包括）"
+          />
         </template>
         <article v-else class="d-card d-cat">
           <div class="d-card-head">
@@ -234,29 +218,12 @@ function copyCode() {
           </div>
           <p class="d-text">{{ legacyProduct }}</p>
         </article>
-        <article class="d-card d-purpose">
-          <div class="d-card-head">
-            <span class="d-ico ico-purpose"><Target :size="13" aria-hidden="true" /></span>
-            <span class="d-label">目的</span>
-          </div>
-          <p class="d-text">{{ purpose }}</p>
-        </article>
-        <div class="d-two">
-          <article class="d-card">
-            <div class="d-card-head">
-              <span class="d-ico ico-def"><BookOpen :size="13" aria-hidden="true" /></span>
-              <span class="d-label">定义</span>
-            </div>
-            <p class="d-text">{{ definition }}</p>
-          </article>
-          <article class="d-card">
-            <div class="d-card-head">
-              <span class="d-ico ico-scope"><ShieldCheck :size="13" aria-hidden="true" /></span>
-              <span class="d-label">范围（包括/不包括）</span>
-            </div>
-            <p class="d-text">{{ scopeText }}</p>
-          </article>
-        </div>
+        <PdsSection
+          :purpose="purpose"
+          :definition="definition"
+          :scope="scopeText"
+          scope-label="范围（包括/不包括）"
+        />
         <article v-if="remarks !== '—'" class="d-card">
           <div class="d-card-head">
             <span class="d-ico ico-cat"><BookOpen :size="13" aria-hidden="true" /></span>

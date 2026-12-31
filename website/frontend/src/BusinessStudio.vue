@@ -113,7 +113,7 @@ async function load(refresh = true) {
     return
   }
   if (props.tab === 'entity') {
-    // 实体模型自行按页签分阶段加载：实体清单 → 实体关系；CRUD 页签使用单独的轻量任务空间。
+  // 实体模型自行按页签分阶段加载：实体清单 → 实体关系；CRU 页签使用单独的轻量任务空间。
     busy.value = false
     error.value = ''
     if (refresh) entityRefresh.value += 1

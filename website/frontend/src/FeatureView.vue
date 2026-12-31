@@ -13,6 +13,7 @@ import ResourceState from './ResourceState.vue'
 import Status from './Status.vue'
 import BpmnEditor from './BpmnEditor.vue'
 import Pagination from './Pagination.vue'
+import PdsSection from './PdsSection.vue'
 import RelationPanel from './RelationPanel.vue'
 import ProcessFlowViewer from './ProcessFlowViewer.vue'
 import ModelSelect, { type ModelSelectOption } from './ModelSelect.vue'
@@ -81,6 +82,23 @@ function pickDdlDialect(value: string | number | boolean) {
 }
 const model = computed(() => detail.data.value)
 const fields = computed(() => fieldLabels(assetFields(model.value?.domain ?? props.domain, model.value?.type ?? '', model.value?.attributes)))
+const pds = computed(() => {
+  const asset = model.value
+  if (!asset) return null
+  const labels = fields.value
+  const keys = ['purpose', 'pds', 'definition', 'scope']
+  if (!keys.some((key) => key in labels)) return null
+  const attributes = asset.attributes || {}
+  const purposeKey = 'purpose' in labels ? 'purpose' : 'pds'
+  return {
+    purpose: text(attributes.purpose ?? attributes.pds),
+    definition: text(attributes.definition),
+    scope: text(attributes.scope),
+    purposeLabel: labels[purposeKey] || '目的',
+    definitionLabel: labels.definition || '定义',
+    scopeLabel: labels.scope || '范围',
+  }
+})
 const newLink = computed(() => ({ path: '/modeling', query: { new: '1', domain: props.domain, ...(props.newType ? { type: props.newType } : {}) } }))
 
 async function load() {
@@ -192,7 +210,8 @@ async function runDiff() {
           <div v-if="model" class="detail-body">
             <div class="detail-meta"><Status :value="model.status" /><span>{{ label(model.type) }}</span></div>
             <h3>{{ model.name }}</h3><p class="muted">{{ model.code }} · 版本 {{ model.version }}</p>
-            <RecordData :value="model.attributes" :fields="fields" :omit="['er','flow']" />
+            <PdsSection v-if="pds" v-bind="pds" compact />
+            <RecordData :value="model.attributes" :fields="fields" :omit="['er','flow','purpose','pds','definition','scope']" />
             <template v-if="model.type === 'ENTITY' && model.attributes.er"><h4>实体关系图</h4><ErEditor :key="String(model.id)" :model-value="model.attributes" readonly /></template>
             <template v-if="model.type === 'PROCESS'">
               <h4>流程画布</h4>
