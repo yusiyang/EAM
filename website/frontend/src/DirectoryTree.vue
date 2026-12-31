@@ -330,6 +330,15 @@ function expandAll() {
 function collapseAll() {
   void toggle(undefined, false)
 }
+function collapseDepth(depth: number) {
+  collapsed.value = new Set((props.rows || [])
+    .filter((row) => row.depth === depth && row.count > 0)
+    .map((row) => rowKey(row.a)))
+  searchCollapsed.value = new Set()
+  first.value = 0
+  if (viewport.value) viewport.value.scrollTop = 0
+  void nextTick(() => updateWindow())
+}
 
 /* ---------- 定位与滚动 ---------- */
 function rowElement(key: string): HTMLElement | null {
@@ -454,7 +463,7 @@ function activateRow(a: Asset) {
   }
   emit('select', a)
 }
-defineExpose({ reveal, collapseAll, clearSearch })
+defineExpose({ reveal, collapseAll, clearSearch, collapseDepth })
 
 /* ---------- 高亮与样式辅助 ---------- */
 function highlight(value: unknown): string[] {

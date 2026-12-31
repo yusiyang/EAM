@@ -45,7 +45,6 @@ import DirectoryTree, { type DirMeta, type DirRow } from './DirectoryTree.vue'
 import DomainContextDiagram from './DomainContextDiagram.vue'
 import DomainErDiagram from './DomainErDiagram.vue'
 import DomainValueStreamDiagram from './DomainValueStreamDiagram.vue'
-import { DOMAIN_THEMES, UNASSIGNED_DOMAIN_THEME, domainThemeByName, domainThemeName } from './domainThemes'
 import BpmnEditor from './BpmnEditor.vue'
 import FieldEditor from './FieldEditor.vue'
 import ModelBar from './ModelBar.vue'
@@ -1865,15 +1864,10 @@ const overviewQuery = ref('')
 const searchConditions = ref<SearchCondition[]>([])
 const previewRow = ref<PdsListRow | null>(null)
 const overviewFilter = ref<OverviewFilter>('all')
-const overviewTypeFilter = ref('')
+const overviewLevelFilter = ref('')
+const overviewServiceFilter = ref('')
 const overviewSort = ref<'order' | 'name' | 'scale'>('order')
-const overviewDomainId = ref('')
 const overviewView = ref<'directory' | 'blocks'>('directory')
-const activeOverviewTheme = ref('')
-const activeOverviewThemeInfo = computed(() => domainThemeByName(activeOverviewTheme.value))
-const overviewThemeSelectedId = computed(() => activeOverviewTheme.value
-  ? `process-domain-theme:${activeOverviewThemeInfo.value?.key || 'unassigned'}`
-  : overviewDomainId.value)
 const blockPreviewTopic = ref('')
 const blockPreviewOpen = ref(false)
 const overviewTree = ref<InstanceType<typeof DirectoryTree> | null>(null)
@@ -1892,19 +1886,15 @@ watch(overviewFilter, (next, prev) => {
 watch(overviewView, async (view) => {
   if (view !== 'directory') return
   await nextTick()
-  overviewTree.value?.collapseAll()
+  overviewTree.value?.collapseDepth(1)
 })
 watch(overviewTree, async (tree) => {
   if (!tree) return
   await nextTick()
-  tree.collapseAll()
+  tree.collapseDepth(1)
 })
 function setOverviewView(view: 'directory' | 'blocks') {
-  activeOverviewTheme.value = ''
   overviewView.value = view
-}
-function clearOverviewTheme() {
-  activeOverviewTheme.value = ''
 }
 
 const scenarioIndexMap = computed(() => new Map(scenarios.value.map((item, index) => [item.topic, index])))
@@ -1955,17 +1945,33 @@ const filterOptions = computed<{ key: OverviewFilter; label: string; count: numb
     { key: 'missing', label: '待补源图', count: list.filter((item) => (item.missingDiagramActivities ?? 0) > 0).length },
   ]
 })
-const overviewTypeOptions = computed(() => {
-  const names = DOMAIN_THEMES.map((theme) => theme.name)
-  if (scenarios.value.some((item) => domainThemeName(item.topic) === UNASSIGNED_DOMAIN_THEME)) {
-    names.push(UNASSIGNED_DOMAIN_THEME)
-  }
-  return names
+const overviewLevelFilterOptions = computed(() => {
+  const names = [...new Set(scenarios.value.map((item) => domainLevelLabel(domainOf(item.topic))))]
+  const order = new Map(DOMAIN_LEVEL_ORDER.map((name, index) => [name, index]))
+  names.sort((a, b) => (order.get(a) ?? Number.MAX_SAFE_INTEGER) - (order.get(b) ?? Number.MAX_SAFE_INTEGER)
+    || a.localeCompare(b, 'zh-CN'))
+  return [{ value: '', label: '全部业务领域层级' }, ...names.map((name) => ({ value: name, label: name }))]
 })
-const overviewTypeFilterOptions = computed(() => [
-  { value: '', label: '全部主题域' },
-  ...overviewTypeOptions.value.map((name) => ({ value: name, label: name })),
-])
+const overviewServiceFilterOptions = computed(() => {
+  const level = overviewLevelFilter.value
+  const counts = new Map<string, number>()
+  for (const item of scenarios.value) {
+    const domain = domainOf(item.topic)
+    if (level && domainLevelLabel(domain) !== level) continue
+    const service = serviceClassLabel(domain)
+    counts.set(service, (counts.get(service) ?? 0) + 1)
+  }
+  const names = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh-CN'))
+    .map(([name]) => name)
+  return [{ value: '', label: '全部产品服务分类' }, ...names.map((name) => ({ value: name, label: name }))]
+})
+watch(overviewLevelFilter, () => {
+  if (overviewServiceFilter.value
+    && !overviewServiceFilterOptions.value.some((option) => option.value === overviewServiceFilter.value)) {
+    overviewServiceFilter.value = ''
+  }
+})
 const overviewSortOptions = [
   { value: 'order', label: '按领域序号' },
   { value: 'name', label: '按领域名称' },
@@ -1984,29 +1990,31 @@ const scenarioSelectOptions = computed(() => {
 
 function overviewDirectoryAsset(item: ProcessScenarioSummary): Asset {
   const domain = domainOf(item.topic)
-  const themeName = domainThemeName(item.topic)
   return {
     id: `process-domain:${item.topic}`, code: domain?.code || '', name: item.topic, domain: 'BUSINESS', type: 'DOMAIN',
     status: 'ACTIVE', version: 0, orgId: '',
     attributes: {
       domainLevelName: domain?.domainLevelName || '', serviceClass: domain?.serviceClass || '', synthetic: true,
-      themeName,
-      themeDescription: domainThemeByName(themeName)?.description || '',
     },
   }
 }
-function overviewThemeOf(domain?: DomainRecord): string {
-  return domainThemeName(domain?.name)
-}
-function overviewThemeAsset(themeName: string, count: number): Asset {
-  const theme = domainThemeByName(themeName)
-  const description = theme?.description || '尚未纳入九大主题域的新增领域。'
+function overviewLevelAsset(levelName: string, serviceCount: number, domainCount: number): Asset {
   return {
-    id: `process-domain-theme:${theme?.key || 'unassigned'}`,
-    code: '', name: theme?.name || UNASSIGNED_DOMAIN_THEME, domain: 'BUSINESS', type: 'DOMAIN_THEME',
+    id: `process-domain-level:${levelName}`,
+    code: '', name: levelName, domain: 'BUSINESS', type: 'DOMAIN_LEVEL',
     status: 'READ_ONLY', version: 0, orgId: '',
     attributes: {
-      themeDomain: true, themeKey: theme?.key || '', themeDescription: description, domainCount: count, synthetic: true,
+      classificationGroup: 'level', domainLevelName: levelName, serviceCount, domainCount, synthetic: true,
+    },
+  }
+}
+function overviewServiceAsset(levelName: string, serviceName: string, domainCount: number): Asset {
+  return {
+    id: `process-domain-service:${levelName}|${serviceName}`,
+    code: '', name: serviceName, domain: 'BUSINESS', type: 'DOMAIN_SERVICE',
+    status: 'READ_ONLY', version: 0, orgId: '',
+    attributes: {
+      classificationGroup: 'service', domainLevelName: levelName, serviceClass: serviceName, domainCount, synthetic: true,
     },
   }
 }
@@ -2018,33 +2026,39 @@ const overviewDirRows = computed<DirRow[]>(() => {
     }
     return a.topic.localeCompare(b.topic, 'zh-CN')
   })
-  const grouped = new Map<string, ProcessScenarioSummary[]>()
-  for (const item of sorted) {
-    const themeName = overviewThemeOf(domainOf(item.topic))
-    if (!grouped.has(themeName)) grouped.set(themeName, [])
-    grouped.get(themeName)!.push(item)
-  }
-  const order = new Map(DOMAIN_THEMES.map((theme, index) => [theme.name, index]))
-  const groups = [...grouped.entries()].sort((a, b) => {
-    const aIndex = order.get(a[0])
-    const bIndex = order.get(b[0])
-    if (aIndex != null || bIndex != null) {
-      return (aIndex ?? Number.MAX_SAFE_INTEGER) - (bIndex ?? Number.MAX_SAFE_INTEGER)
-    }
-    return 0
-  })
+  const blocks = buildDomainBlocks(sorted)
   const rows: DirRow[] = []
-  for (const [themeName, items] of groups) {
-    const end = rows.length + items.length + 1
-    rows.push({ a: overviewThemeAsset(themeName, items.length), depth: 0, count: items.length, end })
-    for (const item of items) rows.push({ a: overviewDirectoryAsset(item), depth: 1, count: 0, end: 0 })
+  for (const block of blocks) {
+    const levelIndex = rows.length
+    const levelEnd = levelIndex + 1 + block.categories.length + block.entryCount
+    rows.push({
+      a: overviewLevelAsset(block.label, block.categories.length, block.entryCount),
+      depth: 0, count: block.categories.length, end: levelEnd,
+    })
+    for (const category of block.categories) {
+      const serviceIndex = rows.length
+      const serviceEnd = serviceIndex + 1 + category.entries.length
+      rows.push({
+        a: overviewServiceAsset(block.label, category.label, category.entries.length),
+        depth: 1, count: category.entries.length, end: serviceEnd,
+      })
+      for (const entry of category.entries) {
+        rows.push({ a: overviewDirectoryAsset(entry.item), depth: 2, count: 0, end: 0 })
+      }
+    }
   }
   return rows
 })
 function overviewDirMeta(a: Asset): DirMeta {
-  if (a.attributes?.themeDomain) {
+  if (a.attributes?.classificationGroup === 'level') {
     return {
-      tag: '主题域',
+      tag: '业务领域层级',
+      extra: `${a.attributes.serviceCount || 0} 个分类 · ${a.attributes.domainCount || 0} 个领域`,
+    }
+  }
+  if (a.attributes?.classificationGroup === 'service') {
+    return {
+      tag: '产品服务分类',
       extra: `${a.attributes.domainCount || 0} 个领域`,
     }
   }
@@ -2052,32 +2066,29 @@ function overviewDirMeta(a: Asset): DirMeta {
   const domain = item ? domainOf(item.topic) : undefined
   return { code: domain?.code || a.code }
 }
+function isOverviewFolder(a: Asset): boolean {
+  return a.type === 'DOMAIN_LEVEL' || a.type === 'DOMAIN_SERVICE'
+}
 function selectOverviewDomain(a: Asset) {
-  if (a.attributes?.themeDomain) {
-    activeOverviewTheme.value = a.name
-    return
-  }
-  activeOverviewTheme.value = ''
+  if (isOverviewFolder(a)) return
   enterScenario(a.name)
 }
 function clearOverviewFilter() {
-  overviewDomainId.value = ''
   overviewQuery.value = ''
   searchConditions.value = []
   overviewFilter.value = 'all'
-  overviewTypeFilter.value = ''
+  overviewLevelFilter.value = ''
+  overviewServiceFilter.value = ''
   overviewTree.value?.clearSearch()
 }
-const allOverviewListState = computed(() => !overviewDomainId.value && !overviewQuery.value.trim()
-  && !overviewTypeFilter.value
-  && (historicalView.value || legacyMode.value || overviewFilter.value === 'all'))
 
 const filteredScenarios = computed<ProcessScenarioSummary[]>(() => {
   const needle = overviewQuery.value.trim().toLowerCase()
   const filter = historicalView.value || legacyMode.value ? 'all' : overviewFilter.value
   const list = scenarios.value.filter((item) => {
-    if (overviewDomainId.value && overviewDomainId.value !== `process-domain:${item.topic}`) return false
-    if (overviewTypeFilter.value && overviewThemeOf(domainOf(item.topic)) !== overviewTypeFilter.value) return false
+    const domain = domainOf(item.topic)
+    if (overviewLevelFilter.value && domainLevelLabel(domain) !== overviewLevelFilter.value) return false
+    if (overviewServiceFilter.value && serviceClassLabel(domain) !== overviewServiceFilter.value) return false
     if (!matchesModelSearch(overviewSearchValues(item), overviewQuery.value, searchConditions.value)) return false
     if (filter === 'covered') return (item.coveredActivities ?? 0) > 0
     if (filter === 'complete') return item.activities > 0 && (item.missingDiagramActivities ?? 0) === 0
@@ -2134,10 +2145,23 @@ const DOMAIN_LEVEL_TONES: Record<string, string> = {
   客户领域: 'customer',
   业务领域: 'business',
 }
-const domainBlocks = computed(() => {
-  type Entry = { item: ProcessScenarioSummary; domain?: DomainRecord }
+type DomainClassificationEntry = { item: ProcessScenarioSummary; domain?: DomainRecord }
+type DomainClassificationCategory = {
+  key: string
+  label: string
+  entries: DomainClassificationEntry[]
+}
+type DomainClassificationBlock = {
+  key: string
+  label: string
+  tone: string
+  categories: DomainClassificationCategory[]
+  entryCount: number
+}
+function buildDomainBlocks(items: ProcessScenarioSummary[]): DomainClassificationBlock[] {
+  type Entry = DomainClassificationEntry
   const levels = new Map<string, Map<string, Entry[]>>()
-  for (const item of filteredScenarios.value) {
+  for (const item of items) {
     const domain = domainOf(item.topic)
     const level = domainLevelLabel(domain)
     const service = serviceClassLabel(domain)
@@ -2175,7 +2199,8 @@ const domainBlocks = computed(() => {
         entryCount: categories.reduce((total, category) => total + category.entries.length, 0),
       }
     })
-})
+}
+const domainBlocks = computed(() => buildDomainBlocks(filteredScenarios.value))
 const domainBlockCategoryCount = computed(() => domainBlocks.value.reduce((total, block) => total + block.categories.length, 0))
 const blockPreview = computed(() => {
   const topic = blockPreviewTopic.value
@@ -2207,17 +2232,14 @@ function goFromBlockPreview() {
 const overviewListRows = computed<PdsListRow[]>(() => filteredScenarios.value.map((item) => {
   const domain = domainOf(item.topic)
   return {
-    id: item.topic, code: domain?.code || item.order || '', name: item.topic, level: '领域',
+    id: item.topic, code: domain?.code || item.order || '', name: item.topic, level: domainLevelLabel(domain),
     purpose: domain?.purpose || '', definition: domain?.definition || '', scope: domain?.scope || '',
   }
 }))
 function overviewSearchValues(item: ProcessScenarioSummary) {
   const domain = domainOf(item.topic)
-  const themeName = overviewThemeOf(domain)
-  const theme = domainThemeByName(themeName)
   return {
-    ...(domain || {}), code: domain?.code || item.order || '', name: item.topic, levelLabel: '领域', topic: item.topic,
-    themeDomain: theme?.name || themeName, themeDescription: theme?.description || '',
+    ...(domain || {}), code: domain?.code || item.order || '', name: item.topic, levelLabel: domainLevelLabel(domain), topic: item.topic,
   }
 }
 function selectOverviewRow(row: PdsListRow) {
@@ -2231,7 +2253,8 @@ function goOverviewPreview() {
 }
 
 const hasActiveOverviewFilter = computed(() => Boolean(overviewQuery.value.trim())
-  || Boolean(overviewDomainId.value)
+  || Boolean(overviewLevelFilter.value)
+  || Boolean(overviewServiceFilter.value)
   || (!historicalView.value && !legacyMode.value && overviewFilter.value !== 'all'))
 
 watch([historicalView, legacyMode], ([historical, legacy]) => {
@@ -3065,32 +3088,18 @@ async function openRetireDomain(domain?: DomainRecord) {
               title="领域流程目录"
               :rows="overviewDirRows"
               :total="scenarios.length"
-              :selected-id="overviewThemeSelectedId"
               :meta="overviewDirMeta"
+              :expand-only="isOverviewFolder"
               empty-text="当前基线暂无领域流程。"
               search-placeholder="搜索领域或编码"
               :context-menu="false"
               @select="selectOverviewDomain"
             />
             <div class="pm-overview-main">
-          <template v-if="activeOverviewTheme">
-            <div class="pm-theme-backrow">
-              <button type="button" class="pm-theme-back" @click="clearOverviewTheme">
-                <ArrowLeft :size="14" aria-hidden="true" />返回领域列表
-              </button>
-            </div>
-            <section class="panel pm-theme-detail" :aria-label="`主题域说明 ${activeOverviewTheme}`">
-              <header class="pm-theme-detail-head">
-                <span class="pm-theme-detail-kicker">主题域</span>
-                <h2>{{ activeOverviewTheme }}</h2>
-              </header>
-              <p class="pm-theme-detail-desc">{{ activeOverviewThemeInfo?.description || '尚未纳入九大主题域的新增领域。' }}</p>
-            </section>
-          </template>
-          <template v-else>
           <ModelSearchWindow v-model="overviewQuery" v-model:conditions="searchConditions" :fields="PDS_SEARCH_FIELDS" placeholder="搜索名称或编号" />
           <div class="panel pm-toolbar">
-            <ModelSelect v-model="overviewTypeFilter" class="model-filter-select" :options="overviewTypeFilterOptions" aria-label="按主题域筛选" />
+            <ModelSelect v-model="overviewLevelFilter" class="model-filter-select" :options="overviewLevelFilterOptions" aria-label="按业务领域层级筛选" />
+            <ModelSelect v-model="overviewServiceFilter" class="model-filter-select" :options="overviewServiceFilterOptions" aria-label="按产品服务分类筛选" />
             <div class="pm-filter-chips" role="group" aria-label="按源图覆盖筛选领域">
               <button
                 v-for="option in filterOptions"
@@ -3189,7 +3198,6 @@ async function openRetireDomain(domain?: DomainRecord) {
             <p v-if="!scenarios.length">请先在导入中心发布包含流程模型数据的基线。</p>
             <button v-if="hasActiveOverviewFilter" type="button" class="button" @click="clearOverviewFilter">清除筛选</button>
           </div>
-          </template>
             </div>
           </div>
           </Transition>
@@ -7207,15 +7215,6 @@ button.pm-crumb:hover {
 .pm-overview-tabs button { white-space: nowrap; }
 .pm-overview-body.is-blocks { grid-template-columns: minmax(0, 1fr); }
 
-/* ---------- 主题域说明页 ---------- */
-.pm-theme-backrow { display: flex; align-items: center; }
-.pm-theme-back { display: inline-flex; align-items: center; gap: 5px; padding: 2px 0; border: 0; background: none; color: #687d92; font: inherit; font-size: 12px; cursor: pointer; }
-.pm-theme-back:hover { color: #a30000; }
-.pm-theme-detail { overflow: hidden; }
-.pm-theme-detail-head { padding: 20px 22px 14px; border-bottom: 1px solid #edf1f6; background: linear-gradient(180deg, #fffafa 0%, #fff 100%); }
-.pm-theme-detail-kicker { display: inline-flex; padding: 2px 8px; border-radius: 999px; background: #fff0ee; color: #a23c32; font-size: 11px; font-weight: 600; letter-spacing: .04em; }
-.pm-theme-detail-head h2 { margin: 9px 0 0; color: #26394e; font-size: 24px; line-height: 1.4; }
-.pm-theme-detail-desc { margin: 0; padding: 20px 22px 24px; color: #52677d; font-size: 14px; line-height: 2; overflow-wrap: anywhere; }
 /* ---------- 领域分块图 ---------- */
 .db-board {
   display: grid;
