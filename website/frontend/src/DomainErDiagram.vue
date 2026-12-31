@@ -757,14 +757,14 @@ onBeforeUnmount(() => {
 
               <template v-if="selected.kind === 'entity'">
                 <dl class="dre-facts">
-                  <div><dt>所属业务对象</dt><dd>{{ attrOf(selectedAsset, 'businessObject') || '—' }}</dd></div>
+                  <div><dt>业务对象名称</dt><dd>{{ attrOf(selectedAsset, 'businessObject') || '—' }}</dd></div>
                   <div><dt>ER 字段</dt><dd>{{ selectedFields.length }} 项</dd></div>
                 </dl>
                 <p v-if="selectedAssetLoading" class="dre-aside-loading" role="status"><Loader2 class="spin" :size="13" aria-hidden="true" />正在读取实体说明…</p>
                 <p v-else-if="selectedAssetError" class="inline-error" role="alert">实体详情读取失败：{{ selectedAssetError }}</p>
                 <template v-else-if="selectedAsset">
                   <section class="dre-aside-section">
-                    <h4>业务目的</h4>
+                    <h4>目的</h4>
                     <p>{{ attrOf(selectedAsset, 'purpose') || '—' }}</p>
                   </section>
                   <section class="dre-aside-section">

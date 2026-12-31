@@ -87,25 +87,25 @@ export function manualSections(model: ManualModel, variant: ProcessVariant | und
     case 'CAPABILITY':
       return [
         {
-          title: '分类与归属',
+          title: '业务能力属性',
           fields: [
-            choose('level', '能力层级', ['L1', 'L2', 'L3', 'L4'], true, '三级业务能力通常为 L3。'),
-            line('domainName', '所属业务领域', true, '如 外汇交易'),
             line('level1Name', '一级业务能力', true, '一级分组'),
             line('level2Name', '二级业务能力', true, '二级分组'),
             choose('implementationStatus', '是否实现', ['已实现', '未实现'], false, '页面统计按此字段准确值计算。'),
+            line('topicText', '对应专题', false, '可选专题'),
+            txt('purpose', '目的', true, '说明该业务能力存在和管理的业务目的。'),
+            txt('definition', '定义', true, '说明该业务能力是什么、边界和关键约束。'),
+            txt('scope', '范围', true, '说明该业务能力包含和不包含的范围。'),
+            line('ownerDepartment', '主责部门', false, '多个部门用顿号分隔'),
+            line('sourceBasis', '来源', false, '如 监管要求'),
+            line('responsibleComponentText', '责任组件', false, '多个组件用顿号分隔'),
+            line('responsibleActivityText', '责任活动', false, '流程活动名称'),
+            line('domainName', '所属领域', true, '如 外汇交易'),
           ],
         },
-        { title: 'PDS 定义', fields: commonPds() },
         {
-          title: '责任与来源',
-          fields: [
-            line('ownerDepartment', '主责部门', false, '多个部门用顿号分隔'),
-            line('responsibleComponentText', '承载业务组件', false, '多个组件用顿号分隔'),
-            line('responsibleActivityText', '承载环节', false, '流程活动名称'),
-            line('sourceBasis', '来源依据', false, '如 监管要求'),
-            line('topicText', '对应专题', false, '可选专题'),
-          ],
+          title: '平台属性',
+          fields: [choose('level', '能力层级', ['L1', 'L2', 'L3', 'L4'], true, '三级业务能力通常为 L3。')],
         },
       ]
     case 'PROCESS': {
@@ -113,22 +113,16 @@ export function manualSections(model: ManualModel, variant: ProcessVariant | und
       if (kind === 'VALUE_STREAM') {
         return [
           {
-            title: '流程归属',
-            hint: '所属领域在上方选择；金额/类型编号 orderNo 为纯数字，用于价值流排序和流程模型识别。',
+            title: '价值流属性',
             fields: [
-              choose('streamClass', '价值流分类', ['计划', '执行', '监督', '支撑'], true, '决定价值流图的分组列。'),
-              line('orderNo', '序号（orderNo）', true, '如 6'),
-            ],
-          },
-          { title: 'PDS 定义', fields: commonPds() },
-          {
-            title: '范围与活动',
-            fields: [
-              line('scopeStart', '范围起点'),
-              line('scopeEnd', '范围终点'),
-              txt('scopeInclude', '范围包括'),
-              txt('scopeExclude', '范围不包括'),
-              txt('activitiesText', '对应活动'),
+              line('orderNo', '价值流序号', true, '如 6'),
+              choose('streamClass', '价值流分类', ['计划', '执行', '监督'], true, '决定价值流图的分组列。'),
+              txt('purpose', '价值流目的', true, '说明价值流期望实现的业务结果和价值。'),
+              txt('definition', '价值流定义', true, '用一句话说明价值流从起点到终点的端到端过程。'),
+              txt('scope', '价值流范围-描述', true, '说明价值流覆盖的主要业务内容、产品或管理环节。'),
+              txt('scopeStart', '价值流范围-起点'),
+              txt('scopeEnd', '价值流范围-结束'),
+              txt('activitiesText', '对应活动名单', false, '按业务先后列出价值流下属活动名称。'),
             ],
           },
         ]
@@ -136,72 +130,54 @@ export function manualSections(model: ManualModel, variant: ProcessVariant | und
       if (kind === 'ACTIVITY') {
         return [
           {
-            title: '流程归属',
-            hint: '所属领域、所属价值流在上方选择；活动序号至少三段（如 1-1-1），归属于所选价值流。',
-            fields: [line('orderNo', '序号（orderNo）', true, '如 1-1-1')],
-          },
-          { title: 'PDS 定义', fields: commonPds() },
-          {
-            title: '业务属性',
+            title: '活动属性',
             fields: [
+              line('orderNo', '序号', true, '如 1-1-1'),
+              line('eventName', '业务事件'),
               line('verbClass', '动词类'),
               line('verb', '动词'),
-              line('eventName', '业务事件'),
-              line('subdomain', '子域'),
-              txt('inputInfo', '输入信息'),
-              txt('outputInfo', '输出信息'),
+              txt('purpose', '活动目的', true),
+              txt('definition', '活动定义', true),
+              txt('scope', '活动范围-描述', true),
+              txt('scopeStart', '活动范围-起点'),
+              txt('scopeEnd', '活动范围-结束'),
+              txt('scopeInclude', '活动范围-包括'),
+              txt('scopeExclude', '活动范围-不包括'),
+              txt('inputInfo', '输入业务信息'),
               line('inputEntities', '输入实体'),
+              txt('outputInfo', '输出业务信息'),
               line('outputEntities', '输出实体'),
-              line('customers', '客户'),
-              line('products', '产品'),
-              line('channels', '渠道'),
-              line('partners', '合作方'),
-            ],
-          },
-          {
-            title: '范围控制',
-            fields: [
-              line('scopeStart', '范围起点'),
-              line('scopeEnd', '范围终点'),
-              txt('scopeInclude', '范围包括'),
-              txt('scopeExclude', '范围不包括'),
+              line('subdomain', '子领域'),
+              line('customers', '客户（C）'),
+              line('products', '产品（P）'),
+              line('channels', '渠道（C）'),
+              line('partners', '合作方（P）'),
             ],
           },
         ]
       }
       return [
         {
-          title: '流程归属',
-          hint: '所属领域、所属活动在上方选择；任务序号至少四段（如 1-1-1-1），归属于所选活动。',
-          fields: [line('orderNo', '序号（orderNo）', true, '如 1-1-1-1')],
-        },
-        {
-          title: '任务定义',
-          hint: '任务目的使用 pds 字段（任务页签展示）。',
+          title: '任务属性',
           fields: [
-            txt('pds', '任务目的（PDS）', true),
             line('flowName', '流程名称', false, '默认同名称'),
-            line('businessRole', '参与角色', true, '多个角色用顿号分隔'),
-            line('operationMode', '操作方式'),
-            line('primaryEntity', '主要责任实体'),
-            line('businessComponent', '业务组件'),
-          ],
-        },
-        {
-          title: '输入输出与关联',
-          fields: [
-            txt('purpose', '目的'),
-            txt('definition', '定义'),
-            txt('scope', '范围'),
+            line('orderNo', '序号', true, '如 1-1-1-1'),
+            txt('pds', '目的', true),
+            txt('definition', '定义', true),
+            txt('scope', '范围-描述', true),
+            txt('scopeInclude', '范围-包括'),
+            txt('scopeExclude', '范围-不包括'),
             txt('inputInfo', '输入信息'),
             txt('outputInfo', '输出信息'),
-            line('inputEntities', '输入实体'),
-            line('outputEntities', '输出实体'),
-            line('entities', '涉及实体'),
+            line('entities', '实体'),
+            line('primaryEntity', '主要责任实体'),
+            line('businessComponent', '业务组件'),
             line('customers', '客户'),
-            line('products', '产品'),
+            line('products', '基础产品'),
             line('channels', '渠道'),
             line('partners', '合作方'),
+            line('businessRole', '角色', true, '多个角色用顿号分隔'),
+            line('operationMode', '操作类型'),
           ],
         },
       ]
@@ -209,84 +185,93 @@ export function manualSections(model: ManualModel, variant: ProcessVariant | und
     case 'DOMAIN':
       return [
         {
-          title: '领域分类',
+          title: '业务领域属性',
           fields: [
-            line('domainLevelName', '领域层级名称', true, '如 业务领域'),
+            line('domainLevelName', '业务领域层级名称', true, '如 业务领域'),
             line('serviceClass', '产品服务分类'),
-          ],
-        },
-        { title: 'PDS 定义', fields: commonPds() },
-        {
-          title: '能力、角色与范围',
-          fields: [
+            txt('purpose', '目的', true, '说明该领域存在和管理的业务目的。'),
+            txt('definition', '定义', true, '说明该业务领域是什么、边界和关键约束。'),
+            txt('scope', '范围-描述', true, '说明业务领域覆盖的主要业务内容。'),
+            txt('scopeInclude', '范围-包括'),
+            txt('scopeExclude', '范围-不包括'),
             txt('capabilityText', '能力描述'),
             line('executiveRole', '执行角色', false, '多个角色用顿号分隔'),
-            line('departments', '相关部门', false, '多个部门用顿号分隔'),
             line('systems', '关联系统', false, '多个系统用顿号分隔'),
-            txt('scopeInclude', '范围包括'),
-            txt('scopeExclude', '范围不包括'),
+            line('departments', '相关部门', false, '多个部门用顿号分隔'),
           ],
         },
       ]
     case 'BUSINESS_ROLE':
       return [
         {
-          title: '角色归属',
+          title: '业务角色属性',
           fields: [
-            line('domainName', '所属业务领域', true, '领域名称'),
+            line('domainName', '业务领域', true, '领域名称'),
+            txt('purpose', '目的', true, '说明该角色需要实现的责任结果。'),
+            txt('definition', '定义', true, '说明角色是什么以及承担的核心职责。'),
+            txt('scope', '范围-描述', true, '岗位涉及的主要任务名称。'),
+            txt('scopeInclude', '范围-包括'),
+            txt('scopeExclude', '范围-不包括'),
           ],
         },
-        { title: 'PDS 定义', fields: commonPds() },
       ]
     case 'BUSINESS_OBJECT':
       return [
         {
-          title: '对象分类',
+          title: '业务对象属性',
           fields: [
+            txt('purpose', '目的', true, '说明该业务对象存在和管理的业务目的。'),
+            txt('definition', '定义', true, '说明该业务对象是什么、边界和关键约束。'),
+            txt('scope', '范围', true, '说明该业务对象包含和不包含的范围。'),
             line('subject', '主题', true, '如 事件'),
-            line('sourceAction', '操作标记', false, '如 新增'),
             line('objectOwner', '业务对象负责人', false, '负责人姓名'),
-            line('architect', '专项架构师', false, '架构师姓名'),
+            line('architect', '专项架构师-业务架构方向', false, '架构师姓名'),
+            line('sourceAction', '操作', false, '如 新增'),
           ],
         },
-        { title: 'PDS 定义', fields: commonPds() },
       ]
     case 'ENTITY':
       return [
         {
-          title: '实体定义',
+          title: '实体属性',
           fields: [
-            line('implementationMode', '实现方式'),
-            line('sourceAction', '操作标记', false, '如 新增'),
+            txt('purpose', '目的', true, '说明该实体存在和管理的业务目的。'),
+            txt('definition', '定义', true, '说明该实体是什么、边界和关键约束。'),
+            txt('scope', '范围', true, '说明该实体包含和不包含的范围。'),
+            line('implementationMode', '操作类型'),
+            line('sourceAction', '操作', false, '如 新增'),
+            txt('description', '补充说明', false, '源表或 ER 导入的原始说明，可选。'),
           ],
-        },
-        { title: 'PDS 定义', fields: commonPds() },
-        {
-          title: '补充说明',
-          fields: [txt('description', '补充说明', false, '源表或 ER 导入的原始说明，可选。')],
         },
       ]
     case 'PRODUCT': {
       return [
         {
-          title: '产品归属',
+          title: '产品属性',
           hint: '基础产品归属于已有产品线和产品组；产品线/产品组来源于现有产品目录，属于只读层级。',
           fields: [
-            line('productLine', '所属产品线', true, '选择或输入产品线'),
-            line('productGroup', '所属产品组', true, '选择或输入产品组'),
+            line('productLine', '产品线', true, '选择或输入产品线'),
+            line('productGroup', '产品组', true, '选择或输入产品组'),
+            line('legacyProductText', '对应客户现状表三级产品', false, '对应客户现状表中的三级产品名称'),
+            txt('purpose', '目的', true, '说明该基础产品存在和管理的业务目的。'),
+            txt('definition', '定义', true, '说明该基础产品是什么、边界和关键约束。'),
+            txt('scope', '范围（包括/不包括）', true, '说明该基础产品包含和不包含的范围。'),
+            txt('remarks', '备注', false, '备注中「」内的词会作为实例化条件引用。'),
           ],
         },
-        { title: 'PDS 定义', fields: commonPds() },
-        { title: '补充信息', fields: [txt('remarks', '备注', false, '备注中「」内的词会作为实例化条件引用。')] },
       ]
     }
     case 'MARKET':
       return [
         {
-          title: '市场分类',
-          fields: [choose('marketClass', '市场分类', ['客户', '渠道', '合作方'], true)],
+          title: '市场分类属性',
+          fields: [
+            txt('purpose', '目的', true, '说明该类市场分类的经营意图与价值。'),
+            txt('definition', '定义', true, '说明该类市场分类的业务含义与判定标准。'),
+            txt('scope', '范围', true, '说明覆盖与不覆盖的业务边界。'),
+            choose('marketClass', '市场分类', ['客户', '渠道', '合作方'], true),
+          ],
         },
-        { title: 'PDS 定义', fields: commonPds() },
       ]
   }
 }

@@ -281,6 +281,40 @@ const marketParentOptions = computed(() => {
     .sort((a, b) => a.code.localeCompare(b.code))
 })
 const selectedMarketParent = computed(() => markets.value.find((item) => item.id === selectedMarketParentId.value))
+const identityCodeLabel = computed(() => {
+  if (props.model === 'DOMAIN') return '业务领域编码'
+  if (props.model === 'PROCESS' && variant.value === 'VALUE_STREAM') return '价值流编码'
+  if (props.model === 'PROCESS' && variant.value === 'ACTIVITY') return '活动编码'
+  if (props.model === 'PRODUCT') return '产品编码'
+  if (props.model === 'ENTITY') return '实体编号'
+  if (props.model === 'BUSINESS_ROLE') return '角色编号'
+  return '编号'
+})
+const identityNameLabel = computed(() => {
+  if (props.model === 'CAPABILITY') return '三级业务能力'
+  if (props.model === 'DOMAIN') return '业务领域名称'
+  if (props.model === 'PROCESS') return variant.value === 'VALUE_STREAM' ? '价值流' : variant.value === 'ACTIVITY' ? '活动名称' : '流程名称'
+  if (props.model === 'BUSINESS_ROLE') return '角色'
+  if (props.model === 'ENTITY') return '实体名称'
+  if (props.model === 'PRODUCT') return '基础产品'
+  if (props.model === 'MARKET') return attributes.value.marketClass === '渠道' ? '渠道细分' : attributes.value.marketClass === '合作方' ? '合作方分类' : attributes.value.marketClass === '客户' ? '客户细分' : '市场分类名称'
+  return '名称'
+})
+const marketParentFieldLabel = computed(() => {
+  if (attributes.value.marketClass === '渠道') return '渠道细分（上级）'
+  if (attributes.value.marketClass === '合作方') return '合作方分类（上级）'
+  if (attributes.value.marketClass === '客户') return '客户细分（上级）'
+  return '上级分类'
+})
+const marketLevelValue = computed(() => {
+  const parent = selectedMarketParent.value
+  if (parent) {
+    const parentLevel = Number(parent.level)
+    if (Number.isFinite(parentLevel)) return String(parentLevel + 1)
+  }
+  const own = Number(attributes.value.marketLevel)
+  return Number.isFinite(own) ? String(own) : ''
+})
 const marketParentSelectModelOptions = computed<ModelSelectOption[]>(() => [
   { value: '', label: '无上级（根节点）' },
   ...marketParentOptions.value.map((item) => ({
@@ -1760,7 +1794,7 @@ onBeforeUnmount(() => {
         <h3>基础信息</h3>
         <div class="me-identity">
           <label class="me-field" :class="{ 'has-error': !!fieldErrors['identity.code'] }">
-            <span>编号 <b class="me-req">*</b></span>
+            <span>{{ identityCodeLabel }} <b class="me-req">*</b></span>
             <div class="me-code-row">
               <input
                 v-model.trim="code"
@@ -1778,11 +1812,68 @@ onBeforeUnmount(() => {
             <small v-else>编号已随资产保存，不可修改。</small>
           </label>
           <label class="me-field" :class="{ 'has-error': !!fieldErrors['identity.name'] }">
-            <span>名称 <b class="me-req">*</b></span>
+            <span>{{ identityNameLabel }} <b class="me-req">*</b></span>
             <input v-model="name" :class="{ 'is-invalid': !!fieldErrors['identity.name'] }" :disabled="locked" maxlength="200" placeholder="名称" />
             <small v-if="fieldErrors['identity.name']" class="me-field-error" role="alert">{{ fieldErrors['identity.name'] }}</small>
             <small>最多 200 个字符。</small>
           </label>
+        </div>
+      </section>
+
+      <section v-if="model === 'ENTITY'" class="me-panel">
+        <div class="me-panel-head">
+          <h3>业务对象与核心实体</h3>
+          <p>实体必须绑定且仅绑定一个业务对象；核心实体在业务对象编辑窗口中统一选择。发布前还会校验业务对象有且仅有一个核心实体。</p>
+        </div>
+        <div class="me-custom-grid">
+          <div class="me-field" :class="{ 'has-error': !!fieldErrors['entity.object'] }">
+            <span>业务对象名称 <b class="me-req">*</b></span>
+            <ModelSelect
+              variant="field"
+              :model-value="selectedObjectKey"
+              :options="entityObjectModelOptions"
+              :disabled="locked || lookupsBusy"
+              :invalid="!!fieldErrors['entity.object']"
+              aria-label="业务对象名称"
+              @update:model-value="pickEntityObject(String($event))"
+            />
+            <small v-if="fieldErrors['entity.object']" class="me-field-error" role="alert">{{ fieldErrors['entity.object'] }}</small>
+            <small v-if="!entityObjectSelectOptions.length">暂无业务对象，请先新增业务对象</small>
+          </div>
+          <div class="me-field me-core-field" :class="{ 'has-error': !!fieldErrors['entity.core'] }">
+            <span>是否核心实体</span>
+            <label class="me-check">
+              <input v-model="isCoreValue" type="checkbox" :disabled="locked" />
+              <span>是</span>
+            </label>
+            <small v-if="fieldErrors['entity.core']" class="me-field-error" role="alert">{{ fieldErrors['entity.core'] }}</small>
+          </div>
+        </div>
+        <p class="me-note"><Info :size="13" aria-hidden="true" />新建实体建议先选择“备用”业务对象并保持“备用”状态；在业务对象中绑定实体并选定核心实体后再统一发布。</p>
+      </section>
+
+      <section v-if="model === 'MARKET'" class="me-panel">
+        <div class="me-panel-head">
+          <h3>分类关系</h3>
+          <p>客户、渠道、合作方各自成树，上级必须属于同一市场分类；CPC 树形图由层级自动推导，不需要上传图像。</p>
+        </div>
+        <div class="me-custom-grid">
+          <div class="me-field" :class="{ 'has-error': !!fieldErrors['market.parent'] }">
+            <span>{{ marketParentFieldLabel }}</span>
+            <ModelSelect
+              variant="field"
+              :model-value="selectedMarketParentId"
+              :options="marketParentSelectModelOptions"
+              :disabled="locked || lookupsBusy"
+              :invalid="!!fieldErrors['market.parent']"
+              :aria-label="marketParentFieldLabel"
+              @update:model-value="onMarketParentChange(String($event))"
+            />
+            <small v-if="fieldErrors['market.parent']" class="me-field-error" role="alert">{{ fieldErrors['market.parent'] }}</small>
+            <small v-if="!marketParentOptions.length">暂无上级，可作为根节点</small>
+            <small v-else>同步上级编码、名称与层级</small>
+          </div>
+          <span class="me-static"><span>所在层级</span><strong>{{ marketLevelValue || '—' }}</strong></span>
         </div>
       </section>
 
@@ -1930,64 +2021,8 @@ onBeforeUnmount(() => {
         </template>
       </section>
 
-      <section v-if="model === 'ENTITY'" class="me-panel">
-        <div class="me-panel-head">
-          <h3>业务对象绑定</h3>
-          <p>实体必须绑定且仅绑定一个业务对象；核心实体在业务对象编辑窗口中统一选择。发布前还会校验业务对象有且仅有一个核心实体。</p>
-        </div>
-        <div class="me-custom-grid">
-          <div class="me-field" :class="{ 'has-error': !!fieldErrors['entity.object'] }">
-            <span>所属业务对象 <b class="me-req">*</b></span>
-            <ModelSelect
-              variant="field"
-              :model-value="selectedObjectKey"
-              :options="entityObjectModelOptions"
-              :disabled="locked || lookupsBusy"
-              :invalid="!!fieldErrors['entity.object']"
-              aria-label="所属业务对象"
-              @update:model-value="pickEntityObject(String($event))"
-            />
-            <small v-if="fieldErrors['entity.object']" class="me-field-error" role="alert">{{ fieldErrors['entity.object'] }}</small>
-            <small v-if="!entityObjectSelectOptions.length">暂无业务对象，请先新增业务对象</small>
-          </div>
-          <div class="me-field me-core-field" :class="{ 'has-error': !!fieldErrors['entity.core'] }">
-            <span>核心实体</span>
-            <label class="me-check">
-              <input v-model="isCoreValue" type="checkbox" :disabled="locked" />
-              <span>设为核心实体</span>
-            </label>
-            <small v-if="fieldErrors['entity.core']" class="me-field-error" role="alert">{{ fieldErrors['entity.core'] }}</small>
-          </div>
-        </div>
-        <p class="me-note"><Info :size="13" aria-hidden="true" />新建实体建议先选择“备用”业务对象并保持“备用”状态；在业务对象中绑定实体并选定核心实体后再统一发布。</p>
-      </section>
-
       <section v-if="model === 'PRODUCT'" class="me-panel me-note-panel">
         <p class="me-note"><Info :size="13" aria-hidden="true" />产品线 / 产品组来自现有产品目录与目录定义（只读层级）；本窗口维护基础产品。编号缺失时使用 UUID。</p>
-      </section>
-
-      <section v-if="model === 'MARKET'" class="me-panel">
-        <div class="me-panel-head">
-          <h3>市场分类上级</h3>
-          <p>客户、渠道、合作方各自成树，上级必须属于同一市场分类；CPC 树形图由层级自动推导，不需要上传图像。</p>
-        </div>
-        <div class="me-custom-grid">
-          <div class="me-field" :class="{ 'has-error': !!fieldErrors['market.parent'] }">
-            <span>上级分类</span>
-            <ModelSelect
-              variant="field"
-              :model-value="selectedMarketParentId"
-              :options="marketParentSelectModelOptions"
-              :disabled="locked || lookupsBusy"
-              :invalid="!!fieldErrors['market.parent']"
-              aria-label="上级分类"
-              @update:model-value="onMarketParentChange(String($event))"
-            />
-            <small v-if="fieldErrors['market.parent']" class="me-field-error" role="alert">{{ fieldErrors['market.parent'] }}</small>
-            <small v-if="!marketParentOptions.length">暂无上级，可作为根节点</small>
-            <small v-else>同步上级编码、名称与层级</small>
-          </div>
-        </div>
       </section>
 
       <section v-if="model === 'BUSINESS_OBJECT'" class="me-panel">

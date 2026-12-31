@@ -47,6 +47,7 @@ const counterpartKeyword = ref('')
 const candidates = ref<RelationCandidate[]>([])
 const searchLoading = ref(false)
 const relationName = ref('')
+const relationId = ref('')
 const relationKey = ref('')
 const description = ref('')
 const constraint = ref('')
@@ -159,6 +160,7 @@ async function prepare() {
       relationKey.value = props.relation.relationKey
       relationName.value = props.relation.name || ''
       const metadata = baseMetadata()
+      relationId.value = String(props.relation.sourceRelationId || metadata.relationId || '')
       description.value = String(metadata.description ?? '')
       constraint.value = String(metadata.constraint ?? '')
       businessRule.value = String(metadata.businessRule ?? '')
@@ -170,6 +172,7 @@ async function prepare() {
       relationType.value = ''
       relationKey.value = ''
       relationName.value = ''
+      relationId.value = ''
       description.value = ''
       constraint.value = ''
       businessRule.value = ''
@@ -213,6 +216,7 @@ async function save() {
     const base = {
       type: relationType.value,
       relationKey: key,
+      sourceRelationId: relationId.value.trim() || null,
       name: relationName.value.trim() || null,
       metadataJson,
     }
@@ -342,16 +346,16 @@ onBeforeUnmount(clearSearch)
         </div>
 
         <label class="re-field">
-          <span>关系键</span>
-          <input v-model.trim="relationKey" type="text" maxlength="120" placeholder="默认使用关系类型小写代码" />
-          <small>同一资产、同一类型可保留多个不同关系键的关系。</small>
+          <span>关系ID</span>
+          <input v-model.trim="relationId" type="text" maxlength="120" placeholder="例如 R1721" />
+          <small>对应关系定义清单中的关系ID，导入关系会自动带入。</small>
         </label>
         <label class="re-field">
           <span>关系名称</span>
           <input v-model.trim="relationName" type="text" maxlength="400" placeholder="例如 业务支撑、数据来源" />
         </label>
         <label class="re-field">
-          <span>关系说明</span>
+          <span>关系描述</span>
           <textarea v-model="description" rows="2" maxlength="1000" placeholder="说明该关系表达的业务含义或证据" />
         </label>
         <label class="re-field">
@@ -361,6 +365,11 @@ onBeforeUnmount(clearSearch)
         <label class="re-field">
           <span>业务规则</span>
           <textarea v-model="businessRule" rows="2" maxlength="1000" placeholder="记录该关系对业务或影响分析的规则" />
+        </label>
+        <label class="re-field">
+          <span>关系键</span>
+          <input v-model.trim="relationKey" type="text" maxlength="120" placeholder="默认使用关系类型小写代码" />
+          <small>平台技术标识；同一资产、同一类型可保留多个不同关系键的关系。</small>
         </label>
         <div class="re-row">
           <label class="re-field">

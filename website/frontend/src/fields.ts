@@ -1,4 +1,4 @@
-import type { Domain } from './api'
+import type { Data, Domain } from './api'
 
 export interface Field { key: string; label: string; kind?: 'textarea' | 'number' | 'date' | 'choice' | 'list' | 'datetime-local' | 'boolean'; options?: string[]; optionLabels?: Record<string, string>; required?: boolean; min?: number; max?: number; step?: number; placeholder?: string; readonly?: boolean }
 const f = (key: string, label: string, kind?: Field['kind'], options?: string[]): Field => ({ key, label, kind, options })
@@ -30,33 +30,221 @@ const domainFields: Record<Domain, Field[]> = {
   TECHNOLOGY: [owner, f('vendor', '厂商'), f('productVersion', '组件版本'), f('environment', '部署环境'), f('location', '机房／机柜'), f('supportEnd', '维保到期', 'date')],
   INTEGRATION: [owner, classification, protocol, f('provider', '提供方'), f('consumer', '调用方'), f('messageVersion', '报文版本'), f('timeout', '超时（毫秒）', 'number')],
 }
+const marketFields = (attributes?: Data): Field[] => {
+  const cls = String(attributes?.marketClass || '')
+  const parentLabel = cls === '渠道' ? '渠道细分（上级）' : cls === '合作方' ? '合作方分类（上级）' : cls === '客户' ? '客户细分（上级）' : '上级分类'
+  return [
+    f('parentName', parentLabel),
+    f('parentCode', '上级分类编码'),
+    f('marketLevel', '所在层级'),
+    { ...f('purpose', '目的', 'textarea'), required: true },
+    { ...f('definition', '定义', 'textarea'), required: true },
+    { ...f('scope', '范围', 'textarea'), required: true },
+    { ...choice('marketClass', '市场分类', ['客户', '渠道', '合作方']), required: true },
+  ]
+}
+const processFields = (attributes?: Data): Field[] => {
+  const kind = String(attributes?.processKind || attributes?.level || '')
+  if (kind === 'VALUE_STREAM' || kind === 'L2') {
+    return [
+      { ...f('orderNo', '价值流序号'), required: true },
+      { ...choice('streamClass', '价值流分类', ['计划', '执行', '监督']), required: true },
+      { ...f('purpose', '价值流目的', 'textarea'), required: true },
+      { ...f('definition', '价值流定义', 'textarea'), required: true },
+      { ...f('scope', '价值流范围-描述', 'textarea'), required: true },
+      f('scopeStart', '价值流范围-起点'),
+      f('scopeEnd', '价值流范围-结束'),
+      f('activitiesText', '对应活动名单', 'textarea'),
+      { ...f('domainName', '业务领域'), required: true },
+      f('topic', '场景主题'),
+    ]
+  }
+  if (kind === 'ACTIVITY' || kind === 'L3') {
+    return [
+      { ...f('orderNo', '序号'), required: true },
+      f('eventName', '业务事件'),
+      f('verbClass', '动词类'),
+      f('verb', '动词'),
+      { ...f('purpose', '活动目的', 'textarea'), required: true },
+      { ...f('definition', '活动定义', 'textarea'), required: true },
+      { ...f('scope', '活动范围-描述', 'textarea'), required: true },
+      f('scopeStart', '活动范围-起点'),
+      f('scopeEnd', '活动范围-结束'),
+      f('scopeInclude', '活动范围-包括', 'textarea'),
+      f('scopeExclude', '活动范围-不包括', 'textarea'),
+      f('inputInfo', '输入业务信息', 'textarea'),
+      f('inputEntities', '输入实体'),
+      f('outputInfo', '输出业务信息', 'textarea'),
+      f('outputEntities', '输出实体'),
+      f('subdomain', '子领域'),
+      f('customers', '客户（C）'),
+      f('products', '产品（P）'),
+      f('channels', '渠道（C）'),
+      f('partners', '合作方（P）'),
+      f('domainName', '业务领域'),
+      f('valueStreamName', '所属价值流'),
+      f('valueStreamCode', '价值流编码'),
+      f('topic', '场景主题'),
+    ]
+  }
+  if (kind === 'TASK' || kind === 'L4') {
+    return [
+      f('flowName', '流程名称'),
+      { ...f('orderNo', '序号'), required: true },
+      { ...f('pds', '目的', 'textarea'), required: true },
+      { ...f('definition', '定义', 'textarea'), required: true },
+      { ...f('scope', '范围-描述', 'textarea'), required: true },
+      f('scopeInclude', '范围-包括', 'textarea'),
+      f('scopeExclude', '范围-不包括', 'textarea'),
+      { ...f('inputInfo', '输入信息', 'textarea'), required: true },
+      { ...f('outputInfo', '输出信息', 'textarea'), required: true },
+      f('entities', '实体', 'textarea'),
+      f('primaryEntity', '主要责任实体'),
+      f('businessComponent', '业务组件'),
+      f('customers', '客户'),
+      f('products', '基础产品'),
+      f('channels', '渠道'),
+      f('partners', '合作方'),
+      { ...f('businessRole', '角色'), required: true },
+      f('operationMode', '操作类型'),
+      f('topic', '场景主题'),
+      f('domainName', '业务领域'),
+    ]
+  }
+  return [
+    { ...choice('processKind', '流程层级', ['VALUE_STREAM', 'ACTIVITY', 'TASK']), optionLabels: { VALUE_STREAM: '价值流 L2', ACTIVITY: '活动 L3', TASK: '任务 L4' }, required: true },
+    { ...choice('level', '层级', ['L2', 'L3', 'L4']), required: true },
+    { ...f('topic', '场景主题'), required: true },
+    f('orderNo', '序号'),
+  ]
+}
 const perType: Record<string, Field[]> = {
   TOPIC: [f('topic', '业务专题')],
-  DOMAIN: [{ ...f('topic', '场景主题'), required: true }, { ...f('domainLevelName', '领域层级名称'), required: true }, f('departments', '相关部门'), f('executiveRole', '执行角色'), f('systems', '关联系统'), f('serviceClass', '产品服务分类'), f('capabilityText', '能力描述', 'textarea'), { ...f('purpose', '目的', 'textarea'), required: true }, { ...f('definition', '定义', 'textarea'), required: true }, { ...f('scope', '范围', 'textarea'), required: true }, f('scopeInclude', '范围包括', 'textarea'), f('scopeExclude', '范围不包括', 'textarea')],
-  PROCESS: [
-    { ...choice('processKind', '流程子类', ['VALUE_STREAM', 'ACTIVITY', 'TASK']), optionLabels: { VALUE_STREAM: '价值流 L2', ACTIVITY: '活动 L3', TASK: '任务 L4' }, required: true },
-    { ...level, required: true }, { ...f('topic', '场景主题'), required: true }, { ...f('orderNo', '顺序号'), required: true }, f('flowName', '流程名称'), f('pds', '任务目的', 'textarea'), f('domainName', '所属领域'), f('streamClass', '价值流分类'), f('valueStreamName', '所属价值流'), f('valueStreamCode', '价值流编码'), f('subdomain', '子域'),
-    f('purpose', '目的', 'textarea'), f('definition', '定义', 'textarea'), f('scope', '范围', 'textarea'),
-    f('scopeStart', '范围起点'), f('scopeEnd', '范围终点'), f('scopeInclude', '范围包括', 'textarea'), f('scopeExclude', '范围不包括', 'textarea'),
-    f('activitiesText', '对应活动', 'textarea'), f('businessRole', '参与角色'), f('verbClass', '动词类'), f('verb', '动词'), f('eventName', '业务事件'), f('operationMode', '操作方式'),
-    f('inputInfo', '输入信息', 'textarea'), f('outputInfo', '输出信息', 'textarea'), f('inputEntities', '输入实体'), f('outputEntities', '输出实体'), f('entities', '涉及实体'),
-    f('primaryEntity', '主要责任实体'), f('businessComponent', '业务组件'), f('customers', '客户'), f('products', '产品'), f('channels', '渠道'), f('partners', '合作方'),
+  DOMAIN: [
+    { ...f('domainLevelName', '业务领域层级名称'), required: true },
+    f('serviceClass', '产品服务分类'),
+    { ...f('purpose', '目的', 'textarea'), required: true },
+    { ...f('definition', '定义', 'textarea'), required: true },
+    { ...f('scope', '范围-描述', 'textarea'), required: true },
+    f('scopeInclude', '范围-包括', 'textarea'),
+    f('scopeExclude', '范围-不包括', 'textarea'),
+    f('capabilityText', '能力描述', 'textarea'),
+    f('executiveRole', '执行角色'),
+    f('systems', '关联系统'),
+    f('departments', '相关部门'),
+    f('topic', '场景主题'),
   ],
-  ENTITY: [{ ...f('businessObject', '业务对象'), required: true }, { ...f('isCore', '是否核心实体', 'boolean'), required: true }, f('implementationMode', '实现方式'), { ...f('purpose', '目的', 'textarea'), required: true }, { ...f('definition', '定义', 'textarea'), required: true }, { ...f('scope', '范围', 'textarea'), required: true }, f('sourceAction', '操作标记'), f('description', '补充说明', 'textarea')],
-  BUSINESS_OBJECT: [{ ...f('subject', '主题'), required: true }, f('objectOwner', '业务对象负责人'), f('architect', '专项架构师'), f('sourceAction', '操作标记'), { ...f('purpose', '目的', 'textarea'), required: true }, { ...f('definition', '定义', 'textarea'), required: true }, { ...f('scope', '范围', 'textarea'), required: true }],
-  PRODUCT: [{ ...choice('productTier', '产品层级', ['产品线', '产品组', '基础产品']), required: true }, f('productLine', '所属产品线'), f('productGroup', '所属产品组'), f('parentName', '上级产品名称'), f('legacyProductText', '对应客户现状表三级产品'), { ...f('purpose', '目的', 'textarea'), required: true }, { ...f('definition', '定义', 'textarea'), required: true }, { ...f('scope', '范围', 'textarea'), required: true }, f('remarks', '备注', 'textarea')],
-  PRODUCT_CATEGORY: [choice('productTier', '分类层级', ['产品线', '产品组']), f('productLine', '所属产品线'), f('productGroup', '所属产品组'), f('purpose', '业务目的', 'textarea'), f('definition', '业务定义', 'textarea'), f('scope', '适用范围', 'textarea'), f('remarks', '备注', 'textarea')],
+  ENTITY: [
+    { ...f('businessObject', '业务对象名称'), required: true },
+    { ...f('isCore', '是否核心实体', 'boolean'), required: true },
+    { ...f('purpose', '目的', 'textarea'), required: true },
+    { ...f('definition', '定义', 'textarea'), required: true },
+    { ...f('scope', '范围', 'textarea'), required: true },
+    f('implementationMode', '操作类型'),
+    f('sourceAction', '操作'),
+    f('description', '补充说明', 'textarea'),
+  ],
+  BUSINESS_OBJECT: [
+    { ...f('purpose', '目的', 'textarea'), required: true },
+    { ...f('definition', '定义', 'textarea'), required: true },
+    { ...f('scope', '范围', 'textarea'), required: true },
+    { ...f('subject', '主题'), required: true },
+    f('objectOwner', '业务对象负责人'),
+    f('architect', '专项架构师-业务架构方向'),
+    f('sourceAction', '操作'),
+  ],
+  PRODUCT: [
+    f('productLine', '产品线'),
+    f('productGroup', '产品组'),
+    f('legacyProductText', '对应客户现状表三级产品'),
+    { ...f('purpose', '目的', 'textarea'), required: true },
+    { ...f('definition', '定义', 'textarea'), required: true },
+    { ...f('scope', '范围（包括/不包括）', 'textarea'), required: true },
+    f('remarks', '备注', 'textarea'),
+    { ...choice('productTier', '产品层级', ['产品线', '产品组', '基础产品']), required: true },
+    f('parentName', '上级产品名称'),
+  ],
+  PRODUCT_CATEGORY: [
+    f('productLine', '产品线'),
+    f('productGroup', '产品组'),
+    f('purpose', '目的', 'textarea'),
+    f('definition', '定义', 'textarea'),
+    f('scope', '范围（包括/不包括）', 'textarea'),
+    f('remarks', '备注', 'textarea'),
+    choice('productTier', '产品层级', ['产品线', '产品组']),
+  ],
   PRODUCT_COMPONENT: [f('purpose', '业务目的', 'textarea'), f('definition', '业务定义', 'textarea'), f('scope', '适用范围', 'textarea'), f('remarks', '备注', 'textarea')],
   PRODUCT_CONDITION: productDefinitionFields,
   PRODUCT_INFO: [choice('infoType', '信息类型', ['产品属性', '关系信息']), ...productDefinitionFields],
   LEGACY_PRODUCT: [],
-  MARKET: [{ ...choice('marketClass', '市场分类', ['客户', '渠道', '合作方']), required: true }, f('marketLevel', '所在层级'), f('parentCode', '上级分类编码'), f('parentName', '上级分类名称'), { ...f('purpose', '目的', 'textarea'), required: true }, { ...f('definition', '定义', 'textarea'), required: true }, { ...f('scope', '范围', 'textarea'), required: true }],
-      CAPABILITY: [{ ...level, required: true }, { ...f('level1Name', '一级业务能力'), required: true }, { ...f('level2Name', '二级业务能力'), required: true }, { ...f('domainName', '所属领域'), required: true }, choice('implementationStatus', '是否实现', ['已实现', '未实现']), f('topicText', '对应专题'), f('sourceBasis', '来源'), f('ownerDepartment', '主责部门'), f('responsibleComponentText', '责任组件'), f('responsibleActivityText', '承载环节'), { ...f('purpose', '目的', 'textarea'), required: true }, { ...f('definition', '定义', 'textarea'), required: true }, { ...f('scope', '范围', 'textarea'), required: true }],
-  HIGH_REQUIREMENT: [f('requirementNo', '需求编号'), { ...f('description', '需求描述', 'textarea'), required: true }, { ...f('domainName', '业务领域'), required: true }, f('relatedCapabilities', '关联能力', 'textarea'), choice('priority', '优先级', ['高', '中', '低']), f('painPoint', '现状痛点', 'textarea'), f('proposingDepartment', '提出部门'), f('expectedOutcome', '期望目标', 'textarea'), f('digitalDirection', '数智化方向')],
-  STAKEHOLDER: [f('domainName', '业务领域'), f('relationType', '关系类型'), f('purpose', '目的'), f('definition', '定义'), f('scope', '范围')],
-  BUSINESS_ROLE: [{ ...f('domainName', '业务领域'), required: true }, { ...f('purpose', '目的', 'textarea'), required: true }, { ...f('definition', '定义', 'textarea'), required: true }, { ...f('scope', '范围', 'textarea'), required: true }],
-  BUSINESS_EVENT: [f('domainName', '业务领域'), f('externalStakeholder', '外部干系人'), f('eventType', '事件类型'), f('trigger', '触发条件'), f('purpose', '事件目的'), f('definition', '事件定义'), f('scope', '事件范围'), f('dailyFrequency', '日发生频率'), f('annualGrowthRate', '年增长率')],
-  BUSINESS_COMPONENT: [f('domainName', '所属领域'), f('purpose', '目的'), f('definition', '定义'), f('scope', '范围')],
+  MARKET: [
+    f('parentName', '上级分类'),
+    f('parentCode', '上级分类编码'),
+    f('marketLevel', '所在层级'),
+    { ...f('purpose', '目的', 'textarea'), required: true },
+    { ...f('definition', '定义', 'textarea'), required: true },
+    { ...f('scope', '范围', 'textarea'), required: true },
+    { ...choice('marketClass', '市场分类', ['客户', '渠道', '合作方']), required: true },
+  ],
+  CAPABILITY: [
+    { ...f('level1Name', '一级业务能力'), required: true },
+    { ...f('level2Name', '二级业务能力'), required: true },
+    choice('implementationStatus', '是否实现', ['已实现', '未实现']),
+    f('topicText', '对应专题'),
+    { ...f('purpose', '目的', 'textarea'), required: true },
+    { ...f('definition', '定义', 'textarea'), required: true },
+    { ...f('scope', '范围', 'textarea'), required: true },
+    f('ownerDepartment', '主责部门'),
+    f('sourceBasis', '来源'),
+    f('responsibleComponentText', '责任组件'),
+    f('responsibleActivityText', '责任活动'),
+    { ...f('domainName', '所属领域'), required: true },
+    { ...level, required: true },
+  ],
+  HIGH_REQUIREMENT: [
+    f('requirementNo', '需求编号'),
+    { ...f('description', '需求描述', 'textarea'), required: true },
+    { ...f('domainName', '业务领域'), required: true },
+    f('relatedCapabilities', '关联能力', 'textarea'),
+    choice('priority', '优先级', ['高', '中', '低']),
+    f('painPoint', '现状痛点', 'textarea'),
+    f('proposingDepartment', '提出部门'),
+    f('expectedOutcome', '期望目标', 'textarea'),
+    f('digitalDirection', '数智化方向'),
+  ],
+  STAKEHOLDER: [
+    f('domainName', '业务领域'),
+    { ...f('relationType', '关系类型'), required: true },
+    f('purpose', '干系人目的'),
+    f('definition', '干系人定义'),
+    f('scope', '干系人范围'),
+    f('actualDepartment', '对应实际部门/岗位（来源：流程梳理）'),
+  ],
+  BUSINESS_ROLE: [
+    { ...f('domainName', '业务领域'), required: true },
+    { ...f('purpose', '目的', 'textarea'), required: true },
+    { ...f('definition', '定义', 'textarea'), required: true },
+    { ...f('scope', '范围-描述', 'textarea'), required: true },
+    f('scopeInclude', '范围-包括', 'textarea'),
+    f('scopeExclude', '范围-不包括', 'textarea'),
+  ],
+  BUSINESS_EVENT: [
+    f('domainName', '业务领域'),
+    f('externalStakeholder', '外部干系人'),
+    f('eventType', '事件类型'),
+    f('trigger', '触发'),
+    f('purpose', '事件目的'),
+    f('definition', '事件定义'),
+    f('scope', '事件范围'),
+    f('dailyFrequency', '日发生频率'),
+    f('annualGrowthRate', '年增长率'),
+  ],
+  BUSINESS_COMPONENT: [
+    f('seq', '序号', 'number'),
+    f('category', '一级分类'),
+    f('group', '二级分组'),
+    f('description', '财务公司视角说明', 'textarea'),
+  ],
   TABLE: [f('schema', 'Schema'), f('tableName', '物理表名'), f('columns', '字段定义', 'textarea')],
   FIELD: [f('columnName', '列名'), f('dataType', '数据类型')],
   RACK: [f('capacityU', '容量（U）', 'number'), f('rackCode', '机柜编号')],
@@ -67,8 +255,13 @@ function dedupeFields(fields: Field[]): Field[] {
   const seen = new Set<string>()
   return fields.filter((field) => (seen.has(field.key) ? false : (seen.add(field.key), true)))
 }
-export const assetFields = (domain: Domain, type: string): Field[] => {
-  const base = [...domainFields[domain], ...(perType[type] || [])]
+export const assetFields = (domain: Domain, type: string, attributes?: Data): Field[] => {
+  const typeFields = domain === 'BUSINESS' && type === 'PROCESS'
+    ? processFields(attributes)
+    : domain === 'BUSINESS' && type === 'MARKET'
+      ? marketFields(attributes)
+      : (perType[type] || [])
+  const base = [...domainFields[domain], ...typeFields]
   if (domain !== 'BUSINESS' && !base.some((field) => field.key === 'description')) base.push(f('description', '说明', 'textarea'))
   return dedupeFields(base)
 }

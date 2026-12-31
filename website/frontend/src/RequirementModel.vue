@@ -348,9 +348,7 @@ defineExpose({ exportRequirements })
           <header class="rp-detail-head">
             <div class="rp-detail-topline">
               <div class="rp-tags">
-                <span class="rp-priority" :class="priorityClass(selectedRequirement.priority)">{{ selectedRequirement.priority || '未分级' }}优先级</span>
-                <span class="rp-number">需求 {{ selectedRequirement.number || selectedRequirement.code }}</span>
-                <span class="rp-direction-tag">{{ selectedRequirement.digitalDirection || '未标注数智方向' }}</span>
+                <span class="rp-number">需求编号：{{ selectedRequirement.number || selectedRequirement.code }}</span>
                 <code>{{ selectedRequirement.code }}</code>
               </div>
               <div class="rp-detail-actions">
@@ -359,10 +357,9 @@ defineExpose({ exportRequirements })
               </div>
             </div>
             <h2>{{ selectedRequirement.name }}</h2>
-            <div class="rp-purpose"><span>需求描述</span><p>{{ selectedRequirement.description || '—' }}</p></div>
           </header>
-          <dl class="rp-facts">
-            <div><dt>优先级</dt><dd><span class="rp-priority" :class="priorityClass(selectedRequirement.priority)">{{ selectedRequirement.priority || '未分级' }}优先级</span></dd></div>
+          <dl class="rp-facts rp-source-facts">
+            <div class="rp-fact-wide"><dt>需求描述</dt><dd>{{ selectedRequirement.description || '—' }}</dd></div>
             <div>
               <dt>业务领域</dt>
               <dd>
@@ -372,19 +369,7 @@ defineExpose({ exportRequirements })
                 <template v-else>—</template>
               </dd>
             </div>
-            <div><dt>数智化方向</dt><dd>{{ selectedRequirement.digitalDirection || '—' }}</dd></div>
-            <div><dt>提出部门</dt><dd><div v-if="selectedDepartments.length" class="rp-inline-tags"><span v-for="name in selectedDepartments" :key="name">{{ name }}</span></div><template v-else>—</template></dd></div>
           </dl>
-          <div class="rp-detail-body">
-            <section class="rp-prose">
-              <h3><span class="rp-mark" aria-hidden="true"></span>现状痛点</h3>
-              <p>{{ selectedRequirement.painPoint || '—' }}</p>
-            </section>
-            <section class="rp-prose">
-              <h3><span class="rp-mark is-warm" aria-hidden="true"></span>期望目标</h3>
-              <p>{{ selectedRequirement.expectedOutcome || '—' }}</p>
-            </section>
-          </div>
           <section class="rp-capabilities">
             <header class="rp-section-head"><h3>关联业务能力 <small>{{ selectedCapabilityRefs.length }} 项</small></h3></header>
             <div v-if="selectedCapabilityRefs.length" class="rp-cap-list">
@@ -399,6 +384,13 @@ defineExpose({ exportRequirements })
             </div>
             <p v-else class="rp-muted">暂无关联业务能力</p>
           </section>
+          <dl class="rp-facts rp-source-facts">
+            <div><dt>优先级</dt><dd><span class="rp-priority" :class="priorityClass(selectedRequirement.priority)">{{ selectedRequirement.priority || '未分级' }}优先级</span></dd></div>
+            <div class="rp-fact-wide"><dt>现状痛点</dt><dd>{{ selectedRequirement.painPoint || '—' }}</dd></div>
+            <div><dt>提出部门</dt><dd><div v-if="selectedDepartments.length" class="rp-inline-tags"><span v-for="name in selectedDepartments" :key="name">{{ name }}</span></div><template v-else>—</template></dd></div>
+            <div class="rp-fact-wide"><dt>期望目标</dt><dd>{{ selectedRequirement.expectedOutcome || '—' }}</dd></div>
+            <div><dt>数智化方向</dt><dd>{{ selectedRequirement.digitalDirection || '—' }}</dd></div>
+          </dl>
         </article>
       </template>
 
@@ -535,6 +527,10 @@ defineExpose({ exportRequirements })
 .rp-facts > div:last-child { border-right: 0; }
 .rp-facts dt { color: #8b99aa; font-size: 10.5px; line-height: 1.5; }
 .rp-facts dd { margin: 4px 0 0; color: #2e445a; font-size: 12.5px; line-height: 1.6; }
+.rp-source-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.rp-source-facts > div { border-bottom: 1px solid #edf1f6; }
+.rp-source-facts .rp-fact-wide { grid-column: span 2; }
+.rp-source-facts dd { white-space: pre-wrap; overflow-wrap: anywhere; }
 .rp-inline-tags { display: flex; flex-wrap: wrap; gap: 4px; }
 .rp-inline-tags span { padding: 1px 6px; border: 1px solid #e1e8f0; border-radius: 4px; background: #f8fafc; color: #48647d; font-size: 11px; line-height: 1.6; }
 .rp-inline-tags a { padding: 1px 6px; border: 1px solid #e1e8f0; border-radius: 4px; background: #f8fafc; color: #365f85; font-size: 11px; line-height: 1.6; text-decoration: none; transition: color 0.14s ease, border-color 0.14s ease, background-color 0.14s ease; }

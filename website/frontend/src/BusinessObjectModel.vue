@@ -894,8 +894,6 @@ watch(() => route.query.asset, (value) => {
             <header class="bo-detail-head">
               <div class="bo-detail-topline">
                 <div class="bo-detail-tags">
-                  <span class="bo-topic-badge"><span class="bo-topic-dot" aria-hidden="true"></span>主题 · {{ selectedTopicName }}</span>
-                  <span class="bo-action-badge" :class="actionClass(objectAction(selectedObject))" title="源清单操作标记">{{ objectAction(selectedObject) }}</span>
                   <code>{{ selectedObject.code }}</code>
                 </div>
                 <div class="bo-detail-actions">
@@ -933,31 +931,15 @@ watch(() => route.query.asset, (value) => {
             </header>
             <p v-if="erLinkError" class="inline-error bo-er-link-error" role="alert">{{ erLinkError }}</p>
 
-            <dl class="bo-detail-facts">
-              <div>
-                <dt>关联实体</dt>
-                <dd>{{ entitiesReady ? `${selectedEntities.length} 个` : '加载中…' }}</dd>
-              </div>
-              <div>
-                <dt>负责人</dt>
-                <dd :class="{ 'is-empty': selectedOwner === '—' }">{{ selectedOwner }}</dd>
-              </div>
-              <div>
-                <dt>专项架构师</dt>
-                <dd :class="{ 'is-empty': selectedArchitect === '—' }">{{ selectedArchitect }}</dd>
-              </div>
+            <dl class="bo-detail-facts bo-source-facts">
+              <div class="bo-fact-wide"><dt>定义</dt><dd>{{ selectedDefinition }}</dd></div>
+              <div class="bo-fact-wide"><dt>范围</dt><dd>{{ selectedScope }}</dd></div>
+              <div><dt>主题</dt><dd>{{ selectedTopicName || '—' }}</dd></div>
+              <div><dt>业务对象负责人</dt><dd :class="{ 'is-empty': selectedOwner === '—' }">{{ selectedOwner }}</dd></div>
+              <div><dt>专项架构师-业务架构方向</dt><dd :class="{ 'is-empty': selectedArchitect === '—' }">{{ selectedArchitect }}</dd></div>
+              <div><dt>操作</dt><dd><span class="bo-action-badge" :class="actionClass(objectAction(selectedObject))">{{ objectAction(selectedObject) || '—' }}</span></dd></div>
+              <div><dt>关联实体</dt><dd>{{ entitiesReady ? `${selectedEntities.length} 个` : '加载中…' }}</dd></div>
             </dl>
-
-            <div class="bo-detail-body">
-              <section class="bo-prose">
-                <h3><span class="bo-prose-mark" aria-hidden="true"></span>定义</h3>
-                <p>{{ selectedDefinition }}</p>
-              </section>
-              <section class="bo-prose is-scope">
-                <h3><span class="bo-prose-mark" aria-hidden="true"></span>范围</h3>
-                <p>{{ selectedScope }}</p>
-              </section>
-            </div>
 
             <section class="bo-entity-section">
               <header class="bo-section-head">
@@ -1382,6 +1364,10 @@ watch(() => route.query.asset, (value) => {
 .bo-detail-facts dt { color: #8896a7; font-size: 10.5px; line-height: 1.5; }
 .bo-detail-facts dd { margin: 3px 0 0; overflow-wrap: anywhere; color: #304257; font-size: 12.5px; font-weight: 600; line-height: 1.55; }
 .bo-detail-facts dd.is-empty { color: #a1acb9; font-weight: 400; }
+.bo-source-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.bo-source-facts > div { border-bottom: 1px solid #edf1f6; }
+.bo-source-facts .bo-fact-wide { grid-column: span 2; }
+.bo-source-facts dd { font-weight: 400; white-space: pre-wrap; }
 
 .bo-detail-body { display: grid; grid-template-columns: 1.08fr 0.92fr; border-bottom: 1px solid #edf1f6; }
 .bo-prose { min-width: 0; padding: 16px 20px 19px; }

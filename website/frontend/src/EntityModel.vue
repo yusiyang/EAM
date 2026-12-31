@@ -1187,15 +1187,6 @@ onBeforeUnmount(() => {
             <header class="em-detail-head">
               <div class="em-detail-topline">
                 <div class="em-tags">
-                  <RouterLink
-                    v-if="selectedObjectRef"
-                    class="em-object-chip is-link"
-                    :style="{ '--em-dot': subjectColor(selectedGroup?.subject || '') }"
-                    :to="{ path: '/business', query: { tab: 'object', asset: String(selectedObjectRef.id) } }"
-                    :title="`查看业务对象：${selectedBusinessObject}`"
-                  ><i></i>{{ selectedBusinessObject }}</RouterLink>
-                  <span v-else class="em-object-chip" :style="{ '--em-dot': subjectColor(selectedGroup?.subject || '') }"><i></i>{{ selectedBusinessObject }}</span>
-                  <span v-if="isCoreEntity(selectedEntity)" class="em-core-badge">核心实体</span>
                   <code>{{ selectedEntity.code }}</code>
                 </div>
                 <div class="em-detail-actions">
@@ -1212,11 +1203,10 @@ onBeforeUnmount(() => {
                 </div>
               </div>
               <h2>{{ selectedEntity.name }}</h2>
-              <div class="em-purpose"><span>目的</span><p>{{ selectedPurpose }}</p></div>
             </header>
-            <dl class="em-facts">
+            <dl class="em-facts em-source-facts">
               <div>
-                <dt>所属业务对象</dt>
+                <dt>业务对象名称</dt>
                 <dd>
                   <RouterLink
                     v-if="selectedObjectRef"
@@ -1227,8 +1217,15 @@ onBeforeUnmount(() => {
                   <template v-else>{{ selectedBusinessObject }}</template>
                 </dd>
               </div>
-              <div><dt>实施方式</dt><dd>{{ entityMode(selectedEntity) }}</dd></div>
-              <div><dt>来源标记</dt><dd>{{ entityAction(selectedEntity) }}</dd></div>
+              <div>
+                <dt>是否核心实体</dt>
+                <dd><span :class="isCoreEntity(selectedEntity) ? 'em-core-badge' : 'em-object-chip'">{{ isCoreEntity(selectedEntity) ? '是' : '否' }}</span></dd>
+              </div>
+              <div class="em-fact-wide"><dt>目的</dt><dd>{{ selectedPurpose }}</dd></div>
+              <div class="em-fact-wide"><dt>定义</dt><dd>{{ selectedDefinition || '—' }}</dd></div>
+              <div class="em-fact-wide"><dt>范围</dt><dd>{{ selectedScope || '—' }}</dd></div>
+              <div><dt>操作类型</dt><dd>{{ entityMode(selectedEntity) }}</dd></div>
+              <div><dt>操作</dt><dd>{{ entityAction(selectedEntity) }}</dd></div>
               <div><dt>直接关系</dt><dd>{{ relationsLoading ? '…' : relationRows.length }} 个</dd></div>
             </dl>
             <div v-if="detailError && !selectedDetail" class="em-detail-load-error inline-error" role="alert">
@@ -1237,16 +1234,6 @@ onBeforeUnmount(() => {
             </div>
             <div v-else-if="detailLoading && !selectedDetail" class="em-detail-loading" role="status" aria-live="polite">
               <span class="em-spinner" aria-hidden="true"></span>正在读取实体属性…
-            </div>
-            <div v-else class="em-detail-body">
-              <section class="em-prose">
-                <h3><span class="em-mark" aria-hidden="true"></span>定义</h3>
-                <p>{{ selectedDefinition || '—' }}</p>
-              </section>
-              <section class="em-prose">
-                <h3><span class="em-mark is-warm" aria-hidden="true"></span>范围</h3>
-                <p>{{ selectedScope || '—' }}</p>
-              </section>
             </div>
             <EntityErSource :asset-id="selectedId" :baseline-id="baseline || ''" @loaded="erSourceOccurrences = $event" />
             <section class="em-related">
@@ -1454,6 +1441,10 @@ onBeforeUnmount(() => {
 .em-facts > div:last-child { border-right: 0; }
 .em-facts dt { color: #8b99aa; font-size: 10.5px; line-height: 1.5; }
 .em-facts dd { margin: 4px 0 0; color: #2e445a; font-size: 12.5px; line-height: 1.6; overflow-wrap: anywhere; }
+.em-source-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.em-source-facts > div { border-bottom: 1px solid #edf1f6; }
+.em-source-facts .em-fact-wide { grid-column: span 2; }
+.em-source-facts dd { white-space: pre-wrap; }
 .em-detail-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-bottom: 1px solid #edf1f6; }
 .em-prose { padding: 15px 17px 16px; min-width: 0; }
 .em-prose + .em-prose { border-left: 1px solid #edf1f6; }

@@ -1,8 +1,8 @@
 <script lang="ts">
 import { assetFields } from './fields'
-import type { Domain as ModelDomain } from './api'
-export function modelFields(domain:ModelDomain,type:string) {
-  const fields=[...new Map(assetFields(domain,type).map(f=>[f.key,f])).values()]
+import type { Data as ModelData, Domain as ModelDomain } from './api'
+export function modelFields(domain:ModelDomain,type:string,attributes?:ModelData) {
+  const fields=[...new Map(assetFields(domain,type,attributes).map(f=>[f.key,f])).values()]
   if(domain==='APPLICATION'){
     if(!fields.some(f=>f.key==='level')) fields.push({key:'level',label:'层级',kind:'choice',options:['L1','L2','L3','L4']})
     if(!fields.some(f=>f.key==='parentCode')) fields.push({key:'parentCode',label:'上级编码'})
@@ -67,7 +67,7 @@ const conflictLoading = ref(false), needsRebase = ref(false), allowNavigation = 
 const change = ref<RecordRow | null>(null)
 const savedForm = ref<Data>({ domain: domain.value, type: type.value, code: code.value, name: '', attributes: {}, relations: [] })
 const canEdit = computed(() => ['ADMIN','DESIGNER'].includes(user.value?.role || ''))
-const knownFields = computed(() => modelFields(domain.value,type.value))
+const knownFields = computed(() => modelFields(domain.value,type.value,attributes.value))
 const labels = computed(() => ({ ...fieldLabels(knownFields.value), name: '名称', relations: '出向关系' } as Record<string, string>))
 const types = computed(() => [...new Set([...domainTypes[domain.value], type.value])])
 const domainSelectOptions = computed<ModelSelectOption[]>(() =>

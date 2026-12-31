@@ -80,7 +80,7 @@ function pickDdlDialect(value: string | number | boolean) {
   openDdl()
 }
 const model = computed(() => detail.data.value)
-const fields = computed(() => fieldLabels(assetFields(model.value?.domain ?? props.domain, model.value?.type ?? '')))
+const fields = computed(() => fieldLabels(assetFields(model.value?.domain ?? props.domain, model.value?.type ?? '', model.value?.attributes)))
 const newLink = computed(() => ({ path: '/modeling', query: { new: '1', domain: props.domain, ...(props.newType ? { type: props.newType } : {}) } }))
 
 async function load() {

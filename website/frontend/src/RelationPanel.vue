@@ -140,6 +140,9 @@ function relationItemCategory(rel: RelationRecord): RelationCategory {
 const relationsWithConstraint = computed(() => relations.value.map(rel => ({
   relation: rel,
   endpoint: endpoint(rel),
+  relationId: String(rel.sourceRelationId || metadata(rel).relationId || ''),
+  relationName: String(rel.name || metadata(rel).name || ''),
+  relationType: String(rel.rawType || metadata(rel).rawType || ''),
   constraint: String(metadata(rel).constraint || metadata(rel).constraintText || ''),
   rule: String(metadata(rel).businessRule || metadata(rel).ruleText || ''),
   description: String(metadata(rel).description || ''),
@@ -433,20 +436,21 @@ function clip(value: string, max = 10) { return value.length > max ? value.slice
         <article v-for="item in relationsWithConstraint" :key="item.relation.id" class="relation-card">
           <header>
             <button class="link relation-target" @click="selectNeighbor(item.endpoint)">{{ item.endpoint.name }}</button>
-            <span class="relation-type">{{ item.endpoint.outgoing ? '出项 →' : '入项 ←' }} {{ item.relation.typeName || label(item.relation.type) }}</span>
+            <span class="relation-type">{{ item.endpoint.outgoing ? '出项 →' : '入项 ←' }}</span>
             <span class="chip chip-neutral">{{ relationLabels[item.category] }}</span>
             <span v-if="item.er?.cardinality" class="chip chip-info">基数 {{ item.er.cardinality }}</span>
-            <span v-if="item.relation.sourceRelationId" class="muted">{{ item.relation.sourceRelationId }}</span>
             <span v-if="canEdit" class="relation-card-actions">
               <button type="button" class="link" @click="openEditRelation(item.relation)">编辑</button>
               <button type="button" class="link danger" @click="removeRelation(item.relation)">移除</button>
             </span>
           </header>
-          <strong v-if="item.relation.name" class="relation-name">{{ item.relation.name }}</strong>
-          <p v-if="item.description">{{ item.description }}</p>
-          <dl v-if="item.constraint || item.rule" class="constraint-list">
-            <template v-if="item.constraint"><dt>约束条件</dt><dd>{{ item.constraint }}</dd></template>
-            <template v-if="item.rule"><dt>业务规则</dt><dd>{{ item.rule }}</dd></template>
+          <dl class="relation-fields">
+            <div><dt>关系ID</dt><dd>{{ item.relationId || '—' }}</dd></div>
+            <div><dt>关系名称</dt><dd>{{ item.relationName || '—' }}</dd></div>
+            <div><dt>关系类型</dt><dd>{{ item.relationType || item.relation.typeName || item.relation.type || '—' }}</dd></div>
+            <div><dt>关系描述</dt><dd>{{ item.description || '—' }}</dd></div>
+            <div><dt>约束条件</dt><dd>{{ item.constraint || '—' }}</dd></div>
+            <div><dt>业务规则</dt><dd>{{ item.rule || '—' }}</dd></div>
           </dl>
         </article>
       </div>
@@ -541,6 +545,10 @@ function clip(value: string, max = 10) { return value.length > max ? value.slice
 .relation-type { color: var(--muted); font-size: 12px; }
 .relation-name { font-size: 13px; font-weight: 600; }
 .relation-card p { font-size: 12px; color: var(--muted); margin: 0; }
+.relation-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 14px; margin: 4px 0 0; padding-top: 8px; border-top: 1px dashed var(--line); }
+.relation-fields > div { min-width: 0; }
+.relation-fields dt { color: var(--muted); font-size: 10.5px; line-height: 1.5; }
+.relation-fields dd { margin: 3px 0 0; color: var(--ink); font-size: 12px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
 .constraint-list { margin: 2px 0 0; display: grid; grid-template-columns: auto 1fr; gap: 3px 8px; font-size: 12px; }
 .constraint-list dt { color: var(--muted); }
 .constraint-list dd { margin: 0; }

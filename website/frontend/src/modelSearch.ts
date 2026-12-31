@@ -29,9 +29,9 @@ export const SEARCH_OPERATORS: { value: SearchOperator; label: string }[] = [
 export const PDS_SEARCH_FIELDS: SearchField[] = [
   { key: 'code', label: '编号' },
   { key: 'name', label: '名称' },
-  { key: 'purpose', label: 'P（目的）' },
-  { key: 'definition', label: 'D（定义）' },
-  { key: 'scope', label: 'S（范围）' },
+  { key: 'purpose', label: '目的' },
+  { key: 'definition', label: '定义' },
+  { key: 'scope', label: '范围' },
   { key: 'levelLabel', label: '层级' },
 ]
 

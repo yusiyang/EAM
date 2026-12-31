@@ -342,7 +342,7 @@ const columns = computed(() => {
     ENTITY: ['businessObject', 'isCore', 'implementationMode'],
   }
   const keys = ['purpose', 'definition', 'scope', ...(extra[kind] || [])]
-  const fields = assetFields('BUSINESS', kind)
+  const fields = assetFields('BUSINESS', kind, selected.value?.attributes)
   return keys.map((k) => fields.find((f) => f.key === k)!).filter(Boolean)
 })
 const collator = new Intl.Collator('zh', { numeric: true })
@@ -389,7 +389,7 @@ watch([filter, sort, category, selected], () => {
   page.value = 1
 })
 const fields = computed(() => {
-  const f = assetFields('BUSINESS', type.value)
+  const f = assetFields('BUSINESS', type.value, form.value)
   return f.map((x) => ({
     ...x,
     readonly: Boolean(x.readonly) || ['parentCode', 'parentName', 'productTier', 'level', 'marketClass', 'processKind'].includes(x.key),

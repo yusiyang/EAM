@@ -388,10 +388,10 @@ const productMainStateKey = computed(() => (selected.value ? `detail:${selected.
 const selectedChain = computed(() => chainOf(selected.value))
 
 const columnLabels: Record<string, string> = {
-  productGroup: '所属产品组',
-  purpose: '业务目的',
-  definition: '业务定义',
-  scope: '适用范围',
+  productGroup: '产品组',
+  purpose: '目的',
+  definition: '定义',
+  scope: '范围（包括/不包括）',
   remarks: '备注',
 }
 const tableColumns = computed(() => {
@@ -403,6 +403,7 @@ const tableColumns = computed(() => {
 })
 const sortColumns = computed(() => [{ key: 'code', label: '编码' }, { key: 'name', label: '名称' }, ...tableColumns.value])
 const FIELD_ORDER = [
+  'legacyProductText',
   'productTier',
   'parentName',
   'purpose',
@@ -414,9 +415,9 @@ const fields = computed<Field[]>(() => {
   const merged = new Map<string, Field>()
   for (const f of assetFields('BUSINESS', 'PRODUCT')) merged.set(f.key, f)
   const labels: Record<string, string> = {
-    purpose: '业务目的',
-    definition: '业务定义',
-    scope: '适用范围',
+    purpose: '目的',
+    definition: '定义',
+    scope: '范围（包括/不包括）',
     remarks: '备注',
   }
   const longKeys = ['purpose', 'definition', 'scope', 'remarks']
@@ -425,7 +426,7 @@ const fields = computed<Field[]>(() => {
     return i < 0 ? FIELD_ORDER.length : i
   }
   return [...merged.values()]
-    .filter((f) => !['productLine', 'productGroup', 'legacyProductText'].includes(f.key))
+    .filter((f) => !['productLine', 'productGroup'].includes(f.key))
     .sort((a, b) => order(a.key) - order(b.key))
     .map((f) => ({
       ...f,
@@ -740,9 +741,11 @@ const preview = computed(() => {
     dependsOn,
     dependedBy,
     summary: [
-      { key: 'purpose', label: '业务目的', value: text(attrs.purpose) },
-      { key: 'definition', label: '业务定义', value: text(attrs.definition) },
-      { key: 'scope', label: '适用范围', value: text(attrs.scope) },
+      { key: 'legacyProductText', label: '对应客户现状表三级产品', value: text(attrs.legacyProductText) },
+      { key: 'purpose', label: '目的', value: text(attrs.purpose) },
+      { key: 'definition', label: '定义', value: text(attrs.definition) },
+      { key: 'scope', label: '范围（包括/不包括）', value: text(attrs.scope) },
+      { key: 'remarks', label: '备注', value: text(attrs.remarks) },
     ].filter((row) => row.value !== '—'),
     statusText: label(a.status),
     updated: time(a.updatedAt),
@@ -1147,7 +1150,7 @@ function create(target?: Asset) {
 }
 
 const createOptions: ModelAddOption[] = [
-  { key: 'blank', title: '新增基础产品', description: '新建基础产品并维护所属产品线与产品组', icon: Plus },
+      { key: 'blank', title: '新增基础产品', description: '新建基础产品并维护产品线与产品组', icon: Plus },
   { key: 'template', title: '从模板新建', description: '选择已发布模板快速创建', icon: ListTree },
 ]
 
@@ -1227,7 +1230,7 @@ async function save() {
   const line = String(values.productLine || '').trim()
   const group = String(values.productGroup || '').trim()
   if (!line || !group) {
-    failure.value = '请选择所属产品线与产品组。'
+    failure.value = '请选择产品线与产品组。'
     busy.value = false
     return
   }
@@ -1437,24 +1440,24 @@ onBeforeUnmount(() => {
         </div>
         <div class="form-grid">
           <label class="field">产品编码<input v-model.trim="code" disabled /></label>
-          <label class="field">产品名称<input v-model="name" disabled /></label>
+          <label class="field">基础产品<input v-model="name" disabled /></label>
           <label class="field"
-            >所属产品线
+            >产品线
             <ModelSelect
               :model-value="currentLine"
               :options="lineSelectOptions"
               :disabled="true"
-              aria-label="所属产品线"
+              aria-label="产品线"
               @change="onLineChange(String($event))"
             />
           </label>
           <label class="field"
-            >所属产品组
+            >产品组
             <ModelSelect
               :model-value="currentGroup"
               :options="groupSelectOptions"
               :disabled="true"
-              aria-label="所属产品组"
+              aria-label="产品组"
               @change="onGroupChange(String($event))"
             />
           </label>

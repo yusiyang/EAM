@@ -277,10 +277,11 @@ const componentGroupFilterOptions = computed(() => {
   return [{ value: '', label: '全部二级分组' }, ...groups.map((group) => ({ value: group, label: group }))]
 })
 const businessComponentSearchFields: SearchField[] = [
-  { key: 'name', label: '组件名称' },
+  { key: 'seqText', label: '序号' },
   { key: 'category', label: '一级分类' },
   { key: 'group', label: '二级分组' },
-  { key: 'description', label: '组件说明' },
+  { key: 'name', label: '业务组件' },
+  { key: 'description', label: '财务公司视角说明' },
   { key: 'relatedCapabilityNames', label: '关联能力' },
 ]
 function businessComponentSearchValues(component: (typeof BUSINESS_COMPONENTS)[number]) {
@@ -466,7 +467,7 @@ function createCapability() {
 function createCapabilityFromTemplate() { void runTools((tools) => tools.openTemplates()) }
 
 const createOptions = computed<ModelAddOption[]>(() => [
-  { key: 'blank', title: '新增能力', description: '新建业务能力并维护责任组件与承载环节', icon: Plus },
+      { key: 'blank', title: '新增能力', description: '新建业务能力并维护责任组件与责任活动', icon: Plus },
   {
     key: 'template',
     title: '从模板新建',
@@ -858,13 +859,6 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
             <header class="cp-detail-head">
               <div class="cp-detail-topline">
                 <div class="cp-tags">
-                  <RouterLink
-                    v-if="selectedCapability.domain"
-                    class="cp-domain-chip cp-domain-link"
-                    :to="domainRoute(selectedCapability.domain)"
-                    :title="`查看业务领域：${selectedCapability.domain}`"
-                  ><i aria-hidden="true"></i>{{ selectedCapability.domain }}</RouterLink>
-                  <span v-else class="cp-domain-chip"><i aria-hidden="true"></i>未归领域</span>
                   <span class="cp-level">{{ selectedCapability.level || 'L3' }} 业务能力</span>
                   <span class="cp-status" :class="statusClass(selectedCapability)">{{ selectedCapability.implementationStatus || '未标注' }}</span>
                   <code>{{ selectedCapability.code }}</code>
@@ -874,60 +868,45 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
                   <button type="button" class="button cp-retire-btn" :disabled="!canEdit || detailBusy" @click="retireSelectedCapability"><Trash2 :size="14" aria-hidden="true" />申请退役</button>
                 </div>
               </div>
-              <div class="cp-hierarchy-path">{{ selectedCapability.l1 }}<i>/</i>{{ selectedCapability.l2 }}</div>
               <h2>{{ selectedCapability.name }}</h2>
-              <div class="cp-purpose"><span>目的</span><p>{{ selectedCapability.purpose || '—' }}</p></div>
               <p v-if="detailError" class="inline-error cp-detail-error" role="alert">{{ detailError }}</p>
             </header>
-            <dl class="cp-facts">
+            <dl class="cp-facts cp-source-facts">
+              <div><dt>一级业务能力</dt><dd>{{ selectedCapability.l1 || '—' }}</dd></div>
+              <div><dt>二级业务能力</dt><dd>{{ selectedCapability.l2 || '—' }}</dd></div>
+              <div><dt>是否实现</dt><dd><span class="cp-status" :class="statusClass(selectedCapability)">{{ selectedCapability.implementationStatus || '未标注' }}</span></dd></div>
+              <div><dt>对应专题</dt><dd>{{ selectedCapability.topicText || '—' }}</dd></div>
+              <div class="cp-fact-wide"><dt>目的</dt><dd>{{ selectedCapability.purpose || '—' }}</dd></div>
+              <div class="cp-fact-wide"><dt>定义</dt><dd>{{ selectedCapability.definition || '—' }}</dd></div>
+              <div class="cp-fact-wide"><dt>范围</dt><dd>{{ selectedCapability.scope || '—' }}</dd></div>
               <div>
-                <dt>所属业务领域</dt>
+                <dt>主责部门</dt>
                 <dd>
-                  <RouterLink
-                    v-if="selectedCapability.domain"
-                    class="cp-domain-fact-link"
-                    :to="domainRoute(selectedCapability.domain)"
-                    :title="`查看业务领域：${selectedCapability.domain}`"
-                  >{{ selectedCapability.domain }}</RouterLink>
-                  <template v-else>未归领域</template>
+                  <div v-if="selectedOwners.length" class="cp-tag-list"><span v-for="owner in selectedOwners" :key="owner">{{ owner }}</span></div>
+                  <template v-else>—</template>
                 </dd>
               </div>
-              <div><dt>实施状态</dt><dd><span class="cp-status" :class="statusClass(selectedCapability)">{{ selectedCapability.implementationStatus || '未标注' }}</span></dd></div>
-              <div><dt>来源依据</dt><dd>{{ selectedCapability.sourceBasis || '—' }}</dd></div>
-              <div><dt>关联高阶需求</dt><dd>{{ selectedRequirements.length }} 项</dd></div>
-            </dl>
-            <div class="cp-detail-body">
-              <section class="cp-prose">
-                <h3><span class="cp-mark" aria-hidden="true"></span>定义</h3>
-                <p>{{ selectedCapability.definition || '—' }}</p>
-              </section>
-              <section class="cp-prose">
-                <h3><span class="cp-mark is-warm" aria-hidden="true"></span>适用范围</h3>
-                <p>{{ selectedCapability.scope || '—' }}</p>
-              </section>
-            </div>
-            <section class="cp-ownership">
-              <div class="cp-owner-col">
-                <h3>责任部门</h3>
-                <div v-if="selectedOwners.length" class="cp-tag-list"><span v-for="owner in selectedOwners" :key="owner">{{ owner }}</span></div>
-                <p v-else class="cp-muted">—</p>
+              <div><dt>来源</dt><dd>{{ selectedCapability.sourceBasis || '—' }}</dd></div>
+              <div>
+                <dt>责任组件</dt>
+                <dd>
+                  <div v-if="selectedComponents.length" class="cp-tag-list is-soft">
+                    <button
+                      v-for="name in selectedComponents"
+                      :key="name"
+                      type="button"
+                      class="cp-ref-tag"
+                      :title="`查看业务组件：${name}`"
+                      @click="openCapabilityComponent(name)"
+                    >{{ name }}</button>
+                  </div>
+                  <template v-else>—</template>
+                </dd>
               </div>
-              <div class="cp-owner-col">
-                <h3>承载组件</h3>
-                <div v-if="selectedComponents.length" class="cp-tag-list is-soft">
-                  <button
-                    v-for="name in selectedComponents"
-                    :key="name"
-                    type="button"
-                    class="cp-ref-tag"
-                    :title="`查看业务组件：${name}`"
-                    @click="openCapabilityComponent(name)"
-                  >{{ name }}</button>
-                </div>
-                <p v-else class="cp-muted">—</p>
-                <template v-if="selectedActivities.length">
-                  <h3 class="cp-owner-second">承载环节</h3>
-                  <div class="cp-tag-list is-soft">
+              <div>
+                <dt>责任活动</dt>
+                <dd>
+                  <div v-if="selectedActivities.length" class="cp-tag-list is-soft">
                     <button
                       v-for="name in selectedActivities"
                       :key="name"
@@ -938,9 +917,22 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
                       @click="openCapabilityActivity(name)"
                     >{{ name }}</button>
                   </div>
-                </template>
+                  <template v-else>—</template>
+                </dd>
               </div>
-            </section>
+              <div>
+                <dt>所属领域</dt>
+                <dd>
+                  <RouterLink
+                    v-if="selectedCapability.domain"
+                    class="cp-domain-fact-link"
+                    :to="domainRoute(selectedCapability.domain)"
+                    :title="`查看业务领域：${selectedCapability.domain}`"
+                  >{{ selectedCapability.domain }}</RouterLink>
+                  <template v-else>未归领域</template>
+                </dd>
+              </div>
+            </dl>
             <p v-if="jumpNotice" class="inline-error cp-jump-notice" role="alert">{{ jumpNotice }}</p>
             <section v-if="selectedSiblings.length" class="cp-siblings">
               <header class="cp-section-head">
@@ -988,12 +980,12 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
               </div>
               <div class="cp-hierarchy-path">{{ selectedComponent.category }}<i>/</i>{{ selectedComponent.group }}</div>
               <h2>{{ selectedComponent.name }}</h2>
-              <div class="cp-purpose"><span>组件说明</span><p>{{ selectedComponent.description }}</p></div>
+              <div class="cp-purpose"><span>财务公司视角说明</span><p>{{ selectedComponent.description }}</p></div>
             </header>
             <dl class="cp-facts">
+              <div><dt>序号</dt><dd>{{ selectedComponent.seq }}</dd></div>
               <div><dt>一级分类</dt><dd>{{ selectedComponent.category }}</dd></div>
               <div><dt>二级分组</dt><dd>{{ selectedComponent.group }}</dd></div>
-              <div><dt>组件序号</dt><dd>{{ selectedComponent.seq }}</dd></div>
               <div><dt>关联业务能力</dt><dd>{{ (capabilitiesByComponent.get(selectedComponent.name) || []).length }} 项</dd></div>
             </dl>
             <section class="cp-component-capabilities">
@@ -1060,10 +1052,10 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
                 <thead>
                   <tr>
                     <th class="cp-bc-seq">序号</th>
-                    <th class="cp-bc-name">业务组件</th>
                     <th class="cp-bc-category">一级分类</th>
                     <th class="cp-bc-group">二级分组</th>
-                    <th class="cp-bc-desc">组件说明</th>
+                    <th class="cp-bc-name">业务组件</th>
+                    <th class="cp-bc-desc">财务公司视角说明</th>
                     <th class="cp-bc-caps">关联能力</th>
                   </tr>
                 </thead>
@@ -1079,9 +1071,9 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
                     @keydown.space.prevent="openBusinessComponent(component.name)"
                   >
                     <td class="cp-bc-seq">{{ component.seq }}</td>
-                    <td class="cp-bc-name"><strong>{{ component.name }}</strong></td>
                     <td>{{ component.category }}</td>
                     <td><span class="cp-bc-group-tag">{{ component.group }}</span></td>
+                    <td class="cp-bc-name"><strong>{{ component.name }}</strong></td>
                     <td class="cp-bc-desc">{{ component.description }}</td>
                     <td class="cp-bc-caps"><span :class="{ 'is-empty': !(capabilitiesByComponent.get(component.name) || []).length }">{{ (capabilitiesByComponent.get(component.name) || []).length }} 项</span></td>
                   </tr>
@@ -1102,7 +1094,7 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
             </header>
             <ModelSearchWindow v-model="query" v-model:conditions="searchConditions" :fields="PDS_SEARCH_FIELDS" placeholder="搜索名称或编号" />
             <div class="cp-toolbar">
-              <div class="segmented cp-status-filter" role="group" aria-label="按实施状态筛选">
+            <div class="segmented cp-status-filter" role="group" aria-label="按是否实现筛选">
                 <button type="button" :aria-pressed="statusFilter === 'ALL'" @click="statusFilter = 'ALL'">全部 <b>{{ scopedCounts.all }}</b></button>
                 <button type="button" :aria-pressed="statusFilter === 'DONE'" @click="statusFilter = 'DONE'"><i class="cp-dot is-done" aria-hidden="true"></i>已实现 <b>{{ scopedCounts.done }}</b></button>
                 <button type="button" :aria-pressed="statusFilter === 'TODO'" @click="statusFilter = 'TODO'"><i class="cp-dot is-todo" aria-hidden="true"></i>未实现 <b>{{ scopedCounts.todo }}</b></button>
@@ -1309,6 +1301,10 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
 .cp-facts > div:last-child { border-right: 0; }
 .cp-facts dt { color: #8b99aa; font-size: 10.5px; line-height: 1.5; }
 .cp-facts dd { margin: 4px 0 0; color: #2e445a; font-size: 12.5px; line-height: 1.6; }
+.cp-source-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.cp-source-facts > div { border-bottom: 1px solid #edf1f6; }
+.cp-source-facts .cp-fact-wide { grid-column: span 2; }
+.cp-source-facts dd { white-space: pre-wrap; overflow-wrap: anywhere; }
 .cp-detail-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-bottom: 1px solid #edf1f6; }
 .cp-prose { padding: 15px 17px 16px; min-width: 0; }
 .cp-prose + .cp-prose { border-left: 1px solid #edf1f6; }

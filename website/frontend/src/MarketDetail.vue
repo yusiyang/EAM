@@ -30,6 +30,14 @@ function childLevel(kid: Asset): number {
   return parseMarketLevel(kid.attributes?.marketLevel) ?? level.value + 1
 }
 const dimLabel = computed(() => (props.category === '未分类' ? '未分类' : `${props.category}分类`))
+const nameLabel = computed(() => {
+  const cls = String(attrs.value.marketClass || props.category || '')
+  if (cls === '客户') return '客户细分'
+  if (cls === '渠道') return '渠道细分'
+  if (cls === '合作方') return '合作方分类'
+  return '分类名称'
+})
+const parentLabel = computed(() => `${nameLabel.value}（上级）`)
 const statusText = computed(() => label(props.node.status))
 const updated = computed(() => time(props.node.updatedAt))
 const purpose = computed(() => text(attrs.value.purpose))
@@ -122,6 +130,8 @@ function copyCode() {
         <span class="d-dot" aria-hidden="true">·</span>
         <span>所属维度 <b>{{ dimLabel }}</b></span>
         <span class="d-dot" aria-hidden="true">·</span>
+        <span>所在层级 <b>{{ level }}</b></span>
+        <span class="d-dot" aria-hidden="true">·</span>
         <span>版本 <b>v{{ node.version }}</b> · {{ updated }}</span>
       </div>
       <div v-if="$slots.actions" class="d-actions"><slot name="actions" /></div>
@@ -131,7 +141,7 @@ function copyCode() {
       <article class="d-card d-purpose">
         <div class="d-card-head">
           <span class="d-ico ico-purpose"><Target :size="13" aria-hidden="true" /></span>
-          <span class="d-label">业务目的</span>
+          <span class="d-label">目的</span>
         </div>
         <p class="d-text">{{ purpose }}</p>
       </article>
@@ -139,14 +149,14 @@ function copyCode() {
         <article class="d-card">
           <div class="d-card-head">
             <span class="d-ico ico-def"><BookOpen :size="13" aria-hidden="true" /></span>
-            <span class="d-label">业务定义</span>
+            <span class="d-label">定义</span>
           </div>
           <p class="d-text">{{ definition }}</p>
         </article>
         <article class="d-card">
           <div class="d-card-head">
             <span class="d-ico ico-scope"><ShieldCheck :size="13" aria-hidden="true" /></span>
-            <span class="d-label">适用范围</span>
+            <span class="d-label">范围</span>
           </div>
           <p class="d-text">{{ scopeText }}</p>
         </article>
@@ -157,7 +167,7 @@ function copyCode() {
       <div class="d-block-head">
         <h4>分类关系</h4>
       </div>
-      <div class="rel-label">上级分类</div>
+      <div class="rel-label">{{ parentLabel }}</div>
       <button v-if="parent" type="button" class="rel-parent" @click="emit('select', parent)">
         <span class="rp-arrow"><ArrowUp :size="14" aria-hidden="true" /></span>
         <span class="rp-main">

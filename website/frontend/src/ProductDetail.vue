@@ -35,6 +35,8 @@ const updated = computed(() => time(props.node.updatedAt))
 const purpose = computed(() => text(attrs.value.purpose))
 const definition = computed(() => text(attrs.value.definition))
 const scopeText = computed(() => text(attrs.value.scope))
+const legacyProduct = computed(() => text(attrs.value.legacyProductText))
+const remarks = computed(() => text(attrs.value.remarks))
 
 const lineName = computed(() => {
   if (isCategory.value) {
@@ -172,9 +174,9 @@ function copyCode() {
             </button>
           </span>
           <span class="d-dot" aria-hidden="true">·</span>
-          <span>所属产品线 <b>{{ lineName }}</b></span>
+          <span>产品线 <b>{{ lineName }}</b></span>
           <span class="d-dot" aria-hidden="true">·</span>
-          <span>所属产品组 <b>{{ groupName }}</b></span>
+          <span>产品组 <b>{{ groupName }}</b></span>
           <span class="d-dot" aria-hidden="true">·</span>
           <span>版本 <b>v{{ node.version }}</b> · {{ updated }}</span>
         </template>
@@ -195,7 +197,7 @@ function copyCode() {
           <article class="d-card d-purpose">
             <div class="d-card-head">
               <span class="d-ico ico-purpose"><Target :size="13" aria-hidden="true" /></span>
-              <span class="d-label">业务目的</span>
+              <span class="d-label">目的</span>
             </div>
             <p class="d-text">{{ categoryInfo.purpose || '—' }}</p>
           </article>
@@ -203,14 +205,14 @@ function copyCode() {
             <article class="d-card">
               <div class="d-card-head">
                 <span class="d-ico ico-def"><BookOpen :size="13" aria-hidden="true" /></span>
-                <span class="d-label">业务定义</span>
+                <span class="d-label">定义</span>
               </div>
               <p class="d-text">{{ categoryInfo.definition || '—' }}</p>
             </article>
             <article class="d-card">
               <div class="d-card-head">
                 <span class="d-ico ico-scope"><ShieldCheck :size="13" aria-hidden="true" /></span>
-                <span class="d-label">适用范围</span>
+                <span class="d-label">范围（包括/不包括）</span>
               </div>
               <p class="d-text">{{ categoryInfo.scope || '—' }}</p>
             </article>
@@ -225,10 +227,17 @@ function copyCode() {
         </article>
       </template>
       <template v-else>
+        <article v-if="legacyProduct !== '—'" class="d-card">
+          <div class="d-card-head">
+            <span class="d-ico ico-def"><BookOpen :size="13" aria-hidden="true" /></span>
+            <span class="d-label">对应客户现状表三级产品</span>
+          </div>
+          <p class="d-text">{{ legacyProduct }}</p>
+        </article>
         <article class="d-card d-purpose">
           <div class="d-card-head">
             <span class="d-ico ico-purpose"><Target :size="13" aria-hidden="true" /></span>
-            <span class="d-label">业务目的</span>
+            <span class="d-label">目的</span>
           </div>
           <p class="d-text">{{ purpose }}</p>
         </article>
@@ -236,18 +245,25 @@ function copyCode() {
           <article class="d-card">
             <div class="d-card-head">
               <span class="d-ico ico-def"><BookOpen :size="13" aria-hidden="true" /></span>
-              <span class="d-label">业务定义</span>
+              <span class="d-label">定义</span>
             </div>
             <p class="d-text">{{ definition }}</p>
           </article>
           <article class="d-card">
             <div class="d-card-head">
               <span class="d-ico ico-scope"><ShieldCheck :size="13" aria-hidden="true" /></span>
-              <span class="d-label">适用范围</span>
+              <span class="d-label">范围（包括/不包括）</span>
             </div>
             <p class="d-text">{{ scopeText }}</p>
           </article>
         </div>
+        <article v-if="remarks !== '—'" class="d-card">
+          <div class="d-card-head">
+            <span class="d-ico ico-cat"><BookOpen :size="13" aria-hidden="true" /></span>
+            <span class="d-label">备注</span>
+          </div>
+          <p class="d-text">{{ remarks }}</p>
+        </article>
       </template>
     </div>
 

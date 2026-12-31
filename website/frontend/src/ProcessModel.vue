@@ -1782,26 +1782,32 @@ onBeforeUnmount(() => {
 })
 
 /* ---------- 字段展示 ---------- */
-const L2_PRIMARY = ['streamClass', 'purpose', 'definition', 'scope', 'activitiesText', 'scopeStart', 'scopeEnd']
+const L2_PRIMARY = [
+  'orderNo', 'domainName', 'streamClass', 'purpose', 'definition', 'scope', 'scopeStart', 'scopeEnd', 'activitiesText',
+]
 const L3_PRIMARY = [
-  'verbClass', 'verb', 'eventName', 'purpose', 'definition', 'scope', 'inputInfo', 'outputInfo',
-  'inputEntities', 'outputEntities', 'subdomain', 'customers', 'products', 'channels', 'partners',
-  'scopeStart', 'scopeEnd', 'scopeInclude', 'scopeExclude',
+  'orderNo', 'domainName', 'eventName', 'verbClass', 'verb', 'purpose', 'definition', 'scope',
+  'scopeStart', 'scopeEnd', 'scopeInclude', 'scopeExclude', 'inputInfo', 'inputEntities',
+  'outputInfo', 'outputEntities', 'subdomain', 'customers', 'products', 'channels', 'partners',
 ]
 const L4_PRIMARY = [
-  'pds', 'businessRole', 'operationMode', 'primaryEntity', 'definition', 'scope', 'inputInfo', 'outputInfo',
-  'entities', 'businessComponent', 'customers', 'products', 'channels', 'partners', 'scopeInclude', 'scopeExclude',
+  'flowName', 'orderNo', 'pds', 'definition', 'scope', 'scopeInclude', 'scopeExclude', 'inputInfo', 'outputInfo',
+  'entities', 'primaryEntity', 'businessComponent', 'customers', 'products', 'channels', 'partners',
+  'businessRole', 'operationMode',
 ]
-const ROLE_PRIMARY = ['purpose', 'definition', 'scope']
-const STAKEHOLDER_PRIMARY = ['relationType', 'purpose', 'definition', 'scope']
-const BUSINESS_EVENT_PRIMARY = ['eventType', 'externalStakeholder', 'trigger', 'purpose', 'definition', 'scope']
+const ROLE_PRIMARY = ['domainName', 'purpose', 'definition', 'scope', 'scopeInclude', 'scopeExclude']
+const STAKEHOLDER_PRIMARY = ['domainName', 'relationType', 'purpose', 'definition', 'scope', 'actualDepartment']
+const BUSINESS_EVENT_PRIMARY = [
+  'domainName', 'externalStakeholder', 'eventType', 'trigger', 'purpose', 'definition', 'scope',
+  'dailyFrequency', 'annualGrowthRate',
+]
 
 function primaryKeysFor(asset: Asset | null | undefined): string[] {
   if (!asset) return []
   if (asset.type === 'BUSINESS_ROLE') return ROLE_PRIMARY
   if (asset.type === 'STAKEHOLDER') return STAKEHOLDER_PRIMARY
   if (asset.type === 'BUSINESS_EVENT') return BUSINESS_EVENT_PRIMARY
-  if (asset.type === 'BUSINESS_COMPONENT') return ['category', 'group', 'description']
+  if (asset.type === 'BUSINESS_COMPONENT') return ['seq', 'category', 'group', 'description']
   const level = levelOf(asset)
   if (level === 'L2') return L2_PRIMARY
   if (level === 'L4') return L4_PRIMARY
@@ -1810,13 +1816,15 @@ function primaryKeysFor(asset: Asset | null | undefined): string[] {
 
 function splitAttrs(asset: Asset | null | undefined, primaryKeys: string[]): { primary: AttrRow[]; extra: AttrRow[] } {
   const all = buildAttrRows(asset, null)
+  const labels = new Map(assetFields('BUSINESS', asset?.type || '', asset?.attributes).map((field) => [field.key, field.label]))
+  const relabel = (row: AttrRow): AttrRow => ({ ...row, label: labels.get(row.key) || row.label })
   const primarySet = new Set(primaryKeys)
   const primary: AttrRow[] = []
   for (const key of primaryKeys) {
     const found = all.find((row) => row.key === key)
-    if (found) primary.push(found)
+    if (found) primary.push(relabel(found))
   }
-  return { primary, extra: all.filter((row) => !primarySet.has(row.key)) }
+  return { primary, extra: all.filter((row) => !primarySet.has(row.key)).map(relabel) }
 }
 
 const taskDisplayAsset = computed<Asset | null>(() => {
@@ -2351,7 +2359,7 @@ const allListRows = computed<ListRow[]>(() => {
       streamId: '',
       streamName: '',
       parentName: firstText(role.attributes?.domainName),
-      tag: '参与角色',
+      tag: '角色',
       summary: firstText(role.attributes?.purpose, role.attributes?.definition),
     })
   }
@@ -2390,7 +2398,7 @@ function onListRow(row: ListRow) {
 function exportListCsv() {
   const rows = filteredListRows.value
   if (!rows.length) return
-  const header = ['层级', '序号', '编码', '名称', '所属价值流', '所属活动 / 领域', '角色/操作方式', '说明']
+  const header = ['层级', '序号', '编码', '名称', '所属价值流', '所属活动 / 领域', '角色/操作类型', '说明']
   const lines = [header.map(csvCell).join(',')]
   for (const row of rows) {
     lines.push([row.levelLabel, row.order, row.code, row.name, row.streamName, row.parentName, row.tag, row.summary].map(csvCell).join(','))
@@ -2521,7 +2529,7 @@ function createBusinessRole() {
 const createOptions = computed<ModelAddOption[]>(() => [
   { key: 'domain', title: '领域', description: '新建业务领域并维护目的、范围与责任分工', icon: Building2 },
   { key: 'process', title: '流程资产', description: '新建价值流、活动或任务', icon: Workflow },
-  { key: 'role', title: '业务角色', description: '新建流程参与角色', icon: Users },
+      { key: 'role', title: '业务角色', description: '新建流程角色', icon: Users },
   {
     key: 'template',
     title: '从模板新建',
@@ -2620,7 +2628,7 @@ function openContextAssetPreview(asset: Asset) {
   if (asset.type !== 'STAKEHOLDER' && asset.type !== 'BUSINESS_EVENT') return
   const keys = primaryKeysFor(asset)
   const { primary, extra } = splitAttrs(asset, keys)
-  const labels = new Map(assetFields('BUSINESS', asset.type).map((field) => [field.key, field.label]))
+  const labels = new Map(assetFields('BUSINESS', asset.type, asset.attributes).map((field) => [field.key, field.label]))
   const relabel = (rows: AttrRow[]) => rows.map((row) => ({ ...row, label: labels.get(row.key) || row.label }))
   openPreview({
     kind: 'asset',
@@ -2657,10 +2665,10 @@ function openContextComponentPreview(name: string) {
     streamName: '',
     parentName: '',
     fields: [
-      { key: 'seq', label: '组件序号', value: String(component.seq) },
+      { key: 'seq', label: '序号', value: String(component.seq) },
       { key: 'category', label: '一级分类', value: component.category },
       { key: 'group', label: '二级分组', value: component.group },
-      { key: 'description', label: '组件说明', value: component.description },
+      { key: 'description', label: '财务公司视角说明', value: component.description },
     ],
     extra: [],
     canOpen: true,
@@ -3198,9 +3206,9 @@ async function openRetireDomain(domain?: DomainRecord) {
         <section v-if="currentDomain && domainPage === 'summary'" class="panel pm-domain-panel" :aria-label="`PDS摘要 ${currentDomain.name}`">
           <header class="pm-domain-panel-head">
             <div class="pm-domain-panel-title">
-              <span class="pm-domain-kind">{{ currentDomain.domainLevelName || '领域' }}</span>
+              <span class="pm-domain-kind">{{ currentDomain.domainLevelName || '业务领域' }}</span>
               <h3>PDS摘要</h3>
-              <small>{{ currentDomain.serviceClass || '未分类' }} · {{ currentDomain.code }}</small>
+              <small>产品服务分类：{{ currentDomain.serviceClass || '未分类' }} · 业务领域编码：{{ currentDomain.code }}</small>
             </div>
             <div class="pm-domain-panel-actions">
               <button v-if="canEdit" type="button" class="link" :disabled="domainToolBusy" @click="openEditDomain(currentDomain)">
@@ -3222,11 +3230,11 @@ async function openRetireDomain(domain?: DomainRecord) {
           </div>
           <div class="pm-domain-extra">
             <div class="pm-domain-extra-row">
-              <div><span>范围描述</span><p>{{ currentDomain.scope || '—' }}</p></div>
+              <div><span>范围-描述</span><p>{{ currentDomain.scope || '—' }}</p></div>
             </div>
             <div class="pm-domain-extra-row is-two">
-              <div><span>范围包括</span><p>{{ currentDomain.scopeInclude || '—' }}</p></div>
-              <div><span>范围不包括</span><p>{{ currentDomain.scopeExclude || '—' }}</p></div>
+              <div><span>范围-包括</span><p>{{ currentDomain.scopeInclude || '—' }}</p></div>
+              <div><span>范围-不包括</span><p>{{ currentDomain.scopeExclude || '—' }}</p></div>
             </div>
             <div class="pm-domain-extra-row">
               <div><span>能力描述</span><p>{{ currentDomain.capabilityText || '—' }}</p></div>
@@ -3249,16 +3257,16 @@ async function openRetireDomain(domain?: DomainRecord) {
                 <p v-else>—</p>
               </div>
               <div>
-                <span>相关部门</span>
-                <div v-if="currentDomainDepartments.length" class="pm-domain-tags">
-                  <i v-for="name in currentDomainDepartments" :key="name"><ModelReferenceValue field-key="departments" :value="name" /></i>
+                <span>关联系统</span>
+                <div v-if="currentDomainSystems.length" class="pm-domain-tags is-soft">
+                  <i v-for="name in currentDomainSystems" :key="name"><ModelReferenceValue field-key="systems" :value="name" /></i>
                 </div>
                 <p v-else>—</p>
               </div>
               <div>
-                <span>关联系统</span>
-                <div v-if="currentDomainSystems.length" class="pm-domain-tags is-soft">
-                  <i v-for="name in currentDomainSystems" :key="name"><ModelReferenceValue field-key="systems" :value="name" /></i>
+                <span>相关部门</span>
+                <div v-if="currentDomainDepartments.length" class="pm-domain-tags">
+                  <i v-for="name in currentDomainDepartments" :key="name"><ModelReferenceValue field-key="departments" :value="name" /></i>
                 </div>
                 <p v-else>—</p>
               </div>
@@ -3434,7 +3442,7 @@ async function openRetireDomain(domain?: DomainRecord) {
                   <span role="columnheader">名称 / 编码</span>
                   <span role="columnheader">所属价值流</span>
                   <span role="columnheader">所属活动 / 领域</span>
-                  <span role="columnheader">角色 / 操作方式 / 图</span>
+                  <span role="columnheader">角色 / 操作类型 / 图</span>
                   <span role="columnheader">说明</span>
                   <span role="columnheader" aria-hidden="true"></span>
                 </div>
@@ -3920,7 +3928,7 @@ async function openRetireDomain(domain?: DomainRecord) {
                           <dd><ModelReferenceValue :field-key="row.key" :value="row.value" :topic="scenarioTitle" /></dd>
                         </div>
                       </dl>
-                      <p v-else class="pm-muted-note">该任务暂未维护任务目的、参与角色等属性。</p>
+                      <p v-else class="pm-muted-note">该任务暂未维护目的、角色等属性。</p>
                       <div v-if="fullBusy" class="pm-inline-loading" role="status"><Loader2 class="spin" :size="14" />正在加载任务完整属性…</div>
                       <p v-else-if="fullError" class="inline-error" role="alert">
                         任务完整属性加载失败：{{ fullError }}
@@ -4218,12 +4226,12 @@ async function openRetireDomain(domain?: DomainRecord) {
           <section class="pp-sec">
             <div class="pp-sec-head">
               <span class="pp-ico"><ListTree :size="14" aria-hidden="true" /></span>
-              <h4>业务定义</h4>
+              <h4>领域属性</h4>
             </div>
             <dl class="pp-summary">
-              <div><dt>业务目的</dt><dd>{{ blockPreview.domain?.purpose || '—' }}</dd></div>
-              <div><dt>业务定义</dt><dd>{{ blockPreview.domain?.definition || '—' }}</dd></div>
-              <div><dt>适用范围</dt><dd>{{ blockPreview.domain?.scope || '—' }}</dd></div>
+              <div><dt>目的</dt><dd>{{ blockPreview.domain?.purpose || '—' }}</dd></div>
+              <div><dt>定义</dt><dd>{{ blockPreview.domain?.definition || '—' }}</dd></div>
+              <div><dt>范围-描述</dt><dd>{{ blockPreview.domain?.scope || '—' }}</dd></div>
             </dl>
           </section>
         </div>

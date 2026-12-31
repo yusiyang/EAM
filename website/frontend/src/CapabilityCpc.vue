@@ -259,8 +259,8 @@ const cpcPreview = computed<CpcPreview | null>(() => {
   if (target.type === 'cap' && target.capability) {
     const cap = target.capability
     const sections = [
-      { label: '业务目的', text: String(cap.purpose || '').trim() },
-      { label: '能力定义', text: String(cap.definition || '').trim() },
+      { label: '目的', text: String(cap.purpose || '').trim() },
+      { label: '定义', text: String(cap.definition || '').trim() },
     ].filter((section) => section.text)
     return previewOf({
       level: '三级能力',
@@ -268,8 +268,8 @@ const cpcPreview = computed<CpcPreview | null>(() => {
       code: cap.code,
       path: [cap.l1, cap.l2].filter(Boolean).join(' / '),
       stats: [
-        { label: '实施状态', value: cap.implementationStatus || '未标注', tone: cap.implementationStatus === '已实现' ? 'done' : 'pending' },
-        { label: '责任部门', value: cap.ownerDepartment || '—' },
+        { label: '是否实现', value: cap.implementationStatus || '未标注', tone: cap.implementationStatus === '已实现' ? 'done' : 'pending' },
+        { label: '主责部门', value: cap.ownerDepartment || '—' },
         { label: '版本', value: `v${cap.version}` },
       ],
       sections,

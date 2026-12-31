@@ -203,7 +203,7 @@ const tableColumns = computed(() => {
 })
 const sortColumns = computed(() => [{ key: 'code', label: '编码' }, { key: 'name', label: '名称' }, ...tableColumns.value])
 const fields = computed<Field[]>(() =>
-  assetFields('BUSINESS', 'MARKET').map((f) => ({
+  assetFields('BUSINESS', 'MARKET', form.value).map((f) => ({
     ...f,
     readonly: ['parentCode', 'parentName', 'productTier', 'level', 'marketClass', 'processKind'].includes(f.key),
   })),
@@ -540,7 +540,7 @@ function create(p?: Asset) {
 }
 
 const createOptions: ModelAddOption[] = [
-  { key: 'blank', title: '新增市场', description: '新建市场分类并维护上级分类与业务定义', icon: Plus },
+      { key: 'blank', title: '新增市场', description: '新建市场分类并维护上级分类、目的、定义与范围', icon: Plus },
   { key: 'template', title: '从模板新建', description: '选择已发布模板快速创建', icon: ListTree },
 ]
 

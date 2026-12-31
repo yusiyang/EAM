@@ -586,11 +586,13 @@ class ImportService {
                 w.attrs.put("digitalDirection", blankToNull(pick(raw, "数智化方向")));
             }
             case "DOMAIN" -> {
-                w.attrs.put("domainLevelName", blankToNull(pick(raw, "层级名称")));
+                w.attrs.put("domainLevelName", blankToNull(pick(raw, "业务领域层级名称", "业务领域层级", "层级名称")));
                 w.attrs.put("serviceClass", blankToNull(pick(raw, "产品服务分类")));
                 w.attrs.put("purpose", blankToNull(pick(raw, "目的")));
                 w.attrs.put("definition", blankToNull(pick(raw, "定义")));
-                w.attrs.put("scope", blankToNull(pick(raw, "范围")));
+                w.attrs.put("scope", blankToNull(pick(raw, "范围-描述", "范围")));
+                w.attrs.put("scopeInclude", blankToNull(pick(raw, "范围-包括")));
+                w.attrs.put("scopeExclude", blankToNull(pick(raw, "范围-不包括")));
                 w.attrs.put("capabilityText", blankToNull(pick(raw, "能力描述")));
                 w.attrs.put("executiveRole", blankToNull(pick(raw, "执行角色")));
                 w.attrs.put("systems", blankToNull(pick(raw, "关联系统")));
@@ -602,6 +604,7 @@ class ImportService {
                 w.attrs.put("purpose", blankToNull(pick(raw, "目的")));
                 w.attrs.put("definition", blankToNull(pick(raw, "定义")));
                 w.attrs.put("scope", blankToNull(pick(raw, "范围")));
+                w.attrs.put("actualDepartment", blankToNull(pick(raw, "对应实际部门/岗位")));
             }
             case "VALUE_STREAM" -> {
                 w.level = "L2";
@@ -609,10 +612,12 @@ class ImportService {
                 w.attrs.put("streamCode", sourceCode);
                 w.attrs.put("orderNo", blankToNull(pick(raw, "价值流序号")));
                 w.attrs.put("streamClass", blankToNull(pick(raw, "价值流分类")));
-                w.attrs.put("purpose", blankToNull(pick(raw, "目的")));
-                w.attrs.put("definition", blankToNull(pick(raw, "定义")));
-                w.attrs.put("scope", blankToNull(pick(raw, "范围")));
-                w.attrs.put("activitiesText", blankToNull(pick(raw, "对应活动")));
+                w.attrs.put("purpose", blankToNull(pick(raw, "价值流目的", "目的")));
+                w.attrs.put("definition", blankToNull(pick(raw, "价值流定义", "定义")));
+                w.attrs.put("scope", blankToNull(pick(raw, "价值流范围-描述", "范围")));
+                w.attrs.put("scopeStart", blankToNull(pick(raw, "价值流范围-起点")));
+                w.attrs.put("scopeEnd", blankToNull(pick(raw, "价值流范围-结束")));
+                w.attrs.put("activitiesText", blankToNull(pick(raw, "对应活动名单", "对应活动")));
                 w.attrs.put("processKind", "VALUE_STREAM");
                 w.attrs.put("level", "L2");
             }
@@ -635,7 +640,11 @@ class ImportService {
                 w.attrs.put("verb", blankToNull(pick(raw, "动词")));
                 w.attrs.put("purpose", blankToNull(pick(raw, "活动目的")));
                 w.attrs.put("definition", blankToNull(pick(raw, "活动定义")));
-                w.attrs.put("scope", blankToNull(pick(raw, "活动范围")));
+                w.attrs.put("scope", blankToNull(pick(raw, "活动范围-描述", "活动范围")));
+                w.attrs.put("scopeStart", blankToNull(pick(raw, "活动范围-起点")));
+                w.attrs.put("scopeEnd", blankToNull(pick(raw, "活动范围-结束")));
+                w.attrs.put("scopeInclude", blankToNull(pick(raw, "活动范围-包括")));
+                w.attrs.put("scopeExclude", blankToNull(pick(raw, "活动范围-不包括")));
                 w.attrs.put("inputInfo", blankToNull(pick(raw, "输入业务信息", "输入信息")));
                 w.attrs.put("inputEntities", blankToNull(pick(raw, "输入实体")));
                 w.attrs.put("outputInfo", blankToNull(pick(raw, "输出业务信息", "输出信息")));
@@ -665,11 +674,14 @@ class ImportService {
                 w.attrs.put("orderNo", blankToNull(pick(raw, "序号", "编号")));
                 w.attrs.put("pds", blankToNull(pick(raw, "PDS", "目的")));
                 w.attrs.put("definition", blankToNull(pick(raw, "PDS-定义", "定义")));
-                w.attrs.put("scope", blankToNull(pick(raw, "范围")));
+                w.attrs.put("scope", blankToNull(pick(raw, "范围-描述", "范围")));
+                w.attrs.put("scopeInclude", blankToNull(pick(raw, "范围-包括")));
+                w.attrs.put("scopeExclude", blankToNull(pick(raw, "范围-不包括")));
                 w.attrs.put("inputInfo", blankToNull(pick(raw, "输入信息")));
                 w.attrs.put("outputInfo", blankToNull(pick(raw, "输出信息")));
                 w.attrs.put("inputEntities", blankToNull(pick(raw, "信息实体", "输入实体")));
                 w.attrs.put("outputEntities", blankToNull(pick(raw, "输出实体")));
+                w.attrs.put("entities", blankToNull(pick(raw, "实体（")));
                 w.attrs.put("primaryEntity", blankToNull(pick(raw, "主要责任实体")));
                 w.attrs.put("businessComponent", blankToNull(pick(raw, "业务组件")));
                 w.attrs.put("customers", blankToNull(pick(raw, "客户")));
@@ -683,7 +695,9 @@ class ImportService {
                 w.attrs.put("domainName", blankToNull(pick(raw, "业务领域")));
                 w.attrs.put("purpose", blankToNull(pick(raw, "目的")));
                 w.attrs.put("definition", blankToNull(pick(raw, "定义")));
-                w.attrs.put("scope", blankToNull(pick(raw, "范围")));
+                w.attrs.put("scope", blankToNull(pick(raw, "范围-描述", "范围")));
+                w.attrs.put("scopeInclude", blankToNull(pick(raw, "范围-包括")));
+                w.attrs.put("scopeExclude", blankToNull(pick(raw, "范围-不包括")));
             }
             case "BUSINESS_OBJECT" -> {
                 w.attrs.put("purpose", blankToNull(pick(raw, "目的")));
