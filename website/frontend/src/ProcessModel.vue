@@ -2123,34 +2123,60 @@ function serviceClassLabel(domain?: DomainRecord): string {
   const value = String(domain?.serviceClass ?? '').trim()
   return !value || value === '/' ? '未分类' : value
 }
+function domainLevelLabel(domain?: DomainRecord): string {
+  const value = String(domain?.domainLevelName ?? '').trim()
+  return value || '未分类'
+}
+const DOMAIN_LEVEL_ORDER = ['产品领域', '管理领域', '客户领域', '业务领域']
+const DOMAIN_LEVEL_TONES: Record<string, string> = {
+  产品领域: 'product',
+  管理领域: 'management',
+  客户领域: 'customer',
+  业务领域: 'business',
+}
 const domainBlocks = computed(() => {
-  const blocks = new Map<string, {
-    key: string
-    label: string
-    description: string
-    entries: { item: ProcessScenarioSummary; domain?: DomainRecord }[]
-  }>()
+  type Entry = { item: ProcessScenarioSummary; domain?: DomainRecord }
+  const levels = new Map<string, Map<string, Entry[]>>()
   for (const item of filteredScenarios.value) {
     const domain = domainOf(item.topic)
-    const label = overviewThemeOf(domain)
-    const theme = domainThemeByName(label)
-    const key = theme?.key || 'unassigned'
-    let block = blocks.get(key)
-    if (!block) {
-      block = {
-        key,
-        label: theme?.name || UNASSIGNED_DOMAIN_THEME,
-        description: theme?.description || '尚未纳入九大主题域的新增领域。',
-        entries: [],
-      }
-      blocks.set(key, block)
+    const level = domainLevelLabel(domain)
+    const service = serviceClassLabel(domain)
+    let services = levels.get(level)
+    if (!services) {
+      services = new Map<string, Entry[]>()
+      levels.set(level, services)
     }
-    block.entries.push({ item, domain })
+    const entries = services.get(service)
+    if (entries) entries.push({ item, domain })
+    else services.set(service, [{ item, domain }])
   }
-  const order = new Map(DOMAIN_THEMES.map((theme, index) => [theme.key, index]))
-  return [...blocks.values()].sort((a, b) =>
-    (order.get(a.key) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.key) ?? Number.MAX_SAFE_INTEGER))
+  const levelOrder = new Map(DOMAIN_LEVEL_ORDER.map((name, index) => [name, index]))
+  return [...levels.entries()]
+    .sort((a, b) => {
+      const aIndex = levelOrder.get(a[0])
+      const bIndex = levelOrder.get(b[0])
+      if (aIndex != null || bIndex != null) {
+        return (aIndex ?? Number.MAX_SAFE_INTEGER) - (bIndex ?? Number.MAX_SAFE_INTEGER)
+      }
+      return a[0].localeCompare(b[0], 'zh-CN')
+    })
+    .map(([label, services]) => {
+      const categories = [...services.entries()]
+        .map(([service, entries]) => ({ key: `${label}|${service}`, label: service, entries }))
+        .sort((a, b) => {
+          if ((a.label === '未分类') !== (b.label === '未分类')) return a.label === '未分类' ? 1 : -1
+          return b.entries.length - a.entries.length || a.label.localeCompare(b.label, 'zh-CN')
+        })
+      return {
+        key: label,
+        label,
+        tone: DOMAIN_LEVEL_TONES[label] || 'other',
+        categories,
+        entryCount: categories.reduce((total, category) => total + category.entries.length, 0),
+      }
+    })
 })
+const domainBlockCategoryCount = computed(() => domainBlocks.value.reduce((total, block) => total + block.categories.length, 0))
 const blockPreview = computed(() => {
   const topic = blockPreviewTopic.value
   if (!topic) return null
@@ -2160,8 +2186,7 @@ const blockPreview = computed(() => {
   return {
     item,
     domain,
-    blockLabel: overviewThemeOf(domain),
-    themeDescription: domainThemeByName(overviewThemeOf(domain))?.description || '尚未纳入九大主题域的新增领域。',
+    blockLabel: domainLevelLabel(domain),
     serviceClass: serviceClassLabel(domain),
   }
 })
@@ -3093,7 +3118,7 @@ async function openRetireDomain(domain?: DomainRecord) {
           </p>
 
           <div class="pm-result-line" role="status">
-            <span>共显示 <b>{{ filteredScenarios.length }}</b> 个领域<template v-if="hasActiveOverviewFilter">（全部 {{ scenarios.length }} 个）</template><template v-if="overviewView === 'blocks'"> · <b>{{ domainBlocks.length }}</b> 个主题域</template></span>
+            <span>共显示 <b>{{ filteredScenarios.length }}</b> 个领域<template v-if="hasActiveOverviewFilter">（全部 {{ scenarios.length }} 个）</template><template v-if="overviewView === 'blocks'"> · <b>{{ domainBlocks.length }}</b> 个业务领域层级 · <b>{{ domainBlockCategoryCount }}</b> 个产品服务分类</template></span>
             <span v-if="!historicalView && !legacyMode" class="pm-legend">
               <i class="pm-dot is-ok"></i>源图完整
               <i class="pm-dot is-warn"></i>待补源图
@@ -3110,27 +3135,46 @@ async function openRetireDomain(domain?: DomainRecord) {
                 v-for="block in domainBlocks"
                 :key="block.key"
                 class="db-block"
+                :class="`is-${block.tone}`"
                 role="listitem"
-                :aria-label="`${block.label}主题域：${block.description}；共 ${block.entries.length} 个领域`"
+                :aria-label="`${block.label}：${block.categories.length} 个产品服务分类，共 ${block.entryCount} 个领域`"
               >
-                <header class="db-block-head">
-                  <div class="db-block-title">
-                    <h3>{{ block.label }}</h3>
-                    <span class="db-block-count">{{ block.entries.length }}</span>
-                  </div>
-                  <p class="db-block-desc">{{ block.description }}</p>
+                <header class="db-rail">
+                  <span class="db-rail-icon" aria-hidden="true">
+                    <Layers v-if="block.tone === 'product'" :size="22" />
+                    <Building2 v-else-if="block.tone === 'management'" :size="22" />
+                    <Users v-else-if="block.tone === 'customer'" :size="22" />
+                    <LayoutGrid v-else :size="22" />
+                  </span>
+                  <h3>{{ block.label }}</h3>
+                  <small>{{ block.entryCount }} 个领域</small>
+                  <em>{{ block.categories.length }} 个分类</em>
                 </header>
-                <div class="db-block-nodes">
-                  <button
-                    v-for="entry in block.entries"
-                    :key="entry.item.topic"
-                    type="button"
-                    class="db-node"
-                    :class="{ 'is-active': blockPreviewTopic === entry.item.topic }"
-                    :aria-label="`${entry.item.topic}，查看领域速览`"
-                    aria-haspopup="dialog"
-                    @click="openBlockPreview(entry)"
-                  >{{ entry.item.topic }}</button>
+                <div class="db-cats">
+                  <section
+                    v-for="category in block.categories"
+                    :key="category.key"
+                    class="db-cat"
+                    :aria-label="`${category.label}：${category.entries.length} 个领域`"
+                  >
+                    <header class="db-cat-head">
+                      <h4>{{ category.label }}</h4>
+                      <span class="db-cat-count">{{ category.entries.length }}</span>
+                    </header>
+                    <div class="db-block-nodes">
+                      <button
+                        v-for="entry in category.entries"
+                        :key="entry.item.topic"
+                        type="button"
+                        class="db-node"
+                        :class="{ 'is-active': blockPreviewTopic === entry.item.topic }"
+                        :title="entry.item.topic"
+                        :aria-label="`${entry.item.topic}，查看领域速览`"
+                        aria-haspopup="dialog"
+                        @click="openBlockPreview(entry)"
+                      >{{ entry.item.topic }}</button>
+                    </div>
+                  </section>
                 </div>
               </section>
             </div>
@@ -4191,7 +4235,9 @@ async function openRetireDomain(domain?: DomainRecord) {
             <nav class="pp-crumbs" aria-label="领域分块路径">
               <span class="pp-crumb">领域分块图</span>
               <span class="pp-crumb-sep" aria-hidden="true">›</span>
-              <span class="pp-crumb is-cur">{{ blockPreview.blockLabel }}</span>
+              <span class="pp-crumb">{{ blockPreview.blockLabel }}</span>
+              <span class="pp-crumb-sep" aria-hidden="true">›</span>
+              <span class="pp-crumb is-cur">{{ blockPreview.serviceClass }}</span>
             </nav>
             <button type="button" class="pp-close" aria-label="关闭领域速览" title="关闭" @click="closeBlockPreview">
               <X :size="16" aria-hidden="true" />
@@ -4199,14 +4245,13 @@ async function openRetireDomain(domain?: DomainRecord) {
           </div>
           <div class="pp-title-row">
             <h3 class="pp-title">{{ blockPreview.item.topic }}</h3>
-            <span v-if="blockPreview.domain?.domainLevelName" class="pp-badge">{{ blockPreview.domain.domainLevelName }}</span>
+            <span class="pp-badge">{{ blockPreview.blockLabel }}</span>
           </div>
           <div class="pp-meta">
             <span v-if="blockPreview.domain?.code">编码 <b class="pp-code">{{ blockPreview.domain.code }}</b></span>
-            <span>主题域 <b>{{ blockPreview.blockLabel }}</b></span>
-            <span v-if="blockPreview.serviceClass">产品服务分类 <b>{{ blockPreview.serviceClass }}</b></span>
+            <span>业务领域层级名称 <b>{{ blockPreview.blockLabel }}</b></span>
+            <span>产品服务分类 <b>{{ blockPreview.serviceClass }}</b></span>
           </div>
-          <p class="pp-theme-desc">{{ blockPreview.themeDescription }}</p>
         </header>
 
         <div class="pp-scroll">
@@ -7173,93 +7218,146 @@ button.pm-crumb:hover {
 .pm-theme-detail-desc { margin: 0; padding: 20px 22px 24px; color: #52677d; font-size: 14px; line-height: 2; overflow-wrap: anywhere; }
 /* ---------- 领域分块图 ---------- */
 .db-board {
-  column-width: 250px;
-  column-gap: 12px;
+  display: grid;
+  gap: 14px;
   padding: 1px 1px 4px;
 }
 .db-block {
-  break-inside: avoid;
-  page-break-inside: avoid;
-  margin: 0 0 12px;
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
   overflow: hidden;
-  border: 1px solid #e5e8ee;
-  border-top: 3px solid #b00000;
+  border: 1px solid #ecdcdc;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(86, 24, 24, 0.04);
+}
+.db-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 16px 8px;
+  color: #fff;
+  text-align: center;
+  background: linear-gradient(170deg, #b00000, #7a0000);
+}
+.db-block.is-management .db-rail { background: linear-gradient(170deg, #7f1d1d, #3f0d0d); }
+.db-block.is-customer .db-rail { background: linear-gradient(170deg, #b4532a, #7c3211); }
+.db-block.is-business .db-rail { background: linear-gradient(170deg, #9a6a2f, #5e3c12); }
+.db-block.is-other .db-rail { background: linear-gradient(170deg, #6b7280, #3f4652); }
+.db-rail-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.16);
+}
+.db-rail h3 {
+  margin: 0;
+  min-width: 0;
+  color: #fff;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.45;
+  letter-spacing: 0.04em;
+  overflow-wrap: anywhere;
+}
+.db-rail small {
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.db-rail em {
+  color: rgba(255, 255, 255, 0.66);
+  font-size: 10px;
+  font-style: normal;
+  line-height: 1.4;
+}
+.db-cats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  align-items: start;
+  gap: 9px;
+  min-width: 0;
+  padding: 10px;
+  background: linear-gradient(180deg, #fffafa, #fff);
+}
+.db-cat {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid #f1dfe1;
   border-radius: 8px;
   background: #fff;
 }
-.db-block-head {
-  display: grid;
-  gap: 5px;
-  padding: 10px 11px 9px;
-  border-bottom: 1px solid #edf0f4;
-  background: #f7f8fa;
-}
-.db-block-title {
+.db-cat-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  padding: 8px 10px;
+  background: #fbecec;
 }
-.db-block-head h3 {
+.db-cat-head h4 {
   margin: 0;
   min-width: 0;
-  color: #303946;
-  font-size: 13px;
+  color: #8f1e1e;
+  font-size: 12.5px;
   font-weight: 700;
-  line-height: 1.5;
+  line-height: 1.45;
   overflow-wrap: anywhere;
 }
-.db-block-count {
+.db-cat-count {
   flex: none;
   display: inline-grid;
   place-items: center;
-  min-width: 22px;
-  height: 20px;
-  padding: 0 6px;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 5px;
   border-radius: 999px;
-  background: #e9edf2;
-  color: #5e6d80;
+  background: rgba(160, 0, 0, 0.1);
+  color: #a32c2c;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 700;
   line-height: 1;
   font-variant-numeric: tabular-nums;
 }
-.db-block-desc {
-  margin: 0;
-  color: #748398;
-  font-size: 11px;
-  line-height: 1.65;
-  overflow-wrap: anywhere;
-}
 .db-block-nodes {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
-  gap: 7px;
-  padding: 10px 11px 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 9px 10px 10px;
 }
 .db-node {
-  display: block;
-  width: 100%;
-  min-height: 34px;
-  padding: 6px 8px;
-  border: 1px solid #e2e7ee;
-  border-radius: 6px;
-  background: #fff;
-  color: #34455a;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  min-width: 86px;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: #fbeaea;
+  color: #7d2525;
   font: inherit;
   font-size: 12px;
   font-weight: 500;
-  line-height: 1.5;
+  line-height: 1.45;
   text-align: center;
   overflow-wrap: anywhere;
   cursor: pointer;
   transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
 }
 .db-node:hover {
-  border-color: #deb0b0;
-  background: #fff6f6;
+  border-color: #e3a3a3;
+  background: #fff1f1;
   color: #a00000;
   transform: translateY(-1px);
+  box-shadow: 0 2px 6px rgba(160, 0, 0, 0.08);
 }
 .db-node:active { transform: translateY(0); }
 .db-node.is-active {
@@ -7273,6 +7371,19 @@ button.pm-crumb:hover {
   outline-offset: 1px;
   border-color: #c98383;
   color: #a00000;
+}
+@media (max-width: 760px) {
+  .db-block { grid-template-columns: minmax(0, 1fr); }
+  .db-rail {
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: 8px;
+    padding: 10px 12px;
+    text-align: left;
+  }
+  .db-rail-icon { width: 28px; height: 28px; }
+  .db-rail h3 { font-size: 15px; }
+  .db-cats { grid-template-columns: minmax(0, 1fr); padding: 9px; }
 }
 
 /* ---------- 领域节点缓冲抽屉 ---------- */
