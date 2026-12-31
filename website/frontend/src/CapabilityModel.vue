@@ -980,7 +980,6 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
               </div>
               <div class="cp-hierarchy-path">{{ selectedComponent.category }}<i>/</i>{{ selectedComponent.group }}</div>
               <h2>{{ selectedComponent.name }}</h2>
-              <div class="cp-purpose"><span>财务公司视角说明</span><p>{{ selectedComponent.description }}</p></div>
             </header>
             <dl class="cp-facts">
               <div><dt>序号</dt><dd>{{ selectedComponent.seq }}</dd></div>
@@ -988,6 +987,10 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
               <div><dt>二级分组</dt><dd>{{ selectedComponent.group }}</dd></div>
               <div><dt>关联业务能力</dt><dd>{{ (capabilitiesByComponent.get(selectedComponent.name) || []).length }} 项</dd></div>
             </dl>
+            <section class="cp-component-note">
+              <h3>财务公司视角说明</h3>
+              <p>{{ selectedComponent.description || '—' }}</p>
+            </section>
             <section class="cp-component-capabilities">
               <header class="cp-section-head">
                 <h3>关联业务能力 <small>{{ (capabilitiesByComponent.get(selectedComponent.name) || []).length }} 项</small></h3>
@@ -1305,6 +1308,9 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
 .cp-source-facts > div { border-bottom: 1px solid #edf1f6; }
 .cp-source-facts .cp-fact-wide { grid-column: span 2; }
 .cp-source-facts dd { white-space: pre-wrap; overflow-wrap: anywhere; }
+.cp-component-note { padding: 14px 17px 15px; border-bottom: 1px solid #edf1f6; }
+.cp-component-note h3 { margin: 0 0 7px; color: #273d54; font-size: 13px; }
+.cp-component-note p { margin: 0; color: #52677d; font-size: 12px; line-height: 1.85; white-space: pre-wrap; overflow-wrap: anywhere; }
 .cp-detail-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-bottom: 1px solid #edf1f6; }
 .cp-prose { padding: 15px 17px 16px; min-width: 0; }
 .cp-prose + .cp-prose { border-left: 1px solid #edf1f6; }
