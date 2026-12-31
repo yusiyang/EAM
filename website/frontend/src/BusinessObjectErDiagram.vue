@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { Expand, Loader2, Minus, Plus, Shrink } from 'lucide-vue-next'
-import { errorText, type Asset } from './api'
+import { ArrowUpRight, Expand, Loader2, Minus, Plus, Shrink } from 'lucide-vue-next'
+import { api, errorText, type Asset } from './api'
 import {
+  erObjectCanonicalName,
   erDetailContext,
   fetchErDiagramDetail,
   resolveErObjectAsset,
@@ -12,6 +13,7 @@ import {
   type ErObjectOccurrence,
 } from './domainEr'
 import { cropErObjectSvg, fetchErDiagramSvg } from './erDiagramSvg'
+import PdsSection from './PdsSection.vue'
 
 const props = withDefaults(defineProps<{
   occurrence: ErObjectOccurrence
@@ -36,6 +38,19 @@ const fullscreen = ref(false)
 const dragging = ref(false)
 const detail = shallowRef<ErDiagramDetail | null>(null)
 const zoomPercent = computed(() => Math.round(zoom.value * 100))
+interface SelectedErNode {
+  kind: 'entity' | 'object'
+  cellId: string
+  name: string
+  entityId?: string
+  card?: ErCard
+}
+const selected = shallowRef<SelectedErNode | null>(null)
+const drawerOpen = ref(false)
+const selectedAsset = shallowRef<Asset | null>(null)
+const assetLoading = ref(false)
+const assetError = ref('')
+let assetSequence = 0
 const page = computed(() => {
   const pages = detail.value?.pages || []
   return pages.find((item) => Number(item.pageNo) === Number(props.occurrence.pageNo))
@@ -44,6 +59,28 @@ const page = computed(() => {
     || null
 })
 const cards = computed<ErCard[]>(() => page.value?.cards || [])
+const selectedCard = computed(() => selected.value?.kind === 'entity' ? selected.value.card || null : null)
+const selectedFields = computed(() => selectedCard.value?.fields || [])
+const drawerTitle = computed(() => selected.value?.kind === 'entity' ? '实体预览' : '业务对象预览')
+const entityJumpable = computed(() => selected.value?.kind === 'entity' && Boolean(selected.value.entityId))
+const objectJumpable = computed(() => selected.value?.kind === 'object'
+  && Boolean(selectedAsset.value)
+  && String(selectedAsset.value?.id) !== String(props.objectId))
+const selectedPds = computed(() => {
+  const asset = selectedAsset.value
+  if (!asset) return null
+  const read = (key: string) => {
+    const value = asset.attributes?.[key]
+    return value == null ? '' : String(value).trim()
+  }
+  return { purpose: read('purpose'), definition: read('definition'), scope: read('scope') }
+})
+const previewJumpNote = computed(() => {
+  if (selected.value?.kind === 'entity') return selected.value.entityId ? '' : '该实体尚未绑定正式实体资产。'
+  if (!selectedAsset.value) return '未匹配到业务对象资产。'
+  if (String(selectedAsset.value.id) === String(props.objectId)) return '当前业务对象，无需跳转。'
+  return ''
+})
 
 let loadSequence = 0
 let dragStart: { pointerId: number; x: number; y: number; left: number; top: number; moved: boolean } | null = null
@@ -62,29 +99,100 @@ function contextQuery() {
   return erDetailContext(props.occurrence.domain, props.occurrence.diagramId, props.occurrence.pageNo)
 }
 
-function navigateForCellId(cellId: string): boolean {
-  if (cellId.startsWith('e_')) {
-    const entityId = cardForCellId(cellId)?.entityId ? String(cardForCellId(cellId)!.entityId) : ''
-    if (!entityId) return false
+function syncPicked() {
+  const host = svgHostRef.value
+  if (!host) return
+  for (const element of host.querySelectorAll('.bo-er-picked')) element.classList.remove('bo-er-picked')
+  const cellId = selected.value?.cellId
+  if (!cellId) return
+  const matches = Array.from(host.querySelectorAll<SVGElement>('[data-cell-id]'))
+    .filter((element) => element.getAttribute('data-cell-id') === cellId)
+  if (matches.length) {
+    for (const element of matches) element.classList.add('bo-er-picked')
+    return
+  }
+  const children = Array.from(host.querySelectorAll<SVGElement>('[data-cell-id]'))
+    .filter((element) => ['_h', '_b'].some((suffix) => element.getAttribute('data-cell-id') === `${cellId}${suffix}`))
+  for (const element of children) element.classList.add('bo-er-picked')
+}
+
+function clearSelection() {
+  assetSequence += 1
+  selected.value = null
+  selectedAsset.value = null
+  assetLoading.value = false
+  assetError.value = ''
+  syncPicked()
+}
+
+async function loadSelectedAsset(entityId: string, cellId: string, token: number) {
+  try {
+    const asset = await api<Asset>(`/modeling/assets/${encodeURIComponent(entityId)}`, { timeout: 60000 })
+    if (token !== assetSequence || selected.value?.cellId !== cellId) return
+    selectedAsset.value = asset
+    if (!selected.value) return
+    selected.value = { ...selected.value, name: asset.name || selected.value.name }
+  } catch (failure) {
+    if (token === assetSequence && selected.value?.cellId === cellId) assetError.value = errorText(failure)
+  } finally {
+    if (token === assetSequence && selected.value?.cellId === cellId) assetLoading.value = false
+  }
+}
+
+function selectEntityCard(card: ErCard) {
+  const token = ++assetSequence
+  const cellId = `e_${card.key}`
+  selectedAsset.value = null
+  assetError.value = ''
+  assetLoading.value = Boolean(card.entityId)
+  selected.value = {
+    kind: 'entity',
+    cellId,
+    name: card.title || '实体',
+    entityId: card.entityId ? String(card.entityId) : '',
+    card,
+  }
+  drawerOpen.value = true
+  void nextTick(syncPicked)
+  if (card.entityId) void loadSelectedAsset(String(card.entityId), cellId, token)
+}
+
+function selectObjectNode(nodeId: string) {
+  const node = (page.value?.nodes || []).find((item) => item.id === nodeId)
+  if (!node) return
+  const asset = resolveErObjectAsset(node.id, props.objects || [], detail.value?.payload?.objectRefs || [])
+  assetSequence += 1
+  selected.value = {
+    kind: 'object',
+    cellId: node.id,
+    name: asset?.name || erObjectCanonicalName(node.id) || '业务对象',
+  }
+  selectedAsset.value = asset || null
+  assetError.value = ''
+  assetLoading.value = false
+  drawerOpen.value = true
+  void nextTick(syncPicked)
+}
+
+function jumpSelected() {
+  const current = selected.value
+  if (!current) return
+  if (current.kind === 'entity') {
+    if (!current.entityId) return
     void router.push({
       path: '/business',
-      query: { tab: 'entity', view: 'ledger', asset: entityId, ...contextQuery() },
+      query: { tab: 'entity', view: 'ledger', asset: current.entityId, ...contextQuery() },
     })
-    return true
+    drawerOpen.value = false
+    return
   }
-  if (cellId.startsWith('bo_')) {
-    const node = (page.value?.nodes || []).find((item) => item.id === cellId)
-    if (!node) return false
-    const asset = resolveErObjectAsset(node.id, props.objects || [], detail.value?.payload?.objectRefs || [])
-    const assetId = asset ? String(asset.id) : ''
-    if (!assetId || assetId === String(props.objectId)) return false
-    void router.push({
-      path: '/business',
-      query: { tab: 'object', asset: assetId, ...contextQuery() },
-    })
-    return true
-  }
-  return false
+  const assetId = selectedAsset.value ? String(selectedAsset.value.id) : ''
+  if (!assetId || assetId === String(props.objectId)) return
+  void router.push({
+    path: '/business',
+    query: { tab: 'object', asset: assetId, ...contextQuery() },
+  })
+  drawerOpen.value = false
 }
 
 function cellIdOf(target: EventTarget | null): string {
@@ -109,19 +217,18 @@ function decorateSvg() {
     if (id.startsWith('e_')) {
       const card = cardForCellId(id)
       if (!card) continue
-      const jumpable = Boolean(card.entityId)
-      if (jumpable) element.classList.add('bo-er-jump')
+      element.classList.add('bo-er-jump')
       if (cardRoots.has(id)) {
-        element.setAttribute('title', jumpable ? `${card.title} · 点击查看实体详情` : `${card.title} · 未绑定实体资产`)
+        element.setAttribute('title', card.entityId
+          ? `${card.title} · 点击查看实体预览`
+          : `${card.title} · 未绑定实体资产，点击查看预览`)
       }
     } else if (id.startsWith('bo_')) {
       const node = nodes.find((item) => item.id === id)
       if (!node) continue
       const asset = resolveErObjectAsset(node.id, props.objects || [], refs)
-      if (!asset) continue
-      const current = String(asset.id) === String(props.objectId)
-      if (!current) element.classList.add('bo-er-jump')
-      element.setAttribute('title', current ? `${asset.name} · 当前业务对象` : `${asset.name} · 点击查看业务对象详情`)
+      element.classList.add('bo-er-jump')
+      element.setAttribute('title', `${asset?.name || erObjectCanonicalName(node.id) || '业务对象'} · 点击查看业务对象预览`)
     }
   }
 }
@@ -132,6 +239,8 @@ async function load() {
   error.value = ''
   svgMarkup.value = ''
   detail.value = null
+  drawerOpen.value = false
+  clearSelection()
   try {
     const [svgText, diagram] = await Promise.all([
       fetchErDiagramSvg(props.occurrence.topic),
@@ -159,11 +268,22 @@ async function load() {
 function onCanvasClick(event: MouseEvent) {
   if (performance.now() - dragEndedAt < 350) return
   const cellId = cellIdOf(event.target)
-  if (cellId) navigateForCellId(cellId)
+  if (!cellId) {
+    drawerOpen.value = false
+    return
+  }
+  if (cellId.startsWith('e_')) {
+    const card = cardForCellId(cellId)
+    if (card) selectEntityCard(card)
+    return
+  }
+  if (cellId.startsWith('bo_')) selectObjectNode(cellId)
 }
 
 function onKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && fullscreen.value) {
+  if (event.key !== 'Escape') return
+  if (drawerOpen.value) return
+  if (fullscreen.value) {
     event.preventDefault()
     toggleFullscreen()
   }
@@ -307,6 +427,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   loadSequence += 1
+  assetSequence += 1
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('pointerup', endPointerDrag)
   window.removeEventListener('pointercancel', endPointerDrag)
@@ -332,7 +453,7 @@ onBeforeUnmount(() => {
         </div>
         <button type="button" class="button" @click="fitCanvas">适应画布</button>
         <button type="button" class="button" @click="setZoom(1)">100%</button>
-        <span class="bo-er-hint">滚轮缩放 · 左键拖拽 · 点击实体卡片跳转详情</span>
+        <span class="bo-er-hint">滚轮缩放 · 左键拖拽 · 点击节点查看预览</span>
         <span class="bo-er-spacer" />
         <button type="button" class="button" :aria-pressed="fullscreen" @click="toggleFullscreen">
           <Shrink v-if="fullscreen" :size="14" aria-hidden="true" /><Expand v-else :size="14" aria-hidden="true" />
@@ -355,6 +476,58 @@ onBeforeUnmount(() => {
       </div>
     </template>
   </section>
+
+  <el-drawer
+    v-model="drawerOpen"
+    :title="drawerTitle"
+    size="min(430px, 94vw)"
+    append-to-body
+    modal-class="bo-er-preview-overlay"
+    @closed="clearSelection"
+  >
+    <div v-if="selected" class="bo-er-preview">
+      <div class="bo-er-preview-head">
+        <span class="bo-er-preview-kind">{{ selected.kind === 'entity' ? '实体节点' : '业务对象节点' }}</span>
+        <h3>{{ selected.name }}</h3>
+        <div class="bo-er-preview-badges">
+          <span v-if="selected.kind === 'entity'" class="bo-er-badge">{{ selected.card?.core ? '核心实体' : '描述实体' }}</span>
+          <span v-if="selectedAsset?.code" class="bo-er-code">{{ selectedAsset.code }}</span>
+        </div>
+        <p v-if="selected.kind === 'entity'">所属业务对象：{{ occurrence.objectName }}</p>
+        <p v-else>来源领域ER图：{{ occurrence.topic }}</p>
+      </div>
+
+      <p v-if="assetLoading" class="bo-er-preview-state" role="status">
+        <Loader2 class="spin" :size="14" aria-hidden="true" />正在读取实体详情…
+      </p>
+      <p v-else-if="assetError" class="inline-error" role="alert">{{ assetError }}</p>
+      <PdsSection v-if="selectedPds && !assetLoading" v-bind="selectedPds" compact />
+
+      <section v-if="selected.kind === 'entity' && selectedFields.length" class="bo-er-preview-section">
+        <h4>ER 实体字段 <small>{{ selectedFields.length }} 项</small></h4>
+        <div class="bo-er-field-list">
+          <span v-for="(field, index) in selectedFields.slice(0, 12)" :key="`${field.name}-${index}`" class="bo-er-field">
+            <b v-if="field.pk">PK</b><b v-if="field.fk">FK</b>{{ field.name }}
+          </span>
+          <span v-if="selectedFields.length > 12" class="bo-er-field-more">+{{ selectedFields.length - 12 }}</span>
+        </div>
+      </section>
+
+      <footer class="bo-er-preview-actions">
+        <button
+          v-if="entityJumpable || objectJumpable"
+          type="button"
+          class="button primary"
+          @click="jumpSelected"
+        >
+          <ArrowUpRight :size="14" aria-hidden="true" />
+          {{ selected.kind === 'entity' ? '查看实体详情' : '查看业务对象详情' }}
+        </button>
+        <p v-else class="bo-er-preview-note">{{ previewJumpNote }}</p>
+        <button type="button" class="button" @click="drawerOpen = false">关闭</button>
+      </footer>
+    </div>
+  </el-drawer>
 </template>
 
 <style scoped>
@@ -379,7 +552,29 @@ onBeforeUnmount(() => {
 .bo-er-svg :deep(g[data-cell-id^='bo_']), .bo-er-svg :deep(g[data-cell-id^='e_']) { cursor: default; }
 .bo-er-svg :deep(g.bo-er-jump) { cursor: pointer; }
 .bo-er-svg :deep(g.bo-er-jump:hover) { filter: drop-shadow(0 0 4px rgba(192, 0, 0, .42)); }
+.bo-er-svg :deep(g.bo-er-picked) { filter: drop-shadow(0 0 5px rgba(192, 0, 0, .84)) drop-shadow(0 0 9px rgba(192, 0, 0, .32)); }
 .bo-er-scroller.is-dragging .bo-er-svg :deep(g.bo-er-jump) { cursor: grabbing; }
+:global(.bo-er-preview-overlay) { z-index: 2400 !important; }
+.bo-er-preview { display: flex; flex-direction: column; gap: 14px; min-height: 100%; }
+.bo-er-preview-head { display: grid; gap: 4px; min-width: 0; }
+.bo-er-preview-kind { color: #a05d50; font-size: 11px; font-weight: 700; letter-spacing: .04em; }
+.bo-er-preview-head h3 { margin: 0; color: #26394e; font-size: 19px; line-height: 1.4; overflow-wrap: anywhere; }
+.bo-er-preview-badges { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.bo-er-badge { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 999px; background: #fdf0ee; color: #9f4034; font-size: 10.5px; font-weight: 600; }
+.bo-er-code { display: inline-flex; align-items: center; padding: 2px 5px; border-radius: 4px; background: #f3f6fa; color: #758395; font-family: var(--font-mono); font-size: 10.5px; overflow-wrap: anywhere; }
+.bo-er-preview-head p { margin: 2px 0 0; color: #7f8da0; font-size: 11.5px; line-height: 1.65; overflow-wrap: anywhere; }
+.bo-er-preview-state { display: flex; align-items: center; gap: 6px; margin: 0; color: #8392a3; font-size: 12px; }
+.bo-er-preview-section { display: grid; gap: 7px; min-width: 0; }
+.bo-er-preview-section h4 { display: flex; align-items: center; gap: 6px; margin: 0; color: #52677d; font-size: 12px; font-weight: 700; }
+.bo-er-preview-section h4 small { padding: 0 5px; border-radius: 999px; background: #eef3f8; color: #8795a5; font-size: 10px; font-weight: 500; }
+.bo-er-field-list { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; }
+.bo-er-field { display: inline-flex; align-items: center; gap: 3px; padding: 2px 6px; border: 1px solid #e3eaf2; border-radius: 5px; background: #fcfdff; color: #506376; font-size: 11px; line-height: 1.55; }
+.bo-er-field b { color: #a54d3e; font-size: 9px; }
+.bo-er-field-more { align-self: center; color: #8795a6; font-size: 10.5px; }
+.bo-er-preview-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 14px; border-top: 1px solid #edf1f6; }
+.bo-er-preview-actions .button { min-height: 32px; }
+.bo-er-preview-actions .button.primary { margin-right: auto; }
+.bo-er-preview-note { margin: 0 auto 0 0; color: #8a97a8; font-size: 11.5px; line-height: 1.6; }
 @media (max-width: 760px) {
   .bo-er-diagram { height: min(58vh, 520px); min-height: 340px; }
   .bo-er-hint { display: none; }

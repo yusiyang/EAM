@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "build:er-index": "node scripts/build-er-object-index.mjs",
+    "prebuild": "node scripts/build-er-object-index.mjs",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview"
   },

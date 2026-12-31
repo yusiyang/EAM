@@ -28,7 +28,13 @@ import {
   type BusinessObjectTopic,
   type ObjectEntityLink,
 } from './businessObjectModel'
-import { domainErTarget, findBusinessObjectErOccurrences, type ErObjectOccurrence } from './domainEr'
+import {
+  domainErTarget,
+  findBusinessObjectErFirstOccurrences,
+  findBusinessObjectErOccurrences,
+  findBusinessObjectErOccurrencesFromIndex,
+  type ErObjectOccurrence,
+} from './domainEr'
 import { entityWorkspace } from './manualModeling'
 
 const props = withDefaults(defineProps<{
@@ -616,6 +622,23 @@ async function loadErBox(force = false) {
   erBoxAbort = controller
   erBoxLoading.value = true
   try {
+    const preferredDiagramId = typeof route.query.erDiagram === 'string' ? route.query.erDiagram : ''
+    const first = await findBusinessObjectErFirstOccurrences(
+      object,
+      props.baseline,
+      controller.signal,
+      preferredDiagramId,
+    )
+    if (token !== erBoxLoadSequence) return
+    if (first?.length) {
+      const sorted = orderedErBoxOccurrences(first)
+      erBoxOccurrences.value = sorted
+      erBoxOccurrenceKey.value = erBoxOccurrenceKeyOf(sorted[0])
+      erBoxLoadedFor.value = String(object.id)
+      erBoxLoading.value = false
+      void completeErBoxOccurrences(object, token, controller)
+      return
+    }
     const occurrences = await findBusinessObjectErOccurrences(object, props.baseline, controller.signal)
     if (token !== erBoxLoadSequence) return
     const sorted = orderedErBoxOccurrences(occurrences)
@@ -627,6 +650,25 @@ async function loadErBox(force = false) {
     if (token !== erBoxLoadSequence || controller.signal.aborted) return
     erBoxError.value = errorText(failure)
     erBoxLoading.value = false
+  }
+}
+
+async function completeErBoxOccurrences(object: Asset, token: number, controller: AbortController) {
+  try {
+    const occurrences = await findBusinessObjectErOccurrencesFromIndex(
+      object,
+      props.baseline,
+      controller.signal,
+    )
+    if (token !== erBoxLoadSequence || !occurrences?.length) return
+    const sorted = orderedErBoxOccurrences(occurrences)
+    erBoxOccurrences.value = sorted
+    if (!erBoxOccurrenceKey.value
+      || !sorted.some((item) => erBoxOccurrenceKeyOf(item) === erBoxOccurrenceKey.value)) {
+      erBoxOccurrenceKey.value = erBoxOccurrenceKeyOf(sorted[0])
+    }
+  } catch {
+    // 首个来源已经显示时，后台补全失败不覆盖当前内容。
   }
 }
 

@@ -141,7 +141,7 @@ export function erObjectLabelParts(node: ErNode | undefined, fallbackName: strin
   return { title, description }
 }
 
-const CACHE_TTL = 60_000
+const CACHE_TTL = 5 * 60_000
 type CacheEntry<T> = { data: T; savedAt: number }
 const diagramListCache = new Map<string, CacheEntry<ErDiagramSummary[]>>()
 const diagramDetailCache = new Map<string, CacheEntry<ErDiagramDetail>>()
@@ -155,6 +155,7 @@ export function clearDomainErCache() {
   diagramListCache.clear()
   diagramDetailCache.clear()
   objectCatalogCache = null
+  objectIndexTask = null
 }
 
 export async function fetchErDiagramList(
@@ -289,5 +290,164 @@ export async function findBusinessObjectErOccurrences(
       }
     }
   }
+  return hits
+}
+
+interface ErObjectIndexEntry {
+  topic: string
+  nodeId: string
+}
+
+interface ErObjectIndexFile {
+  objects?: Record<string, ErObjectIndexEntry[]>
+}
+
+interface ErIndexCandidateGroup {
+  summary: ErDiagramSummary
+  nodeIds: Set<string>
+}
+
+let objectIndexTask: Promise<Record<string, ErObjectIndexEntry[]>> | null = null
+
+async function fetchErObjectIndex(): Promise<Record<string, ErObjectIndexEntry[]>> {
+  if (!objectIndexTask) {
+    objectIndexTask = fetch(`${import.meta.env.BASE_URL}er-object-index.json`)
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`未找到业务对象ER图索引（${response.status}）`)
+        const data = await response.json() as ErObjectIndexFile
+        return data.objects && typeof data.objects === 'object' ? data.objects : {}
+      })
+      .catch((failure) => {
+        objectIndexTask = null
+        throw failure
+      })
+  }
+  return objectIndexTask
+}
+
+async function resolveErObjectIndexCandidates(
+  object: Pick<Asset, 'name'>,
+  baselineId: string,
+  signal?: AbortSignal,
+): Promise<ErIndexCandidateGroup[] | null> {
+  const [index, summaries] = await Promise.all([
+    fetchErObjectIndex(),
+    fetchErDiagramList(baselineId, signal),
+  ])
+  const entries = index[normalizeErObjectName(object.name)]
+  if (!entries?.length) return null
+  const byTopic = new Map<string, ErDiagramSummary[]>()
+  for (const summary of summaries) {
+    const list = byTopic.get(summary.topic) || []
+    list.push(summary)
+    byTopic.set(summary.topic, list)
+  }
+  const groups = new Map<string, ErIndexCandidateGroup>()
+  for (const entry of entries) {
+    for (const summary of byTopic.get(entry.topic) || []) {
+      const key = String(summary.id)
+      const group = groups.get(key) || { summary, nodeIds: new Set<string>() }
+      group.nodeIds.add(entry.nodeId)
+      groups.set(key, group)
+    }
+  }
+  return groups.size ? [...groups.values()] : null
+}
+
+function erOccurrencesInDiagram(
+  diagram: ErDiagramDetail,
+  group: ErIndexCandidateGroup,
+  objectName: string,
+): ErObjectOccurrence[] {
+  const topic = String(diagram.topic || diagram.payload?.topic || group.summary.topic || '')
+  const hits: ErObjectOccurrence[] = []
+  const seen = new Set<string>()
+  for (const page of diagram.pages || []) {
+    for (const node of page.nodes || []) {
+      if (!group.nodeIds.has(node.id)) continue
+      const key = `${diagram.id}|${page.pageNo}|${node.id}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      hits.push({
+        diagramId: String(diagram.id),
+        diagramName: diagram.name || group.summary.name,
+        topic,
+        domain: domainForErTopic(topic),
+        pageNo: Number(page.pageNo || 1),
+        nodeId: node.id,
+        objectName,
+      })
+    }
+  }
+  return hits
+}
+
+/**
+ * 先用静态索引定位候选图纸，只加载第一张命中的图纸详情，保证 ER 页签尽快出现。
+ * 没有索引命中或索引过期时返回 null，调用方继续走全量扫描兜底。
+ */
+export async function findBusinessObjectErFirstOccurrences(
+  object: Pick<Asset, 'name'>,
+  baselineId = '',
+  signal?: AbortSignal,
+  preferredDiagramId = '',
+): Promise<ErObjectOccurrence[] | null> {
+  let groups: ErIndexCandidateGroup[] | null
+  try {
+    groups = await resolveErObjectIndexCandidates(object, baselineId, signal)
+  } catch (failure) {
+    if (signal?.aborted) throw failure
+    return null
+  }
+  if (!groups?.length) return null
+  if (preferredDiagramId) {
+    const index = groups.findIndex((group) => String(group.summary.id) === String(preferredDiagramId))
+    if (index > 0) groups.unshift(...groups.splice(index, 1))
+  }
+  for (const group of groups) {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+    try {
+      const detail = await fetchErDiagramDetail(String(group.summary.id), baselineId, signal)
+      const hits = erOccurrencesInDiagram(detail, group, object.name)
+      if (hits.length) return hits
+    } catch (failure) {
+      if (signal?.aborted) throw failure
+    }
+  }
+  return null
+}
+
+/** 在后台补齐同一对象在其它候选领域ER图中的出现位置。 */
+export async function findBusinessObjectErOccurrencesFromIndex(
+  object: Pick<Asset, 'name'>,
+  baselineId = '',
+  signal?: AbortSignal,
+): Promise<ErObjectOccurrence[] | null> {
+  let groups: ErIndexCandidateGroup[] | null
+  try {
+    groups = await resolveErObjectIndexCandidates(object, baselineId, signal)
+  } catch (failure) {
+    if (signal?.aborted) throw failure
+    return null
+  }
+  if (!groups?.length) return null
+  const list = groups
+  const hits: ErObjectOccurrence[] = []
+  let next = 0
+  async function worker() {
+    for (;;) {
+      const index = next++
+      if (index >= list.length) return
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+      const group = list[index]
+      try {
+        const detail = await fetchErDiagramDetail(String(group.summary.id), baselineId, signal)
+        hits.push(...erOccurrencesInDiagram(detail, group, object.name))
+      } catch (failure) {
+        if (signal?.aborted) throw failure
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(6, Math.max(1, list.length)) }, () => worker()))
   return hits
 }
