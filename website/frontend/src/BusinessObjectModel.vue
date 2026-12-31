@@ -651,7 +651,7 @@ function extractErBoxMarkup(svgText: string, nodeId: string): string | null {
   rootTag = rootTag.replace(/>$/, ` x="${viewX}" y="${viewY}" overflow="hidden">`)
   const innerSvg = `${cleaned.slice(0, start)}${rootTag}${cleaned.slice(end)}`
   return [
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${crop}" preserveAspectRatio="xMidYMid meet" aria-hidden="true" focusable="false">`,
+    `<svg class="bo-er-crop-svg" xmlns="http://www.w3.org/2000/svg" viewBox="${crop}" preserveAspectRatio="xMidYMid meet" aria-hidden="true" focusable="false">`,
     innerSvg,
     '</svg>',
   ].join('')
@@ -1669,7 +1669,7 @@ watch(() => route.query.asset, (value) => {
   border-radius: 12px;
   background: radial-gradient(circle at 1px 1px, #f1dfe3 1px, transparent 0) 0 0 / 18px 18px, #fffafa;
 }
-.bo-er-box-stage :deep(svg) {
+.bo-er-box-stage :deep(svg.bo-er-crop-svg) {
   display: block;
   width: auto;
   height: auto;
