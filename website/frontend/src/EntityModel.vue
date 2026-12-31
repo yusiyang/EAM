@@ -413,11 +413,15 @@ const sortedEntities = computed(() =>
 const pagedEntities = computed(() =>
   sortedEntities.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value),
 )
-const entityListRows = computed<PdsListRow[]>(() => pagedEntities.value.map((entity) => ({
-  id: String(entity.id), code: entity.code, name: entity.name, level: '实体', purpose: entityPurpose(entity),
-  definition: attr(entity, 'definition') || attr(entity, 'description') || '',
-  scope: attr(entity, 'scope') || '',
-})))
+function entityListRow(entity: Asset): PdsListRow {
+  return {
+    id: String(entity.id), code: entity.code, name: entity.name, level: '实体', purpose: entityPurpose(entity),
+    definition: attr(entity, 'definition') || attr(entity, 'description') || '',
+    scope: attr(entity, 'scope') || '',
+  }
+}
+const entityListRows = computed<PdsListRow[]>(() => pagedEntities.value.map(entityListRow))
+const entityMeasureRows = computed<PdsListRow[]>(() => sortedEntities.value.map(entityListRow))
 function selectEntityRow(row: PdsListRow) {
   previewRow.value = row
 }
@@ -1277,7 +1281,7 @@ onBeforeUnmount(() => {
               <span class="em-list-count">{{ sortedEntities.length }} 个实体</span>
             </div>
             <div class="simple-list-scroll">
-            <ModelPdsList :rows="entityListRows" resize-key="entity" empty-text="未找到匹配的实体" @select="selectEntityRow" />
+            <ModelPdsList :rows="entityListRows" :measure-rows="entityMeasureRows" resize-key="entity" empty-text="未找到匹配的实体" @select="selectEntityRow" />
             </div>
             <div v-if="sortedEntities.length > pageSize" class="em-pagination">
               <Pagination v-model:page="page" v-model:page-size="pageSize" :total="sortedEntities.length" :sizes="[12, 24, 36, 48]" />

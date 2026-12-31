@@ -21,6 +21,7 @@ type PdsListColumnKey = 'level' | 'code' | 'name' | 'pds'
 
 const props = withDefaults(defineProps<{
   rows: PdsListRow[]
+  measureRows?: PdsListRow[]
   emptyText?: string
   levelLabel?: string
   resizeKey?: string
@@ -41,19 +42,20 @@ const columns = computed(() => [
 ])
 const wrapRef = ref<HTMLElement | null>(null)
 const resizeKey = computed(() => props.resizeKey || 'default')
+const widthRows = computed(() => props.measureRows?.length ? props.measureRows : props.rows)
 
 function computeAutoWidths(available: number): Record<PdsListColumnKey, number> {
   const target = available > 0 ? available : 1100
   const levelUnits = Math.max(
-    percentileUnits(props.rows.map((row) => row.level || '—')),
+    percentileUnits(widthRows.value.map((row) => row.level || '—')),
     percentileUnits([props.levelLabel]),
   )
   const codeUnits = Math.max(
-    percentileUnits(props.rows.map((row) => row.code || '—')),
+    percentileUnits(widthRows.value.map((row) => row.code || '—')),
     percentileUnits(['编号']),
   )
   const nameUnits = Math.max(
-    percentileUnits(props.rows.map((row) => row.name || '—')),
+    percentileUnits(widthRows.value.map((row) => row.name || '—')),
     percentileUnits(['名称']),
   )
   const level = clampNumber(Math.round(levelUnits * 10.5 + 44), 64, 120)

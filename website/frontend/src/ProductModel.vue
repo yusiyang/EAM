@@ -939,11 +939,15 @@ const pageRows = computed(() => list.value.slice((page.value - 1) * size.value, 
 function productSearchValues(a: Asset) {
   return { ...a.attributes, code: a.code, name: a.name, levelLabel: 'L3' }
 }
-const productListRows = computed<PdsListRow[]>(() => pageRows.value.map((a) => ({
-  id: String(a.id), code: a.code, name: a.name, level: 'L3',
-  purpose: text(a.attributes.purpose), definition: text(a.attributes.definition),
-  scope: text(a.attributes.scope),
-})))
+function productListRow(a: Asset): PdsListRow {
+  return {
+    id: String(a.id), code: a.code, name: a.name, level: 'L3',
+    purpose: text(a.attributes.purpose), definition: text(a.attributes.definition),
+    scope: text(a.attributes.scope),
+  }
+}
+const productListRows = computed<PdsListRow[]>(() => pageRows.value.map(productListRow))
+const productMeasureRows = computed<PdsListRow[]>(() => list.value.map(productListRow))
 function selectProductRow(row: PdsListRow) {
   previewRow.value = row
 }
@@ -1400,7 +1404,7 @@ onBeforeUnmount(() => {
             <span class="list-count">{{ list.length }} 项</span>
           </div>
           <div class="simple-list-scroll">
-            <ModelPdsList :rows="productListRows" resize-key="product" empty-text="当前条件下没有基础产品。" @select="selectProductRow" />
+            <ModelPdsList :rows="productListRows" :measure-rows="productMeasureRows" resize-key="product" empty-text="当前条件下没有基础产品。" @select="selectProductRow" />
           </div>
           <Pagination
             :page="page"

@@ -224,10 +224,14 @@ const pagedAllObjects = computed(() => {
   const start = (topicPage.value - 1) * topicPageSize.value
   return filteredAllObjects.value.slice(start, start + topicPageSize.value)
 })
-const allObjectListRows = computed<PdsListRow[]>(() => pagedAllObjects.value.map((object) => ({
-  id: String(object.id), code: object.code, name: object.name, level: '对象',
-  purpose: attr(object, 'purpose'), definition: attr(object, 'definition'), scope: attr(object, 'scope'),
-})))
+function businessObjectListRow(object: Asset): PdsListRow {
+  return {
+    id: String(object.id), code: object.code, name: object.name, level: '对象',
+    purpose: attr(object, 'purpose'), definition: attr(object, 'definition'), scope: attr(object, 'scope'),
+  }
+}
+const allObjectListRows = computed<PdsListRow[]>(() => pagedAllObjects.value.map(businessObjectListRow))
+const allObjectMeasureRows = computed<PdsListRow[]>(() => filteredAllObjects.value.map(businessObjectListRow))
 const selectedTopicName = computed(() => (selectedObject.value ? objectSubject(selectedObject.value) : ''))
 const selectedEntities = computed(() => {
   const object = selectedObject.value
@@ -249,10 +253,8 @@ const pagedTopicObjects = computed(() => {
   const start = (topicPage.value - 1) * topicPageSize.value
   return list.slice(start, start + topicPageSize.value)
 })
-const topicObjectListRows = computed<PdsListRow[]>(() => pagedTopicObjects.value.map((object) => ({
-  id: String(object.id), code: object.code, name: object.name, level: '对象',
-  purpose: attr(object, 'purpose'), definition: attr(object, 'definition'), scope: attr(object, 'scope'),
-})))
+const topicObjectListRows = computed<PdsListRow[]>(() => pagedTopicObjects.value.map(businessObjectListRow))
+const topicObjectMeasureRows = computed<PdsListRow[]>(() => filteredTopicObjects.value.map(businessObjectListRow))
 function selectObjectRow(row: PdsListRow) {
   previewRow.value = row
 }
@@ -1007,7 +1009,7 @@ watch(() => route.query.asset, (value) => {
               <span class="list-count">{{ filteredTopicObjects.length }} 个业务对象</span>
             </div>
             <div class="simple-list-scroll">
-            <ModelPdsList :rows="topicObjectListRows" resize-key="business-object" empty-text="当前条件下没有业务对象。" @select="selectObjectRow" />
+            <ModelPdsList :rows="topicObjectListRows" :measure-rows="topicObjectMeasureRows" resize-key="business-object" empty-text="当前条件下没有业务对象。" @select="selectObjectRow" />
             </div>
             <div v-if="filteredTopicObjects.length > topicPageSize" class="bo-pagination">
               <Pagination
@@ -1035,7 +1037,7 @@ watch(() => route.query.asset, (value) => {
               <ModelSelect v-model="boActionFilter" class="model-filter-select" :options="boActionFilterSelectOptions" aria-label="按操作标记筛选" />
             </div>
             <div class="simple-list-scroll">
-            <ModelPdsList :rows="allObjectListRows" resize-key="business-object" empty-text="当前条件下没有业务对象。" @select="selectObjectRow" />
+            <ModelPdsList :rows="allObjectListRows" :measure-rows="allObjectMeasureRows" resize-key="business-object" empty-text="当前条件下没有业务对象。" @select="selectObjectRow" />
             </div>
             <div v-if="filteredAllObjects.length > topicPageSize" class="bo-pagination">
               <Pagination

@@ -367,11 +367,15 @@ function marketSearchValues(a: Asset) {
   values.levelLabel = `L${effectiveLevel(a)} ${marketLevelName(effectiveLevel(a))}`
   return values
 }
-const marketListRows = computed<PdsListRow[]>(() => pageRows.value.map((a) => ({
-  id: String(a.id), code: a.code, name: a.name, level: `L${effectiveLevel(a)}`,
-  purpose: text(a.attributes.purpose), definition: text(a.attributes.definition),
-  scope: text(a.attributes.scope),
-})))
+function marketListRow(a: Asset): PdsListRow {
+  return {
+    id: String(a.id), code: a.code, name: a.name, level: `L${effectiveLevel(a)}`,
+    purpose: text(a.attributes.purpose), definition: text(a.attributes.definition),
+    scope: text(a.attributes.scope),
+  }
+}
+const marketListRows = computed<PdsListRow[]>(() => pageRows.value.map(marketListRow))
+const marketMeasureRows = computed<PdsListRow[]>(() => list.value.map(marketListRow))
 function selectMarketRow(row: PdsListRow) {
   previewRow.value = row
 }
@@ -1945,7 +1949,7 @@ watch(
             <span class="list-count">{{ list.length }} 项</span>
           </div>
           <div class="simple-list-scroll">
-            <ModelPdsList :rows="marketListRows" resize-key="market" empty-text="当前条件下没有分类节点。" @select="selectMarketRow" />
+            <ModelPdsList :rows="marketListRows" :measure-rows="marketMeasureRows" resize-key="market" empty-text="当前条件下没有分类节点。" @select="selectMarketRow" />
           </div>
           <Pagination
             :page="page"

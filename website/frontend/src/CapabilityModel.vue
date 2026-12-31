@@ -430,10 +430,14 @@ const filteredCapabilities = computed(() => {
   }).sort((a, b) => a.order - b.order)
 })
 const pagedCapabilities = computed(() => filteredCapabilities.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
-const capabilityListRows = computed<PdsListRow[]>(() => pagedCapabilities.value.map((cap) => ({
-  id: String(cap.id), code: cap.code, name: cap.name, level: cap.level || 'L3',
-  purpose: cap.purpose, definition: cap.definition, scope: cap.scope,
-})))
+function capabilityListRow(cap: CapabilityRecord): PdsListRow {
+  return {
+    id: String(cap.id), code: cap.code, name: cap.name, level: cap.level || 'L3',
+    purpose: cap.purpose, definition: cap.definition, scope: cap.scope,
+  }
+}
+const capabilityListRows = computed<PdsListRow[]>(() => pagedCapabilities.value.map(capabilityListRow))
+const capabilityMeasureRows = computed<PdsListRow[]>(() => filteredCapabilities.value.map(capabilityListRow))
 function selectCapabilityRow(row: PdsListRow) {
   previewRow.value = row
 }
@@ -1111,7 +1115,7 @@ onBeforeUnmount(() => { ticket += 1; request?.abort() })
                 <ModelSelect v-model="capabilityLevelFilter" :options="capabilityLevelFilterOptions" aria-label="按能力层级筛选" />
               </label>
             </div>
-            <ModelPdsList v-if="pagedCapabilities.length" :rows="capabilityListRows" resize-key="capability" @select="selectCapabilityRow" />
+            <ModelPdsList v-if="pagedCapabilities.length" :rows="capabilityListRows" :measure-rows="capabilityMeasureRows" resize-key="capability" @select="selectCapabilityRow" />
             <div v-else class="cp-empty-list">
               <p>没有符合条件的能力</p>
               <button type="button" class="link" @click="chooseAll">清除筛选</button>

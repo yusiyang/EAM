@@ -122,15 +122,19 @@ function requirementSearchValues(req: CapabilityRequirement) {
     levelLabel: req.priority ? `${req.priority}优先级` : '未分级',
   }
 }
-const requirementListRows = computed<PdsListRow[]>(() => pagedRequirements.value.map((req) => ({
-  id: String(req.id),
-  code: req.code || req.number || '',
-  name: req.name,
-  level: req.priority ? `${req.priority}优先级` : '未分级',
-  purpose: req.painPoint || '',
-  definition: req.description || '',
-  scope: req.expectedOutcome || '',
-})))
+function requirementListRow(req: CapabilityRequirement): PdsListRow {
+  return {
+    id: String(req.id),
+    code: req.code || req.number || '',
+    name: req.name,
+    level: req.priority ? `${req.priority}优先级` : '未分级',
+    purpose: req.painPoint || '',
+    definition: req.description || '',
+    scope: req.expectedOutcome || '',
+  }
+}
+const requirementListRows = computed<PdsListRow[]>(() => pagedRequirements.value.map(requirementListRow))
+const requirementMeasureRows = computed<PdsListRow[]>(() => filteredRequirements.value.map(requirementListRow))
 const requirementPriorityGroups = ['高', '中', '低', '未分级'] as const
 type RequirementPriorityGroup = typeof requirementPriorityGroups[number]
 function requirementPriorityKey(req: CapabilityRequirement): RequirementPriorityGroup {
@@ -414,6 +418,7 @@ defineExpose({ exportRequirements })
           <ModelPdsList
             v-if="embedded"
             :rows="requirementListRows"
+            :measure-rows="requirementMeasureRows"
             resize-key="requirement"
             level-label="优先级"
             empty-text="未找到匹配的高阶需求"

@@ -20,6 +20,7 @@ type StructureListColumnKey = 'main' | 'pds'
 
 const props = withDefaults(defineProps<{
   rows: StructureListRow[]
+  measureRows?: StructureListRow[]
   emptyText?: string
   resizeKey?: string
 }>(), { emptyText: '暂无数据', resizeKey: 'product-structure' })
@@ -36,10 +37,11 @@ const columns = computed(() => [
 ])
 const wrapRef = ref<HTMLElement | null>(null)
 const resizeKey = computed(() => props.resizeKey || 'product-structure')
+const widthRows = computed(() => props.measureRows?.length ? props.measureRows : props.rows)
 
 function computeAutoWidths(available: number): Record<StructureListColumnKey, number> {
   const target = available > 0 ? available : 1100
-  const mainValues = props.rows.flatMap((row) => [
+  const mainValues = widthRows.value.flatMap((row) => [
     row.name || '—',
     ...(row.meta || []).flatMap((item) => item.split('·').map((part) => part.trim())),
   ])

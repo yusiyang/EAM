@@ -349,7 +349,7 @@ defineExpose({ focus })
           </div>
 
           <div class="simple-list-scroll pa-list-scroll">
-            <ProductStructureList :rows="pagedRows" :resize-key="`product-structure-${tab}`" :empty-text="emptyText" @select="selectRow" />
+            <ProductStructureList :rows="pagedRows" :measure-rows="filteredRows" :resize-key="`product-structure-${tab}`" :empty-text="emptyText" @select="selectRow" />
           </div>
 
           <Pagination
