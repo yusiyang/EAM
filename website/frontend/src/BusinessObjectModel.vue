@@ -26,7 +26,7 @@ import {
   type BusinessObjectTopic,
   type ObjectEntityLink,
 } from './businessObjectModel'
-import { domainErTarget, findBusinessObjectErOccurrences } from './domainEr'
+import { domainErTarget, findBusinessObjectErOccurrences, type ErObjectOccurrence } from './domainEr'
 import { entityWorkspace } from './manualModeling'
 
 const props = withDefaults(defineProps<{
@@ -191,6 +191,34 @@ const activeTopicData = computed(() => topicByName.value.get(activeTopic.value) 
 const selectedObject = computed(() => objects.value.find((object) => String(object.id) === selectedId.value) || null)
 const erLinkBusy = ref(false)
 const erLinkError = ref('')
+type BoDetailTab = 'info' | 'er'
+const boDetailTab = ref<BoDetailTab>('info')
+const erBoxLoading = ref(false)
+const erBoxError = ref('')
+const erBoxMarkup = ref('')
+const erBoxOccurrences = shallowRef<ErObjectOccurrence[]>([])
+const erBoxOccurrenceKey = ref('')
+const erBoxLoadedFor = ref('')
+let erBoxAbort: AbortController | null = null
+let erBoxLoadSequence = 0
+let erBoxRenderSequence = 0
+const erBoxSvgCache = new Map<string, string>()
+function erBoxOccurrenceKeyOf(occurrence: ErObjectOccurrence): string {
+  return [occurrence.diagramId, occurrence.pageNo, occurrence.nodeId].join('|')
+}
+function sortErBoxOccurrences(occurrences: ErObjectOccurrence[]): ErObjectOccurrence[] {
+  return [...occurrences].sort((a, b) => {
+    const aReference = a.nodeId.startsWith('bo_@') ? 1 : 0
+    const bReference = b.nodeId.startsWith('bo_@') ? 1 : 0
+    return aReference - bReference
+      || a.topic.localeCompare(b.topic, 'zh-CN')
+      || a.pageNo - b.pageNo
+  })
+}
+const erBoxOccurrenceOptions = computed(() => erBoxOccurrences.value.map((occurrence) => ({
+  value: erBoxOccurrenceKeyOf(occurrence),
+  label: `${occurrence.topic} ER 图${occurrence.nodeId.startsWith('bo_@') ? '（跨领域引用）' : ''}`,
+})))
 const allObjectsSorted = computed(() => [...objects.value]
   .sort((a, b) => entityCountOf(atlas.value, b.id) - entityCountOf(atlas.value, a.id)
     || String(a.name).localeCompare(String(b.name), 'zh-CN')))
@@ -519,6 +547,15 @@ async function goToBusinessObjectEr() {
     }))
     return
   }
+  const current = erBoxOccurrences.value.find((item) => erBoxOccurrenceKeyOf(item) === erBoxOccurrenceKey.value)
+  if (current) {
+    await router.push(domainErTarget(current.domain, {
+      diagramId: current.diagramId,
+      objectId: String(object.id),
+      pageNo: current.pageNo,
+    }))
+    return
+  }
   erLinkBusy.value = true
   try {
     const hits = await findBusinessObjectErOccurrences(object, props.baseline)
@@ -526,16 +563,155 @@ async function goToBusinessObjectEr() {
       erLinkError.value = '当前业务对象未出现在已提供的 ER 图中。'
       return
     }
-    await router.push(domainErTarget(hits[0].domain, {
-      diagramId: hits[0].diagramId,
+    const target = orderedErBoxOccurrences(hits)[0]
+    await router.push(domainErTarget(target.domain, {
+      diagramId: target.diagramId,
       objectId: String(object.id),
-      pageNo: hits[0].pageNo,
+      pageNo: target.pageNo,
     }))
   } catch (failure) {
     erLinkError.value = 'ER 图定位失败：' + errorText(failure)
   } finally {
     erLinkBusy.value = false
   }
+}
+
+function resetErBox() {
+  erBoxAbort?.abort()
+  erBoxAbort = null
+  erBoxLoadSequence += 1
+  erBoxRenderSequence += 1
+  erBoxLoading.value = false
+  erBoxError.value = ''
+  erBoxMarkup.value = ''
+  erBoxOccurrences.value = []
+  erBoxOccurrenceKey.value = ''
+  erBoxLoadedFor.value = ''
+}
+
+function orderedErBoxOccurrences(occurrences: ErObjectOccurrence[]): ErObjectOccurrence[] {
+  const sorted = sortErBoxOccurrences(occurrences)
+  const contextDiagram = typeof route.query.erDiagram === 'string' ? route.query.erDiagram : ''
+  if (route.query.from === 'er' && contextDiagram) {
+    const contextPage = Number(route.query.erPage || 0)
+    const exact = sorted.findIndex((item) => item.diagramId === contextDiagram
+      && (!contextPage || item.pageNo === contextPage))
+    const index = exact >= 0 ? exact : sorted.findIndex((item) => item.diagramId === contextDiagram)
+    if (index > 0) sorted.unshift(...sorted.splice(index, 1))
+  }
+  return sorted
+}
+
+function setBoDetailTab(tab: BoDetailTab) {
+  if (boDetailTab.value === tab) return
+  boDetailTab.value = tab
+  if (tab === 'er') void loadErBox()
+}
+
+async function fetchErBoxSvg(topic: string): Promise<string> {
+  const cached = erBoxSvgCache.get(topic)
+  if (cached) return cached
+  const response = await fetch(`${import.meta.env.BASE_URL}er-drawio/${encodeURIComponent(topic)}.svg`)
+  if (!response.ok) throw new Error(`未找到「${topic}」的领域 ER 图资源（${response.status}）`)
+  const text = await response.text()
+  erBoxSvgCache.set(topic, text)
+  return text
+}
+
+function extractErBoxMarkup(svgText: string, nodeId: string): string | null {
+  const cleaned = svgText
+    .replace(/^\s*<\?xml[^>]*\?>\s*/i, '')
+    .replace(/^\s*<!DOCTYPE[^>]*>\s*/i, '')
+  const document = new DOMParser().parseFromString(cleaned, 'image/svg+xml')
+  if (document.getElementsByTagName('parsererror').length) return null
+  const root = document.documentElement
+  const viewBox = (root.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number)
+  let viewX = 0
+  let viewY = 0
+  if (viewBox.length === 4 && viewBox.every((value) => Number.isFinite(value)) && viewBox[2] > 0 && viewBox[3] > 0) {
+    viewX = viewBox[0]
+    viewY = viewBox[1]
+  }
+  const group = Array.from(root.getElementsByTagName('g'))
+    .find((element) => element.getAttribute('data-cell-id') === nodeId)
+  if (!group) return null
+  const rect = group.getElementsByTagName('rect')[0]
+  const width = Number(rect?.getAttribute('width') || 0)
+  const height = Number(rect?.getAttribute('height') || 0)
+  if (!(width > 0) || !(height > 0)) return null
+  const x = Number(rect?.getAttribute('x') || 0)
+  const y = Number(rect?.getAttribute('y') || 0)
+  const padding = 10
+  const crop = `${x - padding} ${y - padding} ${width + padding * 2} ${height + padding * 2}`
+  const start = cleaned.search(/<svg\b/i)
+  const end = start >= 0 ? cleaned.indexOf('>', start) + 1 : -1
+  if (start < 0 || end <= start) return null
+  let rootTag = cleaned.slice(start, end).replace(/\s(?:x|y|overflow)="[^"]*"/g, '')
+  if (rootTag.endsWith('/>')) rootTag = `${rootTag.slice(0, -2)}>`
+  rootTag = rootTag.replace(/>$/, ` x="${viewX}" y="${viewY}" overflow="hidden">`)
+  const innerSvg = `${cleaned.slice(0, start)}${rootTag}${cleaned.slice(end)}`
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${crop}" preserveAspectRatio="xMidYMid meet" aria-hidden="true" focusable="false">`,
+    innerSvg,
+    '</svg>',
+  ].join('')
+}
+
+async function renderErBoxOccurrence(occurrence: ErObjectOccurrence, loadToken = erBoxLoadSequence) {
+  const token = ++erBoxRenderSequence
+  erBoxOccurrenceKey.value = erBoxOccurrenceKeyOf(occurrence)
+  erBoxError.value = ''
+  erBoxMarkup.value = ''
+  erBoxLoading.value = true
+  try {
+    const svgText = await fetchErBoxSvg(occurrence.topic)
+    if (token !== erBoxRenderSequence || loadToken !== erBoxLoadSequence) return
+    const markup = extractErBoxMarkup(svgText, occurrence.nodeId)
+    if (!markup) {
+      erBoxError.value = `领域 ER 图「${occurrence.topic}」中未找到该业务对象的方框。`
+      return
+    }
+    erBoxMarkup.value = markup
+    const object = selectedObject.value
+    if (object) erBoxLoadedFor.value = String(object.id)
+  } catch (failure) {
+    if (token !== erBoxRenderSequence || loadToken !== erBoxLoadSequence) return
+    erBoxError.value = errorText(failure)
+  } finally {
+    if (token === erBoxRenderSequence) erBoxLoading.value = false
+  }
+}
+
+async function loadErBox(force = false) {
+  const object = selectedObject.value
+  if (!object) return
+  if (!force && erBoxLoadedFor.value === String(object.id)) return
+  resetErBox()
+  const token = erBoxLoadSequence
+  const controller = new AbortController()
+  erBoxAbort = controller
+  erBoxLoading.value = true
+  try {
+    const occurrences = await findBusinessObjectErOccurrences(object, props.baseline, controller.signal)
+    if (token !== erBoxLoadSequence) return
+    const sorted = orderedErBoxOccurrences(occurrences)
+    erBoxOccurrences.value = sorted
+    if (!sorted.length) {
+      erBoxLoadedFor.value = String(object.id)
+      erBoxLoading.value = false
+      return
+    }
+    await renderErBoxOccurrence(sorted[0], token)
+  } catch (failure) {
+    if (token !== erBoxLoadSequence || controller.signal.aborted) return
+    erBoxError.value = errorText(failure)
+    erBoxLoading.value = false
+  }
+}
+
+function selectErBoxOccurrence(value: string | number | boolean) {
+  const occurrence = erBoxOccurrences.value.find((item) => erBoxOccurrenceKeyOf(item) === String(value))
+  if (occurrence) void renderErBoxOccurrence(occurrence)
 }
 
 async function runTools(action: (tools: InstanceType<typeof BusinessMap>) => void) {
@@ -783,7 +959,12 @@ function retryLoad() {
   void loadAtlas(true)
 }
 
-watch(selectedId, () => { entityPage.value = 1; erLinkError.value = '' })
+watch(selectedId, () => {
+  entityPage.value = 1
+  erLinkError.value = ''
+  boDetailTab.value = 'info'
+  resetErBox()
+})
 watch(activeTopic, () => { topicPage.value = 1 })
 watch([boTopicFilter, boActionFilter, listQuery, searchConditions], () => { topicPage.value = 1 })
 
@@ -791,13 +972,20 @@ onMounted(() => { void loadAtlas() })
 onBeforeUnmount(() => {
   loadSequence += 1
   loadAbort?.abort()
+  erBoxAbort?.abort()
+  erBoxLoadSequence += 1
+  erBoxRenderSequence += 1
 })
 watch(boTree, async (tree) => {
   if (!tree) return
   await nextTick()
   tree.collapseAll()
 })
-watch(() => props.baseline, () => { void loadAtlas(true) })
+watch(() => props.baseline, () => {
+  boDetailTab.value = 'info'
+  resetErBox()
+  void loadAtlas(true)
+})
 watch(() => props.refreshKey, () => { void loadAtlas(true) })
 watch(
   objects,
@@ -931,8 +1119,29 @@ watch(() => route.query.asset, (value) => {
               <h2>{{ selectedObject.name }}</h2>
               <div class="bo-purpose"><span>目的</span><p>{{ selectedPurpose }}</p></div>
             </header>
+            <div class="bo-detail-tabs" role="tablist" aria-label="业务对象详情视图">
+              <button
+                type="button"
+                id="bo-tab-info"
+                role="tab"
+                aria-controls="bo-panel-info"
+                :aria-selected="boDetailTab === 'info'"
+                :class="{ 'is-active': boDetailTab === 'info' }"
+                @click="setBoDetailTab('info')"
+              >基本信息</button>
+              <button
+                type="button"
+                id="bo-tab-er"
+                role="tab"
+                aria-controls="bo-panel-er"
+                :aria-selected="boDetailTab === 'er'"
+                :class="{ 'is-active': boDetailTab === 'er' }"
+                @click="setBoDetailTab('er')"
+              ><FileImage :size="14" aria-hidden="true" />ER 图</button>
+            </div>
             <p v-if="erLinkError" class="inline-error bo-er-link-error" role="alert">{{ erLinkError }}</p>
 
+            <div v-if="boDetailTab === 'info'" id="bo-panel-info" class="bo-info-panel" role="tabpanel" aria-labelledby="bo-tab-info">
             <dl class="bo-detail-facts bo-source-facts">
               <div class="bo-fact-wide"><dt>定义</dt><dd>{{ selectedDefinition }}</dd></div>
               <div class="bo-fact-wide"><dt>范围</dt><dd>{{ selectedScope }}</dd></div>
@@ -983,6 +1192,39 @@ watch(() => route.query.asset, (value) => {
                 </div>
               </template>
               <p v-else class="bo-empty-note">暂无关联实体</p>
+            </section>
+            </div>
+            <section v-else id="bo-panel-er" class="bo-er-panel" role="tabpanel" aria-labelledby="bo-tab-er">
+              <div class="bo-er-panel-head">
+                <div>
+                  <h3>业务对象 ER 图</h3>
+                  <p>直接提取自领域 ER 图中该业务对象的方框（含框内承载实体）。</p>
+                </div>
+                <div v-if="erBoxOccurrences.length" class="bo-er-source">
+                  <span>来源领域 ER 图</span>
+                  <ModelSelect
+                    v-if="erBoxOccurrences.length > 1"
+                    v-model="erBoxOccurrenceKey"
+                    class="model-filter-select bo-er-source-select"
+                    :options="erBoxOccurrenceOptions"
+                    aria-label="选择业务对象所在的领域ER图"
+                    @change="selectErBoxOccurrence"
+                  />
+                  <strong v-else>{{ erBoxOccurrences[0].topic }} ER 图{{ erBoxOccurrences[0].nodeId.startsWith('bo_@') ? '（跨领域引用）' : '' }}</strong>
+                </div>
+              </div>
+              <div v-if="erBoxLoading" class="bo-er-loading" role="status" aria-live="polite">
+                <span class="bo-loading-spinner" aria-hidden="true"></span>正在读取领域 ER 图…
+              </div>
+              <div v-else-if="erBoxError" class="bo-er-error inline-error" role="alert">
+                {{ erBoxError }}
+                <button type="button" class="link" @click="loadErBox(true)">重试</button>
+              </div>
+              <div v-else-if="erBoxMarkup" class="bo-er-box-stage" v-html="erBoxMarkup"></div>
+              <div v-else class="bo-empty-note bo-er-empty">
+                <span>{{ erBoxLoadedFor ? '当前业务对象未出现在已提供的领域 ER 图中。' : '正在查找领域 ER 图…' }}</span>
+                <button type="button" class="link" @click="loadErBox(true)">重新查找</button>
+              </div>
             </section>
           </article>
         </template>
@@ -1350,6 +1592,92 @@ watch(() => route.query.asset, (value) => {
 .bo-detail-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .bo-detail-actions .button { min-height: 30px; padding: 4px 10px; font-size: 12px; background: rgba(255, 255, 255, 0.72); }
 .bo-er-link-error { margin: 10px 18px 0; }
+.bo-detail-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 18px 0;
+  border-bottom: 1px solid #e9eef4;
+  background: #fff;
+}
+.bo-detail-tabs button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  margin-bottom: -1px;
+  padding: 6px 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: #7b8da1;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color 0.16s ease, border-color 0.16s ease, background-color 0.16s ease;
+}
+.bo-detail-tabs button:hover { color: #9b3d30; background: #fff7f5; }
+.bo-detail-tabs button.is-active { color: #a30000; border-bottom-color: #a30000; }
+.bo-detail-tabs button:focus-visible { outline: 2px solid rgba(79, 123, 181, 0.45); outline-offset: -2px; }
+.bo-info-panel { min-width: 0; }
+.bo-er-panel {
+  display: grid;
+  gap: 14px;
+  min-height: 300px;
+  padding: 18px 20px 22px;
+}
+.bo-er-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+.bo-er-panel-head h3 { margin: 0; color: #2d3f54; font-size: 14px; line-height: 1.5; }
+.bo-er-panel-head p { margin: 3px 0 0; color: #8a97a8; font-size: 11px; line-height: 1.6; }
+.bo-er-source {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  color: #7d8fa2;
+  font-size: 11.5px;
+}
+.bo-er-source strong { color: #3d5369; font-size: 12px; font-weight: 600; }
+.bo-er-source :deep(.bo-er-source-select) { min-width: 190px; max-width: 320px; }
+.bo-er-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 18px;
+  border: 1px dashed #dbe4ee;
+  border-radius: 10px;
+  background: #fbfcfe;
+  color: #77899d;
+  font-size: 12.5px;
+}
+.bo-er-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; }
+.bo-er-box-stage {
+  display: grid;
+  place-items: center;
+  min-height: 220px;
+  padding: 18px;
+  overflow: auto;
+  border: 1px solid #f0dee1;
+  border-radius: 12px;
+  background: radial-gradient(circle at 1px 1px, #f1dfe3 1px, transparent 0) 0 0 / 18px 18px, #fffafa;
+}
+.bo-er-box-stage :deep(svg) {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: min(64vh, 660px);
+  margin: 0 auto;
+}
+.bo-er-empty { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .bo-detail-actions .bo-retire-btn { color: #a13b3b; }
 .bo-detail-actions .bo-retire-btn:hover:not(:disabled) { border-color: #e4b7b7; background: #fff5f5; color: #a22323; }
 .bo-topic-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; background: var(--bo-tone); color: #fff; font-size: 11px; font-weight: 600; line-height: 18px; }
