@@ -61,6 +61,7 @@ const crudMetrics = computed(() => fixture.value ? [
 ])
 const domain = ref(''), activity = ref(''), entityQuery = ref(''), taskQuery = ref('')
 const allowed = ref<string[]>(['C', 'R', 'U'])
+const hideEmpty = ref(true)
 const detail = ref<{ entity: CrudEntity; task: CrudTask; ops: string[] }>()
 
 const entityById = computed(() => new Map((fixture.value?.entities ?? []).map(item => [item.id, item])))
@@ -143,15 +144,17 @@ const scopedCells = computed(() => {
   }
   return cells
 })
-const rows = computed(() => {
-  const seen = new Map<string, CrudEntity>()
-  for (const { entity } of scopedCells.value) if (matches([entity.name, entity.code, entity.object], entityQuery.value)) seen.set(entity.id, entity)
-  return [...seen.values()].sort((a, b) => a.object.localeCompare(b.object, 'zh') || a.name.localeCompare(b.name, 'zh') || a.id.localeCompare(b.id))
-})
+const allEntities = computed(() => (fixture.value?.entities ?? [])
+  .filter(entity => matches([entity.name, entity.code, entity.object], entityQuery.value))
+  .sort((a, b) => a.object.localeCompare(b.object, 'zh') || a.name.localeCompare(b.name, 'zh') || a.id.localeCompare(b.id)))
+const scopedEntityIds = computed(() => new Set(scopedCells.value.map(cell => cell.entity.id)))
+const rows = computed(() => hideEmpty.value
+  ? allEntities.value.filter(entity => scopedEntityIds.value.has(entity.id))
+  : allEntities.value)
 const cols = computed(() => {
   const rowIds = new Set(rows.value.map(row => row.id))
   const used = new Set(scopedCells.value.filter(cell => rowIds.has(cell.entity.id)).map(cell => cell.task.key))
-  return scopeTasks.value.filter(task => used.has(task.key))
+  return hideEmpty.value ? scopeTasks.value.filter(task => used.has(task.key)) : scopeTasks.value
 })
 const columnGroups = computed(() => {
   const groups: { key: string; name: string; tasks: CrudTask[] }[] = []
@@ -253,7 +256,7 @@ function toggleOp(code: string) {
 }
 function reset() {
   domain.value = suggestedDomain.value
-  activity.value = ''; entityQuery.value = ''; taskQuery.value = ''; allowed.value = ['C', 'R', 'U']; detail.value = undefined
+  activity.value = ''; entityQuery.value = ''; taskQuery.value = ''; allowed.value = ['C', 'R', 'U']; hideEmpty.value = true; detail.value = undefined
 }
 watch(domain, () => { activity.value = ''; detail.value = undefined; clearHover() })
 
@@ -382,6 +385,17 @@ function exportCsv() {
                 <span class="op" :class="`op-${op.code.toLowerCase()}`">{{ op.code }}</span>{{ op.name }}
               </button>
             </div>
+            <button
+              type="button"
+              class="crud-empty-switch"
+              role="switch"
+              :aria-checked="hideEmpty"
+              :title="hideEmpty ? '当前仅显示有 CRU 标记的行和列；点击显示全部行列' : '当前显示全部行列（含完全为空的行列）；点击仅显示有值的行列'"
+              @click="hideEmpty = !hideEmpty"
+            >
+              <span class="crud-switch-track" aria-hidden="true"><span class="crud-switch-thumb" /></span>
+              <span>隐藏空行 / 空列</span>
+            </button>
             <button class="link" type="button" @click="reset">重置筛选</button>
           </div>
           <div class="crud-legend">
@@ -482,6 +496,13 @@ function exportCsv() {
 .op-toggle { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 2px 9px 2px 4px; font-size: 12px; color: var(--muted); cursor: pointer; }
 .op-toggle[aria-pressed='true'] { border-color: var(--action); color: var(--ink); background: var(--selected-surface); }
 .op-toggle[aria-pressed='false'] { opacity: .55; }
+.crud-empty-switch { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px 2px 4px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--muted); font-size: 12px; white-space: nowrap; cursor: pointer; }
+.crud-empty-switch:hover { border-color: #cbd8e6; color: var(--ink); }
+.crud-empty-switch[aria-checked='true'] { color: var(--ink); }
+.crud-switch-track { position: relative; flex: none; width: 28px; height: 16px; border-radius: 999px; background: #cdd7e3; transition: background-color .18s ease; }
+.crud-switch-thumb { position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(20, 35, 55, .22); transition: transform .18s ease; }
+.crud-empty-switch[aria-checked='true'] .crud-switch-track { background: var(--action); }
+.crud-empty-switch[aria-checked='true'] .crud-switch-thumb { transform: translateX(12px); }
 .crud-legend { display: flex; align-items: center; gap: 12px; flex-wrap: nowrap; height: 34px; padding: 0 14px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--ink); overflow: hidden; }
 .crud-legend > span { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; white-space: nowrap; }
 .crud-legend .crud-sum { margin-left: auto; color: var(--muted); }

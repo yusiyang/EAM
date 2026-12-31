@@ -353,9 +353,9 @@ const topicBento = computed(() => {
 const activeActions = computed(() => atlas.value.actionTotals)
 const selectedOwner = computed(() => attr(selectedObject.value, 'objectOwner') || '—')
 const selectedArchitect = computed(() => attr(selectedObject.value, 'architect') || '—')
-const selectedPurpose = computed(() => attr(selectedObject.value, 'purpose') || '源清单未填写目的')
-const selectedDefinition = computed(() => attr(selectedObject.value, 'definition') || '源清单未填写定义')
-const selectedScope = computed(() => attr(selectedObject.value, 'scope') || '源清单未填写范围')
+const selectedPurpose = computed(() => attr(selectedObject.value, 'purpose'))
+const selectedDefinition = computed(() => attr(selectedObject.value, 'definition'))
+const selectedScope = computed(() => attr(selectedObject.value, 'scope'))
 
 function attr(object: Asset | null | undefined, key: string): string {
   const value = object?.attributes?.[key]

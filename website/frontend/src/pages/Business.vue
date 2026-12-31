@@ -28,8 +28,8 @@ const tabs: Tab[] = [
   { key: 'issues', title: titles[402], description: '汇总业务架构问题、责任人与整改状态。', collections: ['risks'] },
 ]
 const entityViews: { key: EntityView; title: string }[] = [
-  { key: 'relations', title: '关系画布' },
   { key: 'ledger', title: '实体列表' },
+  { key: 'relations', title: '关系画布' },
   { key: 'crud', title: 'CRU矩阵' },
 ]
 const active = computed(() => {
@@ -40,7 +40,7 @@ const entityView = computed<EntityView>(() => {
   if (route.query.tab === 'crud' || (route.query.tab === 'entity' && route.query.view === 'crud')) return 'crud'
   if (route.query.view === 'relations') return 'relations'
   if (route.query.view === 'ledger') return 'ledger'
-  return typeof route.query.asset === 'string' && route.query.asset ? 'ledger' : 'relations'
+  return 'ledger'
 })
 function changeEntityView(view: EntityView) {
   void router.replace({ query: { ...route.query, tab: 'entity', view } })
@@ -69,8 +69,7 @@ watch(() => route.fullPath, async (_, __, cleanup) => {
     void router.replace({ query: next })
   } else if (route.query.tab === 'crud') void router.replace({ query: { ...route.query, tab: 'entity', view: 'crud' } })
   else if (route.query.tab === 'entity' && !entityViews.some(v => v.key === route.query.view)) {
-    const defaultView = typeof route.query.asset === 'string' && route.query.asset ? 'ledger' : 'relations'
-    void router.replace({ query: { ...route.query, view: defaultView } })
+    void router.replace({ query: { ...route.query, view: 'ledger' } })
   }
 }, { immediate: true })
 </script>
